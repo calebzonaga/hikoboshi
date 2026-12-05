@@ -5,8 +5,7 @@ Hikoboshi is a Japanese-immersion home screen for Android. Open your apps as usu
 **[Download the signed APK](https://github.com/calebzonaga/hikoboshi/releases/latest)** · Android 10 or newer
 
 <p align="center">
-  <img src="docs/demos/pixel-train.gif" width="540" alt="Pixel-art train moving across a landscape"><br>
-  <img src="docs/demos/media-dock.gif" width="540" alt="Hikoboshi’s animated media dock playing Midnight Rail">
+  <img src="docs/demos/pixel-train.gif" width="540" alt="Hikoboshi’s pixel-art train beside the word of the day">
 </p>
 
 ## Install or update
@@ -25,11 +24,60 @@ Hikoboshi is a Japanese-immersion home screen for Android. Open your apps as usu
 
 Swipe sideways to move between the three. The launcher, dictionary, saved words, notes, and story work offline. Weather is optional and uses fixed Atlanta and Tokyo locations rather than GPS. Media controls and direct AnkiDroid export are optional.
 
+<p align="center">
+  <img src="docs/demos/media-dock.gif" width="540" alt="Hikoboshi’s animated media dock playing Midnight Rail">
+</p>
+
 ## Screenshots
 
-<img src="docs/screenshots/home.png" alt="Hikoboshi Home with a Japanese date, digital clock, word of the day, pixel-art train, and shortcuts" width="245"> <img src="docs/screenshots/words.png" alt="Hikoboshi Words with dictionary, Reader, review and export buttons, a kana index, and an example saved word" width="245">
+<table>
+  <tbody>
+  <tr>
+    <td align="center"><a href="docs/screenshots/home.png"><img src="docs/screenshots/home.png" width="178" alt="Hikoboshi home screen with date, word of the day, and train"></a><br><sub>Home</sub></td>
+    <td align="center"><a href="docs/screenshots/app-drawer.png"><img src="docs/screenshots/app-drawer.png" width="178" alt="Hikoboshi’s kana-indexed app drawer in Light mode"></a><br><sub>App drawer</sub></td>
+    <td align="center"><a href="docs/screenshots/words.png"><img src="docs/screenshots/words.png" width="178" alt="Hikoboshi saved words and study tools"></a><br><sub>Words</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="docs/screenshots/story.png"><img src="docs/screenshots/story.png" width="178" alt="The Seven O’Clock Mailbox open in the Hikoboshi story reader"></a><br><sub>Story reader</sub></td>
+    <td align="center"><a href="docs/screenshots/home-oled.png"><img src="docs/screenshots/home-oled.png" width="178" alt="Hikoboshi home screen with OLED black mode turned on"></a><br><sub>Home · OLED black</sub></td>
+    <td align="center"><a href="docs/screenshots/drawer-oled.png"><img src="docs/screenshots/drawer-oled.png" width="178" alt="Hikoboshi’s kana-indexed app drawer in OLED black mode"></a><br><sub>App drawer · OLED black</sub></td>
+  </tr>
+  </tbody>
+</table>
 
-*Home and Words, captured on an Android 10 emulator.*
+<sub>Captured on an Android 10 emulator. Select a screenshot to open it full size.</sub>
+
+## On the tracks · 車窓
+
+<table>
+  <thead>
+    <tr><th align="center">東京 · Tokyo</th><th align="center">アトランタ · Atlanta</th></tr>
+  </thead>
+  <tbody>
+  <tr>
+    <td align="center"><img src="docs/demos/trains/tokyo-day.gif" width="290" alt="Tokyo train scenery: daylight"><br><sub>Daylight</sub></td>
+    <td align="center"><img src="docs/demos/trains/atlanta-day.gif" width="290" alt="Atlanta train scenery: daylight"><br><sub>Daylight</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/demos/trains/tokyo-night.gif" width="290" alt="Tokyo train scenery: clear night"><br><sub>Clear night</sub></td>
+    <td align="center"><img src="docs/demos/trains/atlanta-night.gif" width="290" alt="Atlanta train scenery: clear night"><br><sub>Clear night</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/demos/trains/tokyo-clouds.gif" width="290" alt="Tokyo train scenery: cloudy day"><br><sub>Cloudy day</sub></td>
+    <td align="center"><img src="docs/demos/trains/atlanta-clouds.gif" width="290" alt="Atlanta train scenery: cloudy day"><br><sub>Cloudy day</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/demos/trains/tokyo-snow.gif" width="290" alt="Tokyo train scenery: snowy day"><br><sub>Snowy day</sub></td>
+    <td align="center"><img src="docs/demos/trains/atlanta-rain.gif" width="290" alt="Atlanta train scenery: rainy day"><br><sub>Rainy day</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/demos/trains/tokyo-night-fog.gif" width="290" alt="Tokyo train scenery: foggy night"><br><sub>Foggy night</sub></td>
+    <td align="center"><img src="docs/demos/trains/atlanta-night-storm.gif" width="290" alt="Atlanta train scenery: stormy night"><br><sub>Stormy night</sub></td>
+  </tr>
+  </tbody>
+</table>
+
+<sub>Daylight, night, and weather scenes rendered from Hikoboshi’s existing train animation.</sub>
 
 ## Build from source
 
