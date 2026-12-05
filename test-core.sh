@@ -8,3 +8,8 @@ javac -encoding UTF-8 -d "$OUT" \
 for suite in HomeWindowLayoutTest MinuteTickPolicyTest ConnectionIndicatorRefreshTest CatalogScanGateTest DrawerCatalogProjectionTest BackupJsonDepthTest CatalogLocaleResourcesTest ClockDrawWorkTest ExactAppSearchIndexTest FirstOpenSetupTest IdleWorkerTest UpdatePolicyTest ActionFeedbackTest AmbientCadenceTest AppearanceModeTest BatteryDisplayScaleTest ClockColonPulseTest ClockReadingTest CrtFilterStyleTest DailyWordRotationTest DayPartTest DrawerFacePoolTest DrawerRowStyleTest DrawerViewportTest EqualizerMotionTest ExamineHoldTimingTest FavoriteListLayoutTest FavoriteReorderTest FavoriteSlotsTest FavoriteUndoTest KotobaTest AppNamesRegression AppReadingEditTest AppSearchOrderTest AppIconPaletteTest GreetingEnglishTest HapticPatternTest HomeKanjiGlowTest HomePinPolicyTest HomeWeatherTest KanaPreviewPositionTest LauncherRefreshRateTest AppDrawerIndexTest AppEditDefaultsTest MainPageSwipeTest MainSectionScrollMemoryTest MediaDockStatusTest MediaTimelineTest MenuOptionGlossaryTest PixelCoverSizeTest ReaderContextTest ReleaseNotesTest SavedWordIndexTest SearchGestureTipTest SerialStoryTest SettingsCaptionTest SettingsSearchTargetTest SharedReaderInputTest WifiBadgeSignalTest; do
   java -cp "$OUT" "dev.kotoba.launcher.$suite"
 done
+
+javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
+  app/src/main/java/dev/kotoba/launcher/{TrainMotionClock,TrainTapGesture}.java \
+  tests/TrainExpressTest.java
+java -cp "$OUT" dev.kotoba.launcher.TrainExpressTest

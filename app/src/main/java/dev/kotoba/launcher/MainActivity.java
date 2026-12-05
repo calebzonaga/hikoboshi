@@ -70,6 +70,7 @@ public final class MainActivity extends Activity {
   private TextView dailyLabel;
   private TextView dailySavedMark;
   private static final String TRAIN_STATIC = "trainStatic";
+  private boolean trainExpress;
   private ShinkansenView dailyTrain;
   private Lexicon.Word dailyWord;
   private DailyWordRotation dailyRotation;
@@ -2817,6 +2818,7 @@ public final class MainActivity extends Activity {
     dailyTrain.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
     dailyTrain.setMotionEnabled(active && motion());
     dailyTrain.setStaticMode(flag(TRAIN_STATIC, false));
+    dailyTrain.setExpress(trainExpress);
     ConsoleShellDrawable bezel = utilityPlate(false);
     FrameLayout trainCard = new FrameLayout(this) {
       @Override protected void dispatchDraw(android.graphics.Canvas canvas) {
@@ -2839,6 +2841,7 @@ public final class MainActivity extends Activity {
     ShinkansenView train = dailyTrain;
     trainCard.addView(train, new FrameLayout.LayoutParams(-1, -1));
     describeTrainCard(trainCard, flag(TRAIN_STATIC, false));
+    trainCard.setTag(R.id.examine_touch_custom, true);
     press(trainCard, () -> {
       boolean showStatic = !flag(TRAIN_STATIC, false);
       put(TRAIN_STATIC, showStatic);
@@ -2846,6 +2849,19 @@ public final class MainActivity extends Activity {
       describeTrainCard(trainCard, showStatic);
     }, "select", "列車と砂嵐", "れっしゃとすなあらし",
         "Train and TV static. Tap to switch between the moving landscape and a retro TV signal.");
+    trainCard.setOnTouchListener(new TrainCardTouch(trainCard, examineTouch,
+        () -> performWithFeedback("select", () -> {
+          boolean wasStatic = flag(TRAIN_STATIC, false);
+          trainExpress = wasStatic || !trainExpress;
+          train.setExpress(trainExpress);
+          if (wasStatic) {
+            put(TRAIN_STATIC, false);
+            train.setStaticMode(false);
+          }
+          describeTrainCard(trainCard, false);
+          toast(trainExpress ? "特急 2× · Express" : "通常 1× · Normal speed");
+        }), () -> active && screenInteractive && dailyTrain == train
+            && !LauncherDialog.isShowing(this)));
     split.addView(trainCard, new LinearLayout.LayoutParams(0, -1, 1f));
     parent.addView(split, lp(-1, cardHeight));
   }
@@ -2854,7 +2870,8 @@ public final class MainActivity extends Activity {
     card.setSelected(staticMode);
     card.setContentDescription(staticMode
         ? "テレビの砂嵐 · TV static. Tap to show the train."
-        : "列車 · Train scenery. Tap to show TV static.");
+        : trainExpress ? "特急列車 · Express train. Tap to show TV static."
+            : "列車 · Train scenery. Tap to show TV static.");
   }
 
   private void syncDailyWordDay(long day) {

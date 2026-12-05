@@ -59,7 +59,8 @@ final class ShinkansenView extends View {
     scheduleFrame(now);
   };
   private boolean motion, aggregatedVisible, framePending;
-  private long resumedAt = -1, elapsed, staticResumedAt = -1, staticElapsed;
+  private final TrainMotionClock travel = new TrainMotionClock(CYCLE_MS);
+  private long staticResumedAt = -1, staticElapsed;
 
   ShinkansenView(Context context, boolean oledBlack) {
     super(context);
@@ -123,9 +124,13 @@ final class ShinkansenView extends View {
     if (staticMode == enabled) return;
     cancelFrame();
     staticMode = enabled;
-    cancelFrame();
     syncClock();
     invalidate();
+  }
+
+  void setExpress(boolean enabled) {
+    // Re-anchor the simulation, not the draw schedule. Hidden/static views stay paused.
+    travel.setExpress(enabled, SystemClock.uptimeMillis());
   }
 
   void setMotionEnabled(boolean enabled) {
@@ -181,10 +186,7 @@ final class ShinkansenView extends View {
   private void syncClock() {
     long now = SystemClock.uptimeMillis();
     boolean running = canRun();
-    if ((!running || staticMode) && resumedAt >= 0) {
-      elapsed = (elapsed + now - resumedAt) % CYCLE_MS;
-      resumedAt = -1;
-    }
+    travel.setRunning(running && !staticMode, now);
     if ((!running || !staticMode) && staticResumedAt >= 0) {
       staticElapsed = noiseTime(now) % STATIC_CYCLE_MS;
       staticResumedAt = -1;
@@ -192,7 +194,7 @@ final class ShinkansenView extends View {
     if (running) {
       if (staticMode) {
         if (staticResumedAt < 0) staticResumedAt = now;
-      } else if (resumedAt < 0) resumedAt = now;
+      }
       scheduleFrame(now);
     } else {
       cancelFrame();
@@ -230,14 +232,13 @@ final class ShinkansenView extends View {
   }
 
   private long phaseAt(long now) {
-    long time = resumedAt < 0 ? elapsed : elapsed + now - resumedAt;
-    float travel = (float) (time % CYCLE_MS) * LOOP / CYCLE_MS;
+    float distance = (float) travel.positionAt(now) * LOOP / CYCLE_MS;
     // Round only the pixels, not the clock: consistent motion beneath the stepped artwork.
     float startingPoint = tokyo ? 226f : 142f;
     panoramaOffset = Math.floorMod(
-        Math.round((startingPoint + travel - worldWidth * .16f) * GRID), PIXEL_LOOP);
-    sleeperOffset = Math.floorMod(Math.round(travel * 2.5f * GRID), TRACK_PERIOD);
-    double phase = travel / LOOP * Math.PI * 2;
+        Math.round((startingPoint + distance - worldWidth * .16f) * GRID), PIXEL_LOOP);
+    sleeperOffset = Math.floorMod(Math.round(distance * 2.5f * GRID), TRACK_PERIOD);
+    double phase = distance / LOOP * Math.PI * 2;
     float drift = (float) Math.sin(phase * 2) * Math.min(6, worldWidth * .025f);
     float bounce = (float) Math.sin(phase * 12) * .34f;
     trainX = Math.round(GRID * Math.max(0, (worldWidth - 101 * bodyScale) * .52f + drift));
