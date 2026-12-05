@@ -178,8 +178,15 @@ final class OfficialUpdates {
     } catch (PackageManager.NameNotFoundException unavailable) {
       throw new InvalidPackage();
     }
-    PackageInfo archive = context.getPackageManager().getPackageArchiveInfo(file.getPath(), SIGNING);
+    PackageInfo archive = archiveInfo(context, file);
     if (!archiveMatches(current, archive, version)) throw new InvalidPackage();
+  }
+
+  static PackageInfo archiveInfo(Context context, File file) {
+    // Android 10's archive parser collects and verifies certificates only with GET_SIGNATURES.
+    // Request both flags, but read only SigningInfo's current signers for the comparison.
+    return context.getPackageManager().getPackageArchiveInfo(file.getPath(),
+        SIGNING | PackageManager.GET_SIGNATURES);
   }
 
   private static String small(URI uri, boolean feed, int max, BooleanSupplier cancelled) throws IOException {
