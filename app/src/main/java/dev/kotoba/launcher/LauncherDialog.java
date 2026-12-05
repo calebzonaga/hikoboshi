@@ -30,6 +30,7 @@ final class LauncherDialog implements DialogInterface {
     CharSequence title, message;
     boolean nested, neonOutline, pinnedActions;
     View body, opener;
+    Runnable userDismiss;
     CharSequence[] items;
     OnClickListener itemClick;
     BiConsumer<View, CharSequence> actionInspector, headingInspector;
@@ -44,6 +45,7 @@ final class LauncherDialog implements DialogInterface {
     Builder setTitle(CharSequence value) { title = value; return this; }
     Builder setMessage(CharSequence value) { message = value; return this; }
     Builder setView(View value) { body = value; return this; }
+    Builder onUserDismiss(Runnable callback) { userDismiss = callback; return this; }
     /** For long notices: scroll the heading/body while keeping dismiss actions reachable. */
     Builder pinActions() { pinnedActions = true; return this; }
     Builder returnFocusTo(View value) { opener = value; return this; }
@@ -372,6 +374,7 @@ final class LauncherDialog implements DialogInterface {
     previous = null;
     focus = null;
     accessibilityFocus = null;
+    if (restoreFocus && spec.userDismiss != null) spec.userDismiss.run();
     if (spec.onDismiss != null) spec.onDismiss.run();
     if (restoreFocus && wasTop && priorLayer != null
         && (keyboardTarget != null || spokenTarget != null)) {

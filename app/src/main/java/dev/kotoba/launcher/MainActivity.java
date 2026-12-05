@@ -110,6 +110,10 @@ public final class MainActivity extends Activity {
   };
   private final ExamineTouch examineTouch = new ExamineTouch(handler);
   private boolean releaseNotesChecked;
+  private SharedPreferences firstOpenPrefs;
+  private boolean firstOpenPending;
+  private LauncherDialog firstOpenDialog;
+  private Runnable refreshFirstOpenActions;
   private final Runnable releaseNotesCheck = this::showReleaseNotesIfNeeded;
   private final Runnable searchGestureTipCheck = this::showSearchGestureTip;
   // Only used to avoid rebuilding the page for a scheduled theme change mid-gesture.
@@ -320,6 +324,7 @@ public final class MainActivity extends Activity {
   public void onCreate(Bundle b) {
     super.onCreate(b);
     prefs = getSharedPreferences("kotoba", MODE_PRIVATE);
+    optionalStartup("First-open permissions", this::initializeFirstOpenSetup);
     if (AppearanceMode.isLegacyOled(get("mode", AppearanceMode.DEFAULT))) {
       prefs.edit().putString("mode", AppearanceMode.DARK)
           .putBoolean(AppearanceMode.OLED_PREF, true).apply();
@@ -5841,8 +5846,8 @@ public final class MainActivity extends Activity {
   private void mediaSettings() {
     try {
       startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
-    } catch (ActivityNotFoundException unsupported) {
-      toast("通知へのアクセス設定を開けません");
+    } catch (ActivityNotFoundException | SecurityException unsupported) {
+      toast("通知へのアクセス設定を開けません · Cannot open notification access");
     }
   }
 
@@ -5939,14 +5944,14 @@ public final class MainActivity extends Activity {
 
   private void scheduleReleaseNotes() {
     scheduleSearchGestureTip();
-    if (!active || degraded || releaseNotesChecked) return;
+    if (!active || degraded || (!firstOpenPending && releaseNotesChecked)) return;
     handler.removeCallbacks(releaseNotesCheck);
     handler.post(releaseNotesCheck);
   }
 
   private void scheduleSearchGestureTip() {
     handler.removeCallbacks(searchGestureTipCheck);
-    if (active && !degraded && page.equals("home") && !expanding
+    if (active && !degraded && !firstOpenPending && page.equals("home") && !expanding
         && !flag(SearchGestureTip.HANDLED, false))
       handler.postDelayed(searchGestureTipCheck, SearchGestureTip.QUIET_MS);
   }
@@ -5974,9 +5979,19 @@ public final class MainActivity extends Activity {
   }
 
   private void showReleaseNotesIfNeeded() {
-    if (!active || degraded || releaseNotesChecked || isFinishing() || isDestroyed()
-        || root == null || !root.isAttachedToWindow() || !hasWindowFocus() || touchInProgress
-        || getCurrentFocus() instanceof EditText || LauncherDialog.isShowing(this)) return;
+    if (!active || degraded || isFinishing() || isDestroyed() || root == null
+        || !root.isAttachedToWindow() || !hasWindowFocus()) return;
+    if (firstOpenPending && firstOpenDialog != null && firstOpenDialog.isPresented()) {
+      optionalStartup("Refresh first-open permissions", refreshFirstOpenActions);
+      return;
+    }
+    if (touchInProgress || getCurrentFocus() instanceof EditText || LauncherDialog.isShowing(this)) return;
+    if (firstOpenPending) {
+      if (page.equals("home") && !editing && !expanding)
+        optionalStartup("Show first-open permissions", this::showFirstOpenSetup);
+      return;
+    }
+    if (releaseNotesChecked) return;
     try {
       PackageInfo installed = getPackageManager().getPackageInfo(getPackageName(), 0);
       long versionCode = installed.getLongVersionCode();
@@ -6011,6 +6026,99 @@ public final class MainActivity extends Activity {
       releaseNotesChecked = true;
       android.util.Log.w(LOG_TAG, "Release notes unavailable", failure);
     }
+  }
+
+  private void initializeFirstOpenSetup() {
+    firstOpenPrefs = getSharedPreferences("first_open_setup", MODE_PRIVATE);
+    int state = firstOpenPrefs.getInt("state", FirstOpenSetup.UNDECIDED);
+    if (state == FirstOpenSetup.UNDECIDED) {
+      try {
+        PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+        SharedPreferences notes = getSharedPreferences(ReleaseNotes.PREFS, MODE_PRIVATE);
+        long handled = notes.getLong(ReleaseNotes.HANDLED_VERSION, 0L);
+        state = FirstOpenSetup.resolve(state, info.firstInstallTime, info.lastUpdateTime, handled);
+        // This is onboarding, not an upgrade. Only suppress notes for the initial version.
+        if (state == FirstOpenSetup.PENDING)
+          notes.edit().putLong(ReleaseNotes.HANDLED_VERSION, info.getLongVersionCode()).apply();
+        firstOpenPrefs.edit().putInt("state", state).apply();
+      } catch (PackageManager.NameNotFoundException unavailable) {
+        return;
+      }
+    }
+    firstOpenPending = state == FirstOpenSetup.PENDING;
+  }
+
+  private void showFirstOpenSetup() {
+    LinearLayout panel = col();
+    panel.setPadding(dp(4), dp(10), dp(4), dp(4));
+    panel.addView(text("Choose what to enable. You can use Hikoboshi without granting access.",
+        15, fg), lp(-1, -2));
+
+    TextView defaultHome = firstOpenAction(panel, "ホームアプリ · Default Home app",
+        "Use Hikoboshi when you press Home. You can switch back in Android Settings.",
+        "Set as default Home", this::chooseHome);
+    TextView playback = firstOpenAction(panel, "再生 · Media controls",
+        "Optional. Android notification access lets Hikoboshi display and control active media in the dock.",
+        "Open notification access", this::mediaSettings);
+    TextView anki = AnkiExport.available(this)
+        ? firstOpenAction(panel, "AnkiDroid",
+            "Optional. Allow access to the card database for direct export. TSV export works without access.",
+            "Allow AnkiDroid access", this::requestAnkiSetupAccess)
+        : null;
+    gap(panel, 12);
+    panel.addView(text("Change these later in Settings → Permissions and integrations.", 13, fg),
+        lp(-1, -2));
+
+    refreshFirstOpenActions = () -> {
+      updateFirstOpenAction(defaultHome, "Set as default Home", "Already your Home app", holdsHome());
+      updateFirstOpenAction(playback, "Open notification access", "Notification access enabled",
+          notificationAccess());
+      if (anki != null) updateFirstOpenAction(anki, "Allow AnkiDroid access", "AnkiDroid access enabled",
+          checkSelfPermission(AnkiExport.permission(this)) == PackageManager.PERMISSION_GRANTED);
+    };
+    refreshFirstOpenActions.run();
+    firstOpenDialog = showConsole(dialogBuilder().setView(panel).pinActions()
+        .onUserDismiss(this::finishFirstOpenSetup)
+        .setPositiveButton("Continue to Hikoboshi", null), "初回設定 · First-time setup");
+  }
+
+  private TextView firstOpenAction(LinearLayout panel, String title, String description,
+      String actionLabel, Runnable action) {
+    gap(panel, 12);
+    TextView heading = text(title, 16, fg);
+    heading.setAccessibilityHeading(true);
+    panel.addView(heading, lp(-1, -2));
+    panel.addView(text(description, 14, fg), lp(-1, -2));
+    gap(panel, 5);
+    TextView control = button(actionLabel, "", description, action);
+    panel.addView(control, lp(-1, -2));
+    return control;
+  }
+
+  private void updateFirstOpenAction(TextView control, String request, String granted, boolean enabled) {
+    String label = enabled ? "✓ " + granted : request;
+    if (!label.contentEquals(control.getText())) {
+      control.setText(label);
+      control.setContentDescription(label);
+    }
+    control.setEnabled(!enabled);
+  }
+
+  private void requestAnkiSetupAccess() {
+    if (!AnkiExport.available(this)) {
+      toast("AnkiDroid is not installed. TSV export is still available.");
+      return;
+    }
+    String permission = AnkiExport.permission(this);
+    if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED)
+      requestPermissions(new String[] {permission}, REQUEST_ANKI_SETUP);
+  }
+
+  private void finishFirstOpenSetup() {
+    firstOpenPending = false;
+    firstOpenDialog = null;
+    refreshFirstOpenActions = null;
+    firstOpenPrefs.edit().putInt("state", FirstOpenSetup.COMPLETE).apply();
   }
 
   private LauncherDialog.Builder dialogBuilder() {
@@ -7054,7 +7162,8 @@ public final class MainActivity extends Activity {
       REQUEST_TSV = 13,
       REQUEST_BACKUP = 14,
       REQUEST_RESTORE = 15,
-      REQUEST_BACKUP_BEFORE_RESTORE = 16;
+      REQUEST_BACKUP_BEFORE_RESTORE = 16,
+      REQUEST_ANKI_SETUP = 17;
   private String pendingExport;
   private Uri backupBeforeRestoreSource;
   private LauncherDialog backupRestoreDialog;
@@ -7089,7 +7198,10 @@ public final class MainActivity extends Activity {
   @Override
   public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
     super.onRequestPermissionsResult(code, permissions, results);
-    if (code == REQUEST_ANKI) {
+    if (code == REQUEST_ANKI_SETUP) {
+      if (page.equals("settings") && settingsTopic == 4) render();
+      scheduleReleaseNotes();
+    } else if (code == REQUEST_ANKI) {
       if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED)
         sendToAnki(new ArrayList<>(savedWords.get().values()));
       else toast("許可されませんでした。TSV は利用できます。");
@@ -8532,11 +8644,16 @@ public final class MainActivity extends Activity {
     boolean granted = checkSelfPermission(AnkiExport.permission(this)) == PackageManager.PERMISSION_GRANTED;
     permissionRow(card, "語", "AnkiDroid へのアクセス", "AnkiDroid へのアクセス",
         "Optional permission for direct vocabulary export. TSV export does not need it.",
-        !anki ? "未インストール・任意" : granted ? "許可済み" : "書き出し時に確認",
-        () -> showConsole(dialogBuilder()
-            .setMessage("AnkiDroid があれば、単語帳の書き出し時にアクセスを確認します。TSV は権限なしで書き出せます。\n\n"
-                + "Hikoboshi asks for access when you export to AnkiDroid. TSV export needs no access.")
-            .setPositiveButton("閉じる", null), "AnkiDroid"));
+        !anki ? "未インストール・任意" : granted ? "許可済み" : "未許可・任意",
+        () -> {
+          LauncherDialog.Builder explanation = dialogBuilder().setMessage(
+              "AnkiDroid への直接書き出しにはアクセスが必要です。TSV には不要です。\n\n"
+                  + "Direct export needs access to AnkiDroid’s card database. TSV export does not.");
+          if (anki && !granted) explanation.setNegativeButton("閉じる · Close", null)
+              .setPositiveButton("許可を求める · Request access", (dialog, which) -> requestAnkiSetupAccess());
+          else explanation.setPositiveButton("閉じる · Close", null);
+          showConsole(explanation, "AnkiDroid");
+        });
     permissionRow(card, "再", "再生の通知アクセス", "さいせいのつうちアクセス",
         "Playback notification access. Open Playback settings to review or change this optional access.",
         notificationAccess() ? "許可済み" : "未許可・任意", () -> openSettingsTopic(5));
@@ -8577,8 +8694,8 @@ public final class MainActivity extends Activity {
       if (role != null && role.isRoleAvailable(RoleManager.ROLE_HOME) && !holdsHome())
         startActivityForResult(role.createRequestRoleIntent(RoleManager.ROLE_HOME), 1);
       else startActivity(new Intent(Settings.ACTION_HOME_SETTINGS));
-    } catch (ActivityNotFoundException unsupported) {
-      toast("ホームアプリの設定を開けません");
+    } catch (ActivityNotFoundException | SecurityException unsupported) {
+      toast("ホームアプリの設定を開けません · Cannot open Home settings");
     }
   }
 
