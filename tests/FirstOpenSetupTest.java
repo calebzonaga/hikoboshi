@@ -16,10 +16,13 @@ public final class FirstOpenSetupTest {
     FirstOpenSetup.ReadingPreset starter = FirstOpenSetup.ReadingPreset.STARTING;
     FirstOpenSetup.ReadingPreset learning = FirstOpenSetup.ReadingPreset.LEARNING;
     FirstOpenSetup.ReadingPreset comfortable = FirstOpenSetup.ReadingPreset.COMFORTABLE;
+    FirstOpenSetup.ReadingPreset englishGuide = FirstOpenSetup.ReadingPreset.ENGLISH_GUIDE;
     if (!starter.language.equals("ruby") || !starter.storyReadings || !starter.simpleGreeting
         || !learning.language.equals("ruby") || learning.storyReadings || learning.simpleGreeting
         || !comfortable.language.equals("kanji") || comfortable.storyReadings
-        || comfortable.simpleGreeting) throw new AssertionError("Unexpected starter profile defaults");
+        || comfortable.simpleGreeting
+        || !englishGuide.language.equals("english") || englishGuide.storyReadings
+        || englishGuide.simpleGreeting) throw new AssertionError("Unexpected starter profile defaults");
     System.out.println("First-open setup and reading preset policy passed");
   }
 

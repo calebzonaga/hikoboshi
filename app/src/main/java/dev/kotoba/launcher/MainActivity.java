@@ -1181,6 +1181,18 @@ public final class MainActivity extends Activity {
     return explainLabel(text(japanese, size, color), japanese, reading, english);
   }
 
+  private boolean englishGuides() {
+    return get("language", "ruby").equals("english");
+  }
+
+  private CharSequence englishGuideText(String japanese, String meaning, int ink) {
+    String guide = EnglishGuide.caption(japanese, meaning);
+    if (guide.isEmpty() || japanese.isEmpty()) return japanese;
+    SpannableString text = new SpannableString(japanese);
+    text.setSpan(new RubySpan(guide, ink, true), 0, japanese.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    return text;
+  }
+
   private boolean ruby() {
     return get("language", "ruby").equals("ruby");
   }
@@ -1190,18 +1202,25 @@ public final class MainActivity extends Activity {
   }
 
   private LinearLayout label(String k, String r, int size) {
-    return label(k, r, size, fg, muted);
+    return label(k, r, size, fg, muted, null);
   }
 
-  private LinearLayout label(String k, String r, int size, int ink, int readingInk) {
+  private LinearLayout label(String k, String r, int size, String meaning) {
+    return label(k, r, size, fg, muted, meaning);
+  }
+
+  private LinearLayout label(String k, String r, int size, int ink, int readingInk, String meaning) {
     LinearLayout c = col();
-    if (!r.isEmpty() && !r.equals(k)) {
-      TextView small = readingGuide(r, Math.max(10, size * .55f), readingInk);
-      small.setVisibility(ruby() && !known(k + "|" + r) ? View.VISIBLE : View.GONE);
+    boolean english = englishGuides();
+    String guide = english ? EnglishGuide.caption(k, meaning) : r;
+    if (!guide.isEmpty() && !guide.equals(k)) {
+      TextView small = english ? fitText(guide, Math.max(10, Math.round(size * .55f)), 9, 1, readingInk)
+          : readingGuide(guide, Math.max(10, size * .55f), readingInk);
+      small.setVisibility(english || ruby() && !known(k + "|" + r) ? View.VISIBLE : View.GONE);
       c.addView(small, lp(-1, -2));
     }
     c.addView(text(show(k, r), size, ink), lp(-1, -2));
-    c.setContentDescription(k);
+    c.setContentDescription(english && !guide.isEmpty() ? k + " · " + guide : k);
     return c;
   }
 
@@ -1242,7 +1261,7 @@ public final class MainActivity extends Activity {
   }
 
   private TextView button(String k, String r, String meaning, Runnable action) {
-    TextView v = text(show(k, r), 16, fg);
+    TextView v = text(englishGuides() ? englishGuideText(k, meaning, muted) : show(k, r), 16, fg);
     v.setGravity(Gravity.CENTER);
     v.setPadding(dp(9), dp(8), dp(9), dp(8));
     v.setMinHeight(dp(48));
@@ -1263,7 +1282,7 @@ public final class MainActivity extends Activity {
   }
 
   private void heading(String japanese, String reading, String english) {
-    LinearLayout title = explainLabel(label(japanese, reading, 24), japanese, reading, english);
+    LinearLayout title = explainLabel(label(japanese, reading, 24, english), japanese, reading, english);
     title.setAccessibilityHeading(true);
     body.addView(title, lp(-1, -2));
     gap(body, 16);
@@ -1949,7 +1968,7 @@ public final class MainActivity extends Activity {
     return panel;
   }
 
-  private TextView fitText(String value, int preferred, int floor, int lines, int color) {
+  private TextView fitText(CharSequence value, int preferred, int floor, int lines, int color) {
     TextView v = text(value, preferred, color);
     v.setMaxLines(lines);
     v.setEllipsize(TextUtils.TruncateAt.END);
@@ -1959,7 +1978,9 @@ public final class MainActivity extends Activity {
   }
 
   private TextView miniButton(String title, String kana, String description, Runnable action) {
-    TextView v = fitText(show(title, kana), 15, 9, 1, fg);
+    String guide = englishGuides() ? EnglishGuide.caption(title, description) : "";
+    TextView v = fitText(guide.isEmpty() ? show(title, kana) : englishGuideText(title, guide, muted),
+        15, 9, 1, fg);
     v.setGravity(Gravity.CENTER);
     v.setPadding(dp(3), 0, dp(3), 0);
     v.setBackground(controlSurface(utilityPlate(true)));
@@ -2713,12 +2734,14 @@ public final class MainActivity extends Activity {
     Runnable[] actions = {this::openStory, () -> go("dictionary", "open"),
         () -> launchLearning(true), () -> go("notes", "open")};
     String[] glyphs = {"本", "字", "学", "記"};
+    String[] guides = {"Read", "Dictionary", "Study", "Notes"};
+    boolean english = englishGuides();
     for (int i = 0; i < names.length; i++) {
       LinearLayout block = col();
       block.setGravity(Gravity.CENTER);
       block.setBackground(quickActionPlate(tight, COLOR_ID[i]));
       int glyphColor = readableSecondary(blend(COLOR_ID[i], fg, .30f), hi, lo);
-      int iconBox = tight ? 24 : 28;
+      int iconBox = english ? (tight ? 18 : 23) : tight ? 24 : 28;
       // Use one font, optical weight, and baseline for the four kanji, including the dense 記.
       TextView icon = fitText(glyphs[i], tight ? 18 : 22, 10, 1, glyphColor);
       if (uiTypeface == null) icon.setTypeface(icon.getTypeface(), Typeface.BOLD);
@@ -2726,9 +2749,15 @@ public final class MainActivity extends Activity {
       icon.setIncludeFontPadding(true);
       icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
       block.addView(icon, lp(iconBox, iconBox));
+      if (english) {
+        TextView hint = fitText(guides[i], 9, 7, 1, readableSecondary(muted, hi, lo));
+        hint.setGravity(Gravity.CENTER);
+        hint.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        block.addView(hint, lp(-1, 10));
+      }
       TextView buttonText = fitText(show(names[i], kana[i]), tight ? 11 : 13, 8, 1, fg);
       buttonText.setGravity(Gravity.CENTER);
-      block.addView(buttonText, lp(-1, tight ? 17 : 20));
+      block.addView(buttonText, lp(-1, english ? (tight ? 15 : 18) : tight ? 17 : 20));
       block.setContentDescription(names[i] + " · " + help[i]);
       press(block, actions[i], "open", names[i], kana[i], help[i]);
       if (i > 0) gap(quick, 5);
@@ -2997,7 +3026,8 @@ public final class MainActivity extends Activity {
           rd.setSpan(new RubySpan(parts[1], muted), divide, ds.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         date.setText(rd);
-      } else date.setText(show(ds, dr));
+      } else if (englishGuides()) date.setText(englishGuideText(ds, t.format(HOME_ENGLISH_DATE), muted));
+      else date.setText(show(ds, dr));
       explainLabel(date, ds, dr, t.format(HOME_ENGLISH_DATE));
       String wd = CalendarText.weekday(t.toLocalDate());
       String wr =
@@ -3008,7 +3038,8 @@ public final class MainActivity extends Activity {
         reading.setSpan(new RubySpan(wr, weekday.getCurrentTextColor()), 0, wd.length(),
             Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         weekday.setText(reading);
-      } else weekday.setText(show(wd, wr));
+      } else if (englishGuides()) weekday.setText(englishGuideText(wd, t.format(HOME_ENGLISH_WEEKDAY), muted));
+      else weekday.setText(show(wd, wr));
       explainLabel(weekday, wd, wr, t.format(HOME_ENGLISH_WEEKDAY));
       String s = homeSeason(t);
       Lexicon.Word w = Lexicon.get(s);
@@ -3740,10 +3771,16 @@ public final class MainActivity extends Activity {
   private final class RubySpan extends ReplacementSpan {
     final String reading;
     final int color;
+    final boolean useUiTypeface;
 
     RubySpan(String r, int c) {
+      this(r, c, false);
+    }
+
+    RubySpan(String r, int c, boolean useUiTypeface) {
       reading = r;
       color = c;
+      this.useUiTypeface = useUiTypeface;
     }
 
     @Override
@@ -3755,8 +3792,8 @@ public final class MainActivity extends Activity {
         android.graphics.Paint.FontMetricsInt fm) {
       float old = p.getTextSize(), a = p.measureText(t, start, end);
       Typeface face = p.getTypeface();
-      if (uiTypeface != null && uiTypeface.equals(face)) p.setTypeface(Typeface.DEFAULT);
-      p.setTextSize(old * .45f);
+      if (!useUiTypeface && uiTypeface != null && uiTypeface.equals(face)) p.setTypeface(Typeface.DEFAULT);
+      p.setTextSize(old * (useUiTypeface ? .55f : .45f));
       float b = p.measureText(reading);
       p.setTypeface(face);
       p.setTextSize(old);
@@ -3786,8 +3823,8 @@ public final class MainActivity extends Activity {
       float width = getSize(p, t, start, end, null);
       c.drawText(t, start, end, x + (width - p.measureText(t, start, end)) / 2, y, p);
       Typeface face = p.getTypeface();
-      if (uiTypeface != null && uiTypeface.equals(face)) p.setTypeface(Typeface.DEFAULT);
-      p.setTextSize(sz * .45f);
+      if (!useUiTypeface && uiTypeface != null && uiTypeface.equals(face)) p.setTypeface(Typeface.DEFAULT);
+      p.setTextSize(sz * (useUiTypeface ? .55f : .45f));
       p.setColor(color);
       c.drawText(reading, x + (width - p.measureText(reading)) / 2, y - sz * .9f, p);
       p.setTypeface(face);
@@ -3915,7 +3952,7 @@ public final class MainActivity extends Activity {
 
   private LinearLayout actionRow(
       LinearLayout parent, View key, String k, String r, String meaning, Runnable action) {
-    return actionRow(parent, key, k, r, meaning, action, label(k, r, 17));
+    return actionRow(parent, key, k, r, meaning, action, label(k, r, 17, meaning));
   }
 
   private LinearLayout actionRow(
@@ -4710,10 +4747,12 @@ public final class MainActivity extends Activity {
     display.setSingleLine();
     display.setEllipsize(TextUtils.TruncateAt.END);
     View title = display;
-    if (style.showReading(app.label, reading)) {
+    String englishName = englishGuides() ? EnglishGuide.caption(app.label, app.originalName) : "";
+    if (!englishName.isEmpty() || style.showReading(app.label, reading)) {
       LinearLayout name = col();
       name.setGravity(Gravity.CENTER_VERTICAL);
-      TextView phonetic = readingGuide(reading, 10, muted);
+      TextView phonetic = englishName.isEmpty() ? readingGuide(reading, 10, muted)
+          : fitText(englishName, 10, 9, 1, muted);
       phonetic.setSingleLine();
       phonetic.setEllipsize(TextUtils.TruncateAt.END);
       if (style.growForText) phonetic.setMinHeight(dp(15));
@@ -4734,8 +4773,9 @@ public final class MainActivity extends Activity {
       mark.setGravity(Gravity.CENTER);
       line.addView(mark, lp(20, -1));
     }
-    line.setContentDescription(reading.isEmpty() || reading.equals(app.label)
-        ? app.label : app.label + " · " + reading);
+    String spokenGuide = englishGuides() ? englishName : reading;
+    line.setContentDescription(spokenGuide.isEmpty() || spokenGuide.equals(app.label)
+        ? app.label : app.label + " · " + spokenGuide);
     if (pinned == null) {
       pressDrawerRow(line, () -> {
         if (editing) editApp(app);
@@ -5279,7 +5319,9 @@ public final class MainActivity extends Activity {
         meanings = {"Saved words", "Home", "Apps"};
     for (int i = 0; i < pages.length; i++) {
       final String p = pages[i];
-      TextView n = text(glyphs[i] + "  " + names[i], 14, fg);
+      String name = glyphs[i] + "  " + names[i];
+      String guide = englishGuides() ? meanings[i] : "";
+      TextView n = text(guide.isEmpty() ? name : englishGuideText(name, guide, muted), 14, fg);
       n.setContentDescription(names[i] + " · " + meanings[i]);
       n.setSingleLine();
       n.setSelected(page.equals(p) && !expanding);
@@ -6132,7 +6174,7 @@ public final class MainActivity extends Activity {
     // pinned footer on a small window or at large font sizes.
     labels[presets.length] = "Keep defaults";
     showConsole(dialogBuilder()
-        .setMessage("Set your starting reading aids. All content stays available.")
+        .setMessage("Choose help for Japanese menus. Reading content stays the same. You can switch anytime in Settings.")
         .setItems(labels, (d, index) ->
             finishFirstReadingPreset(index == presets.length ? null : presets[index])),
         "日本語のレベル · Japanese reading level");
@@ -8014,7 +8056,7 @@ public final class MainActivity extends Activity {
   }
 
   private void settingsGroupTitle(String japanese, String reading, String english) {
-    LinearLayout title = inspectSetting(label(japanese, reading, 16, accent, muted),
+    LinearLayout title = inspectSetting(label(japanese, reading, 16, accent, muted, english),
         japanese, reading, english);
     title.setAccessibilityHeading(true);
     body.addView(title, lp(-1, -2));
@@ -8077,6 +8119,14 @@ public final class MainActivity extends Activity {
         }
       }
       visible = rubyText;
+    }
+    if (englishGuides() && english != null && !english.equals(japanese)
+        && english.length() <= 160 && !english.isEmpty()) {
+      SpannableStringBuilder bilingual = new SpannableStringBuilder(english);
+      bilingual.setSpan(new android.text.style.RelativeSizeSpan(.87f), 0, bilingual.length(),
+          Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+      bilingual.append('\n').append(japanese);
+      visible = bilingual;
     }
     TextView caption = text(visible, size, color);
     if (english != null) inspectSetting(caption, japanese, reading, english);
@@ -8331,6 +8381,16 @@ public final class MainActivity extends Activity {
           put("language", "kanji");
           render();
         });
+    choice(
+        body,
+        "英語ガイド",
+        "えいごガイド",
+        "Keep Japanese headings and use short English hints instead of furigana. Stories and Reader text stay in Japanese.",
+        get("language", "ruby").equals("english"),
+        () -> {
+          put("language", "english");
+          render();
+        });
     gap(body, 18);
     settingsGroupTitle("あいさつ", "", "Greetings");
     toggle(body, "やさしいあいさつ", "", "Use simpler Japanese for greetings", "simpleGreeting", false);
@@ -8575,7 +8635,7 @@ public final class MainActivity extends Activity {
           if (enabled) scheduleAppUpdateCheck();
           else handler.removeCallbacks(updateOnOpen);
         });
-    body.addView(inspectSetting(label(updateMessageJa, "", 13, muted, muted),
+    body.addView(inspectSetting(label(updateMessageJa, "", 13, muted, muted, updateMessageEn),
         updateMessageJa, "", updateMessageEn), lp(-1, -2));
     if (updateDownloading) {
       body.addView(settingsButton("ダウンロードを中止", "ダウンロードをちゅうし",
@@ -8866,7 +8926,7 @@ public final class MainActivity extends Activity {
   }
 
   private void settingsLabel(String k, String r, String meaning) {
-    LinearLayout title = inspectSetting(label(k, r, 17), k, r, meaning);
+    LinearLayout title = inspectSetting(label(k, r, 17, meaning), k, r, meaning);
     body.addView(title, lp(-1, -2));
   }
 
@@ -8900,7 +8960,7 @@ public final class MainActivity extends Activity {
     line.setBackground(controlSurface(plate));
     line.setPadding(dp(12), dp(8), dp(12), dp(8));
     if (page.equals("settings")) line.setMinimumHeight(dp(54));
-    line.addView(label(k, r, 16, ink, readingInk), new LinearLayout.LayoutParams(0, -2, 1));
+    line.addView(label(k, r, 16, ink, readingInk, meaning), new LinearLayout.LayoutParams(0, -2, 1));
     TextView check = text(checked ? "●" : "○", 18, markerColor);
     check.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
     line.addView(check, lp(24, 32));
@@ -8932,7 +8992,7 @@ public final class MainActivity extends Activity {
     LinearLayout line = row();
     line.setMinimumHeight(dp(56));
     line.setPaddingRelative(dp(11), dp(5), dp(3), dp(5));
-    line.addView(label(k, r, 16), new LinearLayout.LayoutParams(0, -2, 1));
+    line.addView(label(k, r, 16, meaning), new LinearLayout.LayoutParams(0, -2, 1));
     Switch sw = new Switch(this);
     sw.setHapticFeedbackEnabled(false);
     applyUiTypeface(sw);

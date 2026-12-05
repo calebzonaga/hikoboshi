@@ -13,7 +13,9 @@ final class FirstOpenSetup {
   enum ReadingPreset {
     STARTING("Just starting\nFurigana and story readings", "ruby", true, true),
     LEARNING("Learning kanji\nMenu furigana", "ruby", false, false),
-    COMFORTABLE("Comfortable reading\nKanji on menus", "kanji", false, false);
+    COMFORTABLE("Comfortable reading\nKanji on menus", "kanji", false, false),
+    ENGLISH_GUIDE("English guide\nJapanese headings with short English hints", "english",
+        false, false);
 
     final String label, language;
     final boolean storyReadings, simpleGreeting;
