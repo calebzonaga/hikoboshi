@@ -18,6 +18,9 @@ final class MenuOptionGlossary {
   private static final Entry READABLE = new Entry("よめる", "Mark the word as readable and hide its furigana.");
   private static final Entry DICTIONARY = new Entry("じしょ", "Look up this word in the offline dictionary.");
   private static final Entry EDIT = new Entry("へんしゅう", "Edit this app’s Home shortcut.");
+  private static final Entry UPDATE_DOWNLOAD = new Entry("", "Download and verify the official update.");
+  private static final Entry UPDATE_LATER = new Entry("あとで", "Return without installing right now.");
+  private static final Entry UPDATE_PERMISSION = new Entry("けんげんをひらく", "Open Android’s permission for installing updates.");
   private static final Entry OK = new Entry("", "Close this message.");
 
   private MenuOptionGlossary() {}
@@ -36,6 +39,9 @@ final class MenuOptionGlossary {
       case "読める": return READABLE;
       case "辞書": return DICTIONARY;
       case "編集": return EDIT;
+      case "ダウンロード": return UPDATE_DOWNLOAD;
+      case "後で": return UPDATE_LATER;
+      case "権限を開く": return UPDATE_PERMISSION;
       case "OK": return OK;
       default: return null;
     }

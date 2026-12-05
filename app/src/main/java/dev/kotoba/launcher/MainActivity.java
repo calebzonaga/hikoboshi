@@ -86,6 +86,8 @@ public final class MainActivity extends Activity {
       boolean next = Intent.ACTION_SCREEN_ON.equals(intent.getAction());
       if (next == screenInteractive) return;
       screenInteractive = next;
+      if (next) scheduleAppUpdateCheck();
+      else handler.removeCallbacks(updateOnOpen);
       if (!next) fastUntil = 0;
       syncDisplayRefresh();
       updateAmbientMotion();
@@ -465,11 +467,15 @@ public final class MainActivity extends Activity {
     handler.removeCallbacks(tick);
     if (minuteTickNeeded()) handler.post(tick);
     scheduleReleaseNotes();
+    updateForeground = true;
+    scheduleAppUpdateCheck();
   }
 
   @Override
   protected void onPause() {
     active = false;
+    updateForeground = false;
+    handler.removeCallbacks(updateOnOpen);
     // Results cannot be presented while paused. Clear only a pending search,
     // so returning to the Reader keeps any completed highlight in place.
     if (readerLookup != null) clearReaderExamine();
@@ -528,6 +534,7 @@ public final class MainActivity extends Activity {
     appIo.shutdownNow();
     coverIo.shutdownNow();
     weatherIo.shutdownNow();
+    updateIo.shutdownNow();
     io.execute(dictionary::close);
     io.shutdown();
     super.onDestroy();
@@ -7716,7 +7723,7 @@ public final class MainActivity extends Activity {
       "Sound effects, haptics, volume, and motion.",
       "Manage the default Home app and optional Android access.",
       "Playback controls, visual effects, and optional notification access.",
-      "Backup, restore, patch notes, and help."
+      "Backup, restore, app updates, patch notes, and help."
   };
 
   private void settingsPage() {
@@ -8205,6 +8212,235 @@ public final class MainActivity extends Activity {
     gap(body, 6);
   }
 
+  private static final String UPDATE_PREFS = "official_updates";
+  private final java.util.concurrent.ThreadPoolExecutor updateIo = IdleWorker.serial("Hikoboshi-update", 3_000L);
+  private final Runnable updateOnOpen = () -> checkAppUpdate(false);
+  private volatile boolean updateForeground, updateAutomatic = true;
+  private boolean updateBusy, updateUnsupported, updateDownloading;
+  private volatile boolean updateCancelDownload;
+  private OfficialUpdates.Release nextUpdate;
+  private String verifiedUpdate;
+  private String updateMessageJa = "端末内のデータを残したまま更新できます。";
+  private String updateMessageEn = "Official updates keep your words and settings.";
+
+  private SharedPreferences updatePrefs() {
+    return getSharedPreferences(UPDATE_PREFS, MODE_PRIVATE);
+  }
+
+  private void scheduleAppUpdateCheck() {
+    handler.removeCallbacks(updateOnOpen);
+    if (!updateForeground || !screenInteractive || updateBusy || updateUnsupported
+        || !UpdatePolicy.PACKAGE.equals(getPackageName())) return;
+    SharedPreferences settings = updatePrefs();
+    updateAutomatic = settings.getBoolean("auto", true);
+    if (updateAutomatic && UpdatePolicy.checkDue(System.currentTimeMillis(),
+        settings.getLong("attempt", 0), settings.getLong("success", 0))) {
+      handler.postDelayed(updateOnOpen, 10_000L);
+    }
+  }
+
+  private boolean updateSettingsVisible() {
+    return updateForeground && page.equals("settings") && settingsTopic == 6;
+  }
+
+  private void refreshUpdateSettings() {
+    if (!updateSettingsVisible()) return;
+    int y = scroll == null ? 0 : scroll.getScrollY();
+    render();
+    ScrollView restored = scroll;
+    if (restored != null && y > 0) restored.post(() -> restored.scrollTo(0, y));
+  }
+
+  private void updateStatus(String japanese, String english) {
+    updateMessageJa = japanese;
+    updateMessageEn = english;
+    refreshUpdateSettings();
+  }
+
+  private void checkAppUpdate(boolean manual) {
+    if (!updateForeground || !screenInteractive || updateUnsupported || updateBusy || updateIo.isShutdown()) return;
+    SharedPreferences local = updatePrefs();
+    long now = System.currentTimeMillis();
+    if (!manual && (!local.getBoolean("auto", true) || !UpdatePolicy.checkDue(now,
+        local.getLong("attempt", 0), local.getLong("success", 0)))) return;
+    ConnectivityManager net = getSystemService(ConnectivityManager.class);
+    NetworkCapabilities caps = net == null ? null : net.getNetworkCapabilities(net.getActiveNetwork());
+    if (caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+      if (manual) updateStatus("インターネットに接続されていません。", "No internet connection. Try again when online.");
+      return;
+    }
+    updateBusy = true;
+    local.edit().putLong("attempt", now).apply();
+    if (manual) updateStatus("更新を確認中…", "Checking GitHub Releases…");
+    updateIo.execute(() -> {
+      try {
+        PackageInfo installed = OfficialUpdates.installed(this);
+        if (!OfficialUpdates.isOfficial(installed)) {
+          handler.post(() -> {
+            updateBusy = false;
+            updateUnsupported = true;
+            updateStatus("このビルドは自動更新に対応していません。", "Updates are available only in the official signed standalone app.");
+          });
+          return;
+        }
+        OfficialUpdates.Release result = OfficialUpdates.check(installed.versionName,
+            () -> !updateForeground || (!manual && !updateAutomatic));
+        local.edit().putLong("success", System.currentTimeMillis()).apply();
+        handler.post(() -> {
+          updateBusy = false;
+          nextUpdate = result;
+          verifiedUpdate = null;
+          if (result == null) {
+            if (manual || updateSettingsVisible()) updateStatus("最新版を使用中です。", "You’re up to date.");
+          } else {
+            updateStatus("更新できます： " + result.version, "Version " + result.version + " is available.");
+            if (!manual && updateForeground && updateAutomatic && !updateSettingsVisible()
+                && !result.version.equals(local.getString("announced", ""))) {
+              local.edit().putString("announced", result.version).apply();
+              toast("更新があります · Update available in Settings");
+            }
+          }
+        });
+      } catch (OfficialUpdates.FeedUnavailable unavailable) {
+        local.edit().putLong("success", System.currentTimeMillis()).apply();
+        handler.post(() -> {
+          updateBusy = false;
+          if (manual || updateSettingsVisible()) updateStatus("更新情報はまだ公開されていません。", "GitHub’s release feed is unavailable or not public yet.");
+        });
+      } catch (java.io.InterruptedIOException cancelled) {
+        handler.post(() -> {
+          updateBusy = false;
+          if (manual || updateSettingsVisible()) updateStatus("更新を確認できませんでした。", "Couldn’t check for updates. Try again when connected.");
+        });
+      } catch (Exception error) {
+        handler.post(() -> {
+          updateBusy = false;
+          if (manual || updateSettingsVisible()) updateStatus("更新を確認できませんでした。", "Couldn’t check for updates. Try again when connected.");
+        });
+      }
+    });
+  }
+
+  private void updateSettingRows() {
+    if (!UpdatePolicy.PACKAGE.equals(getPackageName())) return;
+    gap(body, 14);
+    settingsGroupTitle("アプリの更新", "アプリのこうしん", "App updates");
+    updateAutomatic = updatePrefs().getBoolean("auto", true);
+    settingsSwitch(body, "更新の自動確認", "こうしんのじどうかくにん",
+        "Check for releases while Hikoboshi is open. Downloads and installs always ask first.",
+        updateAutomatic, enabled -> {
+          updateAutomatic = enabled;
+          updatePrefs().edit().putBoolean("auto", enabled).apply();
+          if (enabled) scheduleAppUpdateCheck();
+          else handler.removeCallbacks(updateOnOpen);
+        });
+    body.addView(inspectSetting(label(updateMessageJa, "", 13, muted, muted),
+        updateMessageJa, "", updateMessageEn), lp(-1, -2));
+    if (updateDownloading) {
+      body.addView(settingsButton("ダウンロードを中止", "ダウンロードをちゅうし",
+          "Cancel update download", () -> updateCancelDownload = true), lp(-1, -2));
+    }
+    if (!updateBusy && !updateUnsupported) {
+      body.addView(settingsButton("更新を確認", "こうしんをかくにん", "Check for updates",
+          () -> checkAppUpdate(true)), lp(-1, -2));
+      if (nextUpdate != null) {
+        if (verifiedUpdate == null) {
+          body.addView(settingsButton("ダウンロード", "", "Download Hikoboshi " + nextUpdate.version,
+              this::confirmUpdateDownload), lp(-1, -2));
+        } else {
+          body.addView(settingsButton("更新をインストール", "こうしんをインストール",
+              "Install verified update", this::installVerifiedUpdate), lp(-1, -2));
+        }
+      }
+    }
+  }
+
+  private void confirmUpdateDownload() {
+    OfficialUpdates.Release release = nextUpdate;
+    if (updateBusy || release == null) return;
+    int mb = (int) Math.ceil(release.size / 1_000_000.0);
+    showConsole(dialogBuilder()
+        .setMessage("Hikoboshi " + release.version + " · 約 " + mb + " MB\n\n"
+            + "The app will verify this download before Android asks you to install it. "
+            + "Your words and settings will stay in place.")
+        .setNegativeButton("戻る", null)
+        .setPositiveButton("ダウンロード", (dialog, which) -> downloadUpdate(release)),
+        "アプリの更新");
+  }
+
+  private void downloadUpdate(OfficialUpdates.Release release) {
+    if (updateBusy || nextUpdate != release || updateIo.isShutdown()) return;
+    updateBusy = true;
+    updateDownloading = true;
+    updateCancelDownload = false;
+    verifiedUpdate = null;
+    updateStatus("ダウンロードと検証中…", "Downloading and verifying…");
+    updateIo.execute(() -> {
+      try {
+        String checked = OfficialUpdates.download(this, release, () -> updateCancelDownload);
+        handler.post(() -> {
+          updateBusy = false;
+          updateDownloading = false;
+          verifiedUpdate = checked;
+          updateStatus("検証が完了しました。", "Verified. Tap Install to continue.");
+          if (updateForeground && !updateSettingsVisible())
+            toast("検証済み · Install from Settings");
+        });
+      } catch (java.io.InterruptedIOException cancelled) {
+        handler.post(() -> {
+          updateBusy = false;
+          updateDownloading = false;
+          if (updateCancelDownload) updateStatus("ダウンロードを中止しました。", "Download cancelled.");
+          else updateStatus("ダウンロードできませんでした。", "Download timed out. Try again.");
+        });
+      } catch (OfficialUpdates.InvalidPackage error) {
+        handler.post(() -> {
+          updateBusy = false;
+          updateDownloading = false;
+          updateStatus("更新ファイルを検証できませんでした。", "The APK failed verification and was not installed.");
+        });
+      } catch (Exception error) {
+        handler.post(() -> {
+          updateBusy = false;
+          updateDownloading = false;
+          updateStatus("ダウンロードできませんでした。", "Download failed. Check the connection and available storage.");
+        });
+      }
+    });
+  }
+
+  private void installVerifiedUpdate() {
+    if (!updateForeground || verifiedUpdate == null || !UpdateFileProvider.file(this, verifiedUpdate).isFile()) {
+      verifiedUpdate = null;
+      updateStatus("更新ファイルをもう一度ダウンロードしてください。", "Download the update again before installing.");
+      return;
+    }
+    if (!getPackageManager().canRequestPackageInstalls()) {
+      showConsole(dialogBuilder().setMessage(
+          "Android の設定で「この提供元を許可」を有効にして、ここに戻ってください。\n\n"
+          + "Android needs permission to install from Hikoboshi. After allowing it, return and tap Install again.")
+          .setNegativeButton("後で", null)
+          .setPositiveButton("権限を開く", (dialog, which) -> {
+            try {
+              startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                  Uri.parse("package:" + getPackageName())));
+            } catch (ActivityNotFoundException | SecurityException unavailable) {
+              toast("Android のインストール設定を開けません");
+            }
+          }), "インストールの許可");
+      return;
+    }
+    try {
+      Uri apk = UpdateFileProvider.uri(this, verifiedUpdate);
+      Intent install = new Intent(Intent.ACTION_VIEW).setDataAndType(apk, UpdateFileProvider.MIME);
+      install.setClipData(ClipData.newRawUri("Hikoboshi update", apk));
+      install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+      startActivity(install);
+    } catch (ActivityNotFoundException | SecurityException unavailable) {
+      updateStatus("Android のインストーラーを開けません。", "Android’s package installer couldn’t open the update.");
+    }
+  }
+
   private void backupSettings() {
     LinearLayout save = settingsActionRow(
         body,
@@ -8243,6 +8479,7 @@ public final class MainActivity extends Activity {
           edit.apply();
         });
     body.addView(settingsButton("使い方と出典", "つかいかたとしゅってん", "Help and credits", this::showHelp), lp(-1, -2));
+    updateSettingRows();
   }
 
   private void homeLayouts() {

@@ -33,6 +33,7 @@ fi
 "$BT/aapt2" compile --dir app/src/main/res -o "$TMP/resources.zip"
 sed -e "s/<manifest xmlns:android=/<manifest package=\"$APPLICATION_ID\" android:versionCode=\"$VERSION_CODE\" android:versionName=\"$VERSION_NAME\" xmlns:android=/" \
   -e 's/\${kotobaAppLabel}/'"$APP_LABEL"'/g' \
+  -e 's/\${applicationId}/'"$APPLICATION_ID"'/g' \
   -e 's/\${kotobaMediaLabel}/'"$APP_LABEL"' — 再生/g' \
   app/src/main/AndroidManifest.xml > "$TMP/AndroidManifest.xml"
 "$BT/aapt2" link -I "$JAR" --manifest "$TMP/AndroidManifest.xml" --min-sdk-version 29 --target-sdk-version 34 -A "$TMP/assets" --java "$TMP/generated" --custom-package "$CODE_NAMESPACE" -o "$TMP/resources.apk" "$TMP/resources.zip"

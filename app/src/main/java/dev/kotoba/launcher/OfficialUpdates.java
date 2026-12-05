@@ -1,0 +1,273 @@
+package dev.kotoba.launcher;
+
+import android.content.Context;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InterruptedIOException;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Locale;
+import java.util.function.BooleanSupplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+final class OfficialUpdates {
+  private static final int SIGNING = PackageManager.GET_SIGNING_CERTIFICATES;
+  private static final int META_MAX = 384 * 1024;
+  private static final int SUM_MAX = 24 * 1024;
+
+  static final class FeedUnavailable extends IOException { }
+  static final class InvalidPackage extends IOException { }
+
+  static final class Release {
+    final String version;
+    final URI apk, checksums;
+    final long size;
+    final String sha256;
+    Release(String version, URI apk, long size, String sha256, URI checksums) {
+      this.version = version;
+      this.apk = apk;
+      this.size = size;
+      this.sha256 = sha256;
+      this.checksums = checksums;
+    }
+  }
+
+  private OfficialUpdates() {}
+
+  static PackageInfo installed(Context context) throws PackageManager.NameNotFoundException {
+    return context.getPackageManager().getPackageInfo(context.getPackageName(), SIGNING);
+  }
+
+  static boolean isOfficial(PackageInfo info) {
+    if (info == null || !UpdatePolicy.PACKAGE.equals(info.packageName) || info.signingInfo == null)
+      return false;
+    Signature[] signers = info.signingInfo.getApkContentsSigners();
+    return signers != null && signers.length == 1 &&
+        UpdatePolicy.CERT.equals(hex(digest().digest(signers[0].toByteArray())));
+  }
+
+  static Release check(String installedVersion, BooleanSupplier cancelled) throws IOException {
+    URI feed = URI.create(UpdatePolicy.FEED);
+    try {
+      return parse(new JSONObject(small(feed, true, META_MAX, cancelled)), installedVersion);
+    } catch (JSONException | IllegalArgumentException invalid) {
+      throw new IOException("Invalid official release response", invalid);
+    }
+  }
+
+  static Release parse(JSONObject release, String installedVersion) throws JSONException, IOException {
+    if (!release.has("draft") || !release.has("prerelease")
+        || release.getBoolean("draft") || release.getBoolean("prerelease")) return null;
+    String tag = release.getString("tag_name");
+    if (!tag.startsWith("v")) throw new IOException("Invalid release tag");
+    String version = tag.substring(1);
+    if (!UpdatePolicy.version(version)) throw new IOException("Invalid release version");
+    if (!UpdatePolicy.newer(installedVersion, version)) return null;
+    JSONArray assets = release.getJSONArray("assets");
+    URI apk = null, sums = null;
+    long size = 0;
+    String sha = null;
+    String name = UpdatePolicy.fileName(version);
+    for (int i = 0; i < assets.length(); i++) {
+      JSONObject asset = assets.getJSONObject(i);
+      String assetName = asset.optString("name");
+      if (!name.equals(assetName) && !"SHA256SUMS".equals(assetName)) continue;
+      if (!"uploaded".equals(asset.optString("state"))) throw new IOException("Release asset not ready");
+      URI url = URI.create(asset.getString("browser_download_url"));
+      if (!UpdatePolicy.assetUri(url, version, assetName)) throw new IOException("Invalid asset URL");
+      if (name.equals(assetName)) {
+        if (apk != null) throw new IOException("Duplicate APK asset");
+        apk = url;
+        size = asset.getLong("size");
+        if (size <= 0 || size > UpdatePolicy.MAX_APK) throw new IOException("Invalid APK size");
+        String digest = asset.isNull("digest") ? "" : asset.getString("digest");
+        if (!digest.isEmpty()) {
+          if (!digest.startsWith("sha256:") || !UpdatePolicy.hash(digest.substring(7)))
+            throw new IOException("Invalid release digest");
+          sha = digest.substring(7);
+        }
+      } else {
+        if (sums != null) throw new IOException("Duplicate checksum asset");
+        sums = url;
+      }
+    }
+    if (apk == null || (sha == null && sums == null)) throw new IOException("Release assets unavailable");
+    return new Release(version, apk, size, sha, sums);
+  }
+
+  static String checksum(String document, String version) throws IOException {
+    Pattern match = Pattern.compile("^([0-9a-f]{64})[ \\t]+\\*?" +
+        Pattern.quote(UpdatePolicy.fileName(version)) + "$");
+    String result = null;
+    for (String line : document.split("\\r?\\n")) {
+      Matcher item = match.matcher(line);
+      if (!item.matches()) continue;
+      if (result != null) throw new IOException("Ambiguous release checksum");
+      result = item.group(1);
+    }
+    if (result == null) throw new IOException("Missing release checksum");
+    return result;
+  }
+
+  static String download(Context context, Release release, BooleanSupplier cancelled) throws IOException {
+    String sha = release.sha256;
+    if (sha == null) sha = checksum(small(release.checksums, false, SUM_MAX, cancelled), release.version);
+    File target = UpdateFileProvider.file(context, sha);
+    File directory = target.getParentFile();
+    if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("Update storage unavailable");
+    if (target.isFile() && target.length() == release.size && sha.equals(hashFile(target, cancelled))) {
+      verifyArchive(context, target, release.version);
+      return sha;
+    }
+    File[] old = directory.listFiles();
+    if (old != null) for (File file : old) {
+      if (file.getName().endsWith(".apk") || file.getName().endsWith(".partial")) file.delete();
+    }
+    if (directory.getUsableSpace() < release.size + 8L * 1024 * 1024)
+      throw new IOException("Insufficient space for update");
+    File temp = File.createTempFile("download-", ".partial", directory);
+    try {
+      MessageDigest digest = digest();
+      try (FileOutputStream stream = new FileOutputStream(temp)) {
+        if (fetch(release.apk, false, release.size, cancelled, stream, digest) != release.size)
+          throw new InvalidPackage();
+        stream.getFD().sync();
+      }
+      cancellation(cancelled);
+      if (!sha.equals(hex(digest.digest()))) throw new InvalidPackage();
+      // Use an APK suffix for Android's package parser. Never grant a URI before the checks pass.
+      if (!temp.renameTo(target)) throw new IOException("Could not stage update");
+      try {
+        verifyArchive(context, target, release.version);
+        cancellation(cancelled);
+        return sha;
+      } catch (IOException | RuntimeException unsafe) {
+        target.delete();
+        throw unsafe;
+      }
+    } finally {
+      temp.delete();
+    }
+  }
+
+  static boolean archiveMatches(PackageInfo current, PackageInfo archive, String version) {
+    return isOfficial(current) && isOfficial(archive) && version.equals(archive.versionName)
+        && UpdatePolicy.newer(current.versionName, archive.versionName)
+        && archive.getLongVersionCode() > current.getLongVersionCode();
+  }
+
+  private static void verifyArchive(Context context, File file, String version) throws IOException {
+    PackageInfo current;
+    try {
+      current = installed(context);
+    } catch (PackageManager.NameNotFoundException unavailable) {
+      throw new InvalidPackage();
+    }
+    PackageInfo archive = context.getPackageManager().getPackageArchiveInfo(file.getPath(), SIGNING);
+    if (!archiveMatches(current, archive, version)) throw new InvalidPackage();
+  }
+
+  private static String small(URI uri, boolean feed, int max, BooleanSupplier cancelled) throws IOException {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    fetch(uri, feed, max, cancelled, out, null);
+    return out.toString(StandardCharsets.UTF_8.name());
+  }
+
+  private static long fetch(URI source, boolean feed, long max, BooleanSupplier cancelled,
+      OutputStream out, MessageDigest digest) throws IOException {
+    URI next = source;
+    long startNanos = System.nanoTime();
+    long budgetNanos = (feed || max <= SUM_MAX ? 20L : 300L) * 1_000_000_000L;
+    BooleanSupplier bounded = () -> cancelled.getAsBoolean()
+        || System.nanoTime() - startNanos >= budgetNanos;
+    for (int redirect = 0; redirect <= 3; redirect++) {
+      cancellation(bounded);
+      HttpURLConnection connection = (HttpURLConnection) next.toURL().openConnection();
+      try {
+        connection.setInstanceFollowRedirects(false);
+        connection.setConnectTimeout(6500);
+        connection.setReadTimeout(10000);
+        connection.setRequestProperty("User-Agent", "Hikoboshi-Android-Updater");
+        connection.setRequestProperty("Accept", feed ? "application/vnd.github+json" : "application/octet-stream");
+        if (feed) connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
+        int status = connection.getResponseCode();
+        if (!feed && (status == 301 || status == 302 || status == 303 || status == 307 || status == 308)) {
+          String location = connection.getHeaderField("Location");
+          if (location == null) throw new IOException("Missing release redirect");
+          next = next.resolve(location);
+          if (!UpdatePolicy.cdnUri(next)) throw new IOException("Unexpected release redirect");
+          continue;
+        }
+        if (feed && status == 404) throw new FeedUnavailable();
+        if (status != HttpURLConnection.HTTP_OK || connection.getContentLengthLong() > max)
+          throw new IOException("Release request failed");
+        try (InputStream stream = connection.getInputStream()) {
+          return copy(stream, max, bounded, out, digest);
+        }
+      } finally {
+        connection.disconnect();
+      }
+    }
+    throw new IOException("Too many release redirects");
+  }
+
+  static long copy(InputStream stream, long max, BooleanSupplier cancelled, OutputStream out,
+      MessageDigest digest) throws IOException {
+    byte[] buffer = new byte[32 * 1024];
+    long total = 0;
+    while (true) {
+      cancellation(cancelled);
+      int n = stream.read(buffer);
+      if (n == -1) return total;
+      total += n;
+      if (total > max) throw new IOException("Response too large");
+      out.write(buffer, 0, n);
+      if (digest != null) digest.update(buffer, 0, n);
+    }
+  }
+
+  private static void cancellation(BooleanSupplier cancelled) throws IOException {
+    if (Thread.currentThread().isInterrupted() || cancelled.getAsBoolean())
+      throw new InterruptedIOException("Update cancelled");
+  }
+
+  private static String hashFile(File file, BooleanSupplier cancelled) throws IOException {
+    MessageDigest digest = digest();
+    try (InputStream input = new java.io.FileInputStream(file)) {
+      copy(input, UpdatePolicy.MAX_APK, cancelled, new OutputStream() {
+        @Override public void write(int ignored) {}
+        @Override public void write(byte[] bytes, int offset, int length) {}
+      }, digest);
+    }
+    return hex(digest.digest());
+  }
+
+  private static MessageDigest digest() {
+    try {
+      return MessageDigest.getInstance("SHA-256");
+    } catch (NoSuchAlgorithmException impossible) {
+      throw new AssertionError(impossible);
+    }
+  }
+
+  private static String hex(byte[] data) {
+    StringBuilder result = new StringBuilder(data.length * 2);
+    for (byte item : data) result.append(String.format(Locale.ROOT, "%02x", item & 0xff));
+    return result.toString();
+  }
+}

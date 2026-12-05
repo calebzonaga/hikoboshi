@@ -1,2 +1,3 @@
-0.2.24
-• Help and credits now includes the offline dictionary’s source and license links. The dictionary still works entirely offline.
+0.2.25
+• Hikoboshi can now check GitHub Releases while the launcher is open. Use Settings → Data → App updates to check yourself or turn automatic checks off.
+• Downloads are verified before Android asks you to install. Official updates install over your existing copy without clearing your settings or words.
