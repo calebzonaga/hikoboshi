@@ -1,0 +1,8 @@
+0.2.23
+• Kotoba now puts the offline dictionary, text Reader, Quick Review and export together. Saved words show totals and search results, with All and Review filters and a choice of kana or most recently saved order.
+• The Reader has a clearer paste screen, a text-length counter and more comfortable reading text. Tap a word to look it up offline. Home’s Read button still opens The Seven O’Clock Mailbox, with kana and English displayed beside the story and your chapter bookmarked.
+• The app drawer has clearer kana guidance and an installed-app count. Search groups apps, settings and dictionary results, and adds a dedicated Clear control.
+• Home groups the active city and temperatures, gives empty shortcuts a clear setup action, and uses higher-contrast accents and clearer spoken descriptions for shortcut pages and the daily word. The clock reuses its date and time formatters.
+• The media dock supports keyboard and accessibility seeking, ignores canceled drags and uses alternate title fields when players omit the usual labels. It stops polling when the player reports no position.
+• Settings are organized by purpose, with clearer appearance choices, descriptions and optional permissions.
+• Reader and Dictionary opened from Kotoba return to the same place in your saved words.

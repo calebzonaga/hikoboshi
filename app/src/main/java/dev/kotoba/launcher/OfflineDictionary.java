@@ -1,0 +1,140 @@
+package dev.kotoba.launcher;
+
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.os.CancellationSignal;
+import java.io.*;
+import java.text.Normalizer;
+import java.util.*;
+
+final class OfflineDictionary implements Closeable {
+  private static final String ASSET = "jmdict-v1.db";
+  // Rank lightweight index rows first; only fetch at most 55 large gloss records.
+  private static final String PREFIX_QUERY = """
+      SELECT e.id,e.writing,e.reading,e.gloss
+      FROM (SELECT id,priority,key,length(key) AS key_length
+            FROM lookup WHERE key>? AND key<?
+            ORDER BY priority DESC,key_length,key,id LIMIT 55) pick
+      JOIN entries e ON e.id=pick.id
+      ORDER BY pick.priority DESC,pick.key_length,pick.key,pick.id
+      """;
+  private static final Object INSTALL_LOCK = new Object();
+  private final Context context;
+  private SQLiteDatabase db;
+
+  OfflineDictionary(Context context) {
+    this.context = context.getApplicationContext();
+  }
+
+  private SQLiteDatabase database() throws IOException {
+    if (db != null) return db;
+    File target = new File(context.getNoBackupFilesDir(), ASSET);
+    if (!target.exists()) {
+      // A recreated Activity can overlap the first copy. Only publish a fully written file.
+      synchronized (INSTALL_LOCK) {
+        if (!target.exists()) {
+          File temp = File.createTempFile("jmdict-v1-", ".tmp", target.getParentFile());
+          try {
+            try (InputStream in = context.getAssets().open(ASSET);
+                OutputStream out = new BufferedOutputStream(new FileOutputStream(temp))) {
+              byte[] buf = new byte[65536];
+              for (int n; (n = in.read(buf)) != -1; ) out.write(buf, 0, n);
+            }
+            if (!temp.renameTo(target)) throw new IOException("Cannot install dictionary");
+          } finally {
+            if (temp.exists()) temp.delete();
+          }
+        }
+      }
+    }
+    db = SQLiteDatabase.openDatabase(target.getPath(), null, SQLiteDatabase.OPEN_READONLY);
+    return db;
+  }
+
+  static String normalize(String text) {
+    String input = Normalizer.normalize(text.trim(), Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+    StringBuilder out = new StringBuilder(input.length());
+    for (int i = 0; i < input.length(); i++) {
+      char ch = input.charAt(i);
+      out.append(ch >= 'ァ' && ch <= 'ヶ' ? (char) (ch - 0x60) : ch);
+    }
+    return out.toString();
+  }
+
+  synchronized List<Lexicon.Word> search(String raw, CancellationSignal signal) throws IOException {
+    signal.throwIfCanceled();
+    String q = normalize(raw);
+    if (q.isEmpty()) return Collections.emptyList();
+    SQLiteDatabase sql = database();
+    signal.throwIfCanceled();
+    LinkedHashMap<String, Lexicon.Word> items = new LinkedHashMap<>();
+    String fields = "e.id,e.writing,e.reading,e.gloss";
+    String join = " FROM lookup l JOIN entries e ON l.id=e.id";
+    if (q.codePoints().anyMatch(c -> c >= 0x3000)) {
+      read(
+          items,
+          sql.rawQuery(
+              "SELECT " + fields + join + " WHERE l.key=? ORDER BY l.priority DESC,e.id LIMIT 40",
+              new String[] {q}, signal));
+      if (items.size() < 25) {
+        read(
+            items,
+            sql.rawQuery(
+                PREFIX_QUERY, new String[] {q, q + "\uffff"}, signal));
+      }
+    } else {
+      StringJoiner terms = new StringJoiner(" ");
+      for (String token : q.replaceAll("[^a-z0-9 '-]", " ").split("[^a-z0-9]+")) {
+        if (!token.isEmpty()) terms.add("\"" + token + "*\"");
+      }
+      if (terms.length() > 0) {
+        read(
+            items,
+            sql.rawQuery(
+                "SELECT "
+                    + fields
+                    + " FROM english JOIN entries e ON english.docid=e.id WHERE english MATCH ?"
+                    + " ORDER BY e.priority DESC,CASE WHEN lower(e.gloss)=? THEN 0 WHEN"
+                    + " lower(e.gloss) LIKE ? THEN 1 ELSE 2 END,length(e.gloss),e.id LIMIT 40",
+                new String[] {terms.toString(), q, q + "%"}, signal));
+      }
+    }
+    signal.throwIfCanceled();
+    return new ArrayList<>(items.values());
+  }
+
+  /** Reader lookup must not accidentally define a longer word that merely shares a prefix. */
+  synchronized List<Lexicon.Word> readerExact(String raw, CancellationSignal signal) throws IOException {
+    signal.throwIfCanceled();
+    String q = normalize(raw);
+    if (q.isEmpty()) return Collections.emptyList();
+    SQLiteDatabase sql = database();
+    signal.throwIfCanceled();
+    LinkedHashMap<String, Lexicon.Word> items = new LinkedHashMap<>();
+    read(items, sql.rawQuery("SELECT e.id,e.writing,e.reading,e.gloss FROM lookup l"
+        + " JOIN entries e ON l.id=e.id WHERE l.key=? ORDER BY l.priority DESC,e.id LIMIT 20",
+        new String[] {q}, signal));
+    signal.throwIfCanceled();
+    return new ArrayList<>(items.values());
+  }
+
+  private void read(Map<String, Lexicon.Word> result, Cursor cursor) {
+    try (Cursor c = cursor) {
+      while (c.moveToNext()) {
+        Lexicon.Word w =
+            new Lexicon.Word(
+                "j:" + c.getLong(0), c.getString(1), c.getString(2), c.getString(3), "");
+        result.putIfAbsent(w.id, w);
+      }
+    }
+  }
+
+  @Override
+  public synchronized void close() {
+    if (db != null) {
+      db.close();
+      db = null;
+    }
+  }
+}

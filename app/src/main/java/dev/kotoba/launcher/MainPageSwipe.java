@@ -1,0 +1,74 @@
+package dev.kotoba.launcher;
+
+/** Direction and page rules for the launcher workspace, independent of Android touch dispatch. */
+final class MainPageSwipe {
+  enum Axis { UNDECIDED, HORIZONTAL, VERTICAL }
+
+  static final long RETURN_MS = 92L;
+  private static final long SWIPE_ENTRY_MS = 145L;
+  private static final long TAB_ENTRY_MS = 225L;
+  private static final String[] TABS = {"vocab", "home", "apps"};
+
+  private MainPageSwipe() {}
+
+  static long entryDurationMs(boolean fromSwipe) {
+    return fromSwipe ? SWIPE_ENTRY_MS : TAB_ENTRY_MS;
+  }
+
+  static String[] orderedPages() { return TABS.clone(); }
+
+  static int orderOf(String page) {
+    for (int i = 0; i < TABS.length; i++) if (TABS[i].equals(page)) return i;
+    return -1;
+  }
+
+  static boolean isMainPage(String page) {
+    return orderOf(page) >= 0;
+  }
+
+  static Axis axis(float dx, float dy, float slop) {
+    float x = Math.abs(dx), y = Math.abs(dy);
+    if (x >= slop && x >= 1.4f * y) return Axis.HORIZONTAL;
+    // If the angle is ambiguous, protect vertical list scrolling before horizontal navigation.
+    if (y >= slop && (y >= 1.1f * x || y >= slop * 2f)) return Axis.VERTICAL;
+    return Axis.UNDECIDED;
+  }
+
+  static boolean qualifies(float dx, float dy, float threshold) {
+    return Math.abs(dx) >= threshold && Math.abs(dx) >= 1.4f * Math.abs(dy);
+  }
+
+  static float previewOffset(float dx, float limit, boolean hasNeighbor) {
+    float amount = hasNeighbor ? Math.min(limit, Math.abs(dx) * .48f)
+        : Math.min(limit * .24f, Math.abs(dx) * .16f);
+    return Math.copySign(amount, dx);
+  }
+
+  /** Blend from the in-flight animation position when the next drag grabs it. */
+  static float grabbedPreviewOffset(float dx, float grabbedAt, float grabbedOffset,
+      float blendDistance, float limit, boolean hasNeighbor) {
+    float normal = previewOffset(dx, limit, hasNeighbor);
+    float travel = Math.abs(dx - grabbedAt);
+    if (travel >= blendDistance) return normal;
+    return grabbedOffset + (normal - grabbedOffset) * (travel / blendDistance);
+  }
+
+  /** Once a horizontal drag owns the gesture, the final signed travel decides the page. */
+  static String releaseTarget(String page, float dx, float dy, float threshold,
+      boolean horizontalDragClaimed) {
+    return (horizontalDragClaimed ? Math.abs(dx) >= threshold : qualifies(dx, dy, threshold))
+        ? target(page, dx) : null;
+  }
+
+  static boolean isUpwardSearchSwipe(float dx, float dy, float threshold) {
+    return -dy >= threshold && -dy >= 1.4f * Math.abs(dx);
+  }
+
+  static String target(String page, float dx) {
+    int from = orderOf(page);
+    if (from < 0 || dx == 0) return null;
+    // A leftward gesture reveals the page on the right.
+    int to = from + (dx < 0 ? 1 : -1);
+    return to >= 0 && to < TABS.length ? TABS[to] : null;
+  }
+}

@@ -1,0 +1,24 @@
+.gradle/
+**/build/
+local.properties
+.idea/
+*.iml
+
+# Local credentials, signing material, and distributable artifacts.
+.env
+.env.*
+*.apk
+*.aab
+*.apks
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+**/signing.properties
+**/key.properties
+**/secrets.properties
+**/keystore.properties
+
+__pycache__/

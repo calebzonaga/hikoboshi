@@ -1,0 +1,8710 @@
+package dev.kotoba.launcher;
+
+import android.app.*;
+import android.app.role.RoleManager;
+import android.content.*;
+import android.content.pm.*;
+import android.content.res.Configuration;
+import android.content.res.Resources;
+import android.graphics.Color;
+import android.graphics.Bitmap;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.media.*;
+import android.media.session.*;
+import android.media.session.MediaController;
+import android.net.*;
+import android.os.*;
+import android.provider.Settings;
+import android.text.*;
+import android.text.style.*;
+import android.view.*;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.*;
+import java.time.*;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+
+public final class MainActivity extends Activity {
+  private SharedPreferences prefs;
+  private static final String PIXEL_TYPEFACE = "pixelTypeface";
+  private static final boolean DEFAULT_PIXEL_TYPEFACE = true;
+  private Typeface uiTypeface, pixelTypeface;
+  private boolean lookedForPixelTypeface;
+  private OfflineDictionary dictionary;
+  private SavedWords savedWords;
+  private final java.util.concurrent.ThreadPoolExecutor io = IdleWorker.serial("Hikoboshi-storage");
+  private final java.util.concurrent.ThreadPoolExecutor appIo = IdleWorker.serial("Hikoboshi-apps");
+  private Runnable pendingSearch;
+  private volatile int searchGeneration;
+  private CancellationSignal dictionarySearch;
+  private boolean dictionaryWarm;
+  private void closeIdleDictionary() {
+    if (!dictionaryWarm || io.isShutdown()) return;
+    dictionaryWarm = false;
+    io.execute(dictionary::close);
+  }
+  private void keepDictionaryWarmFor(long millis) {
+    handler.removeCallbacks(closeIdleDictionary);
+    handler.postDelayed(closeIdleDictionary, millis);
+  }
+  private boolean appsLoaded, appReceiverRegistered, soundInitialized, degraded;
+  private boolean appCatalogVerified, appCatalogFailed;
+  private boolean appCatalogUiDirty, invalidateAppLabelsOnResume;
+  private final CatalogScanGate appScans = new CatalogScanGate();
+  private static final long CATALOG_RECHECK_MS = 30_000L;
+  private long catalogVerifiedAt = -CATALOG_RECHECK_MS;
+  private static final String LOG_TAG = "KotobaStartup";
+  private static final android.view.animation.Interpolator PAGE_SLIDE =
+      new android.view.animation.PathInterpolator(.20f, .84f, .24f, 1f);
+  private static final long SEARCH_ENTRY_MS = 230L;
+  private static final android.view.animation.Interpolator SEARCH_DROP =
+      new android.view.animation.PathInterpolator(.18f, .75f, .30f, 1f);
+  private static final String LAST_MEDIA_PACKAGE = "last_observed_media_package";
+  private String query = "", renderedPage = "";
+  private boolean renderedPlayer, focusSearch, editingAppPicker;
+  private String lastHomePermissionState;
+  private TextView dailyLabel;
+  private TextView dailySavedMark;
+  private static final String TRAIN_STATIC = "trainStatic";
+  private ShinkansenView dailyTrain;
+  private Lexicon.Word dailyWord;
+  private DailyWordRotation dailyRotation;
+  private long dailyWordDay = Long.MIN_VALUE;
+  private View dailyCard;
+  private long renderedMinute = Long.MIN_VALUE;
+  private final Handler handler = new Handler(Looper.getMainLooper());
+  private final Runnable closeIdleDictionary = this::closeIdleDictionary;
+  private final Runnable releaseIdleSounds = this::releaseUiSounds;
+  private boolean screenInteractive = true, screenReceiverRegistered;
+  private final BroadcastReceiver screenPower = new BroadcastReceiver() {
+    @Override public void onReceive(Context context, Intent intent) {
+      if (!active) return;
+      boolean next = Intent.ACTION_SCREEN_ON.equals(intent.getAction());
+      if (next == screenInteractive) return;
+      screenInteractive = next;
+      if (!next) fastUntil = 0;
+      syncDisplayRefresh();
+      updateAmbientMotion();
+      handler.removeCallbacks(tick);
+      if (next) {
+        if (minuteTickNeeded()) handler.post(tick);
+        updateMedia();
+        connectionIndicators.refreshNow();
+      } else {
+        connectionIndicators.cancel();
+        handler.removeCallbacks(mediaProgress);
+      }
+    }
+  };
+  private long fastUntil;
+  private boolean fastExpiryPending, fastRequested;
+  private final Runnable fastExpiry = () -> {
+    fastExpiryPending = false;
+    syncDisplayRefresh();
+  };
+  private final ExamineTouch examineTouch = new ExamineTouch(handler);
+  private boolean releaseNotesChecked;
+  private final Runnable releaseNotesCheck = this::showReleaseNotesIfNeeded;
+  private final Runnable searchGestureTipCheck = this::showSearchGestureTip;
+  // Only used to avoid rebuilding the page for a scheduled theme change mid-gesture.
+  private boolean touchInProgress;
+  private LinearLayout root, workspace, body, dock, navigation, mediaText;
+  private FrameLayout editorOverlayHost;
+  private View shortcutUndoNotice;
+  private FavoriteUndo pendingShortcutUndo;
+  private String shortcutUndoLabel;
+  private long shortcutUndoUntil;
+  private boolean announceShortcutUndo;
+  private final Runnable expireShortcutUndo = this::clearShortcutUndo;
+  private ScrollView scroll;
+  private KanaRail kanaRail;
+  private final Map<String, View> kanaAnchors = new LinkedHashMap<>();
+  private TextView date, weekday, season, dayPart, greet, status, mediaTitle, mediaSub;
+  private SegmentClockView clock;
+  private TextView notchWifi, notchBattery;
+  private TextView weatherMarker, atlantaWeather, tokyoWeather;
+  private final java.util.concurrent.ThreadPoolExecutor weatherIo = IdleWorker.serial("Hikoboshi-weather");
+  private boolean weatherInFlight;
+  private long lastWeatherAttempt = -1;
+  private ConnectivityManager statusNetworkManager;
+  private final ConnectionIndicatorRefresh connectionIndicators = new ConnectionIndicatorRefresh(
+      this::deviceIndicatorsCanRefresh, this::refreshDeviceIndicatorsNow,
+      new ConnectionIndicatorRefresh.Queue() {
+        @Override public boolean postDelayed(Runnable action, long millis) {
+          return handler.postDelayed(action, millis);
+        }
+
+        @Override public void remove(Runnable action) {
+          handler.removeCallbacks(action);
+        }
+      });
+  private final ConnectivityManager.NetworkCallback statusNetworkCallback =
+      new ConnectivityManager.NetworkCallback() {
+        @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+          connectionIndicators.schedule();
+        }
+
+        @Override public void onLost(Network network) {
+          connectionIndicators.schedule();
+        }
+      };
+  private HandheldBatteryDrawable headerBatteryIcon, notchBatteryIcon;
+  private long lastIndicatorRead = -1;
+  private int cachedBattery = -1, cachedWifiBars = WifiBadgeSignal.UNKNOWN;
+  private TextView indicatorsRenderedFor;
+  private int displayedBattery = -1, displayedWifiBars = WifiBadgeSignal.UNKNOWN;
+  private boolean displayedBattery80Mode;
+  private static final String MEDIA_WAVE = "mediaWave";
+  private static final String MEDIA_VISUALIZER = "mediaVisualizer";
+  private static final String MEDIA_PIXEL_ART = "mediaPixelArt";
+  private final java.util.concurrent.ThreadPoolExecutor coverIo = IdleWorker.serial("Hikoboshi-cover");
+  private java.util.concurrent.Future<?> coverJob;
+  private Bitmap pixelSource, pixelCover;
+  private int coverGeneration;
+  private WaveSeekBar seek;
+  private String page = "home", previous = "home";
+  private boolean active, expanding, editing, searchOpen, seeking;
+  private float downX, downY;
+  private boolean canPull;
+  private ScrollView searchSwipeTarget;
+  private boolean searchSwipeFromHeader;
+  private String swipeStartPage;
+  private View swipeWorkspace, swipePreview;
+  private boolean animateSwipePreview;
+  private float swipeGrabAt, swipeGrabOffset;
+  private boolean swipeGrabbedTransition;
+  private final android.util.SparseArray<AppIconPalette.Face> appKeyPalette = new android.util.SparseArray<>();
+  private final android.util.SparseIntArray appKeyHalos = new android.util.SparseIntArray();
+  private MainPageSwipe.Axis swipeAxis = MainPageSwipe.Axis.UNDECIDED;
+  private boolean swallowSectionGesture;
+  private int bg, fg, muted, hi, lo, edge, well, accent;
+  private int salt, favoritePage;
+  private final FavoritesShine favoritesShine = new FavoritesShine();
+  private LinearLayout favoriteSlot;
+  private LinearLayout favoriteTiles;
+  private ViewTreeObserver.OnPreDrawListener favoritePreDraw;
+  private int favoriteHeight, favoriteWidth;
+  private boolean compactFavorites;
+  private String lastGreeting = "";
+  private boolean storyEnglishVisible;
+  private ZonedDateTime lastTime;
+  private UiSounds uiSounds;
+  private final ActionFeedback pressFeedback = new ActionFeedback();
+  private static final String LAUNCHER_HAPTICS = "launcherHaptics";
+  private static final String HAPTIC_STRENGTH = "hapticStrength";
+  private LauncherHaptics launcherHaptics;
+  private String pendingHaptic;
+  private final Runnable flushHaptic = () -> {
+    String cue = pendingHaptic;
+    pendingHaptic = null;
+    if (cue == null || !this.active || !flag(LAUNCHER_HAPTICS, false)) return;
+    if (launcherHaptics == null) launcherHaptics = new LauncherHaptics(this);
+    if (!launcherHaptics.play(cue, integer(HAPTIC_STRENGTH, 1)) && cue.equals("preview"))
+      toast("この端末では振動を使えません。Vibration is unavailable on this device.");
+  };
+  // Published entries are no longer mutated; workers can compare against the captured list.
+  private List<AppEntry> apps = Collections.emptyList();
+  private DrawerCatalogProjection drawerApps = DrawerCatalogProjection.empty();
+  private ExactAppSearchIndex<AppEntry> exactApps = buildExactAppSearchIndex(Collections.emptyList());
+
+  private static ExactAppSearchIndex<AppEntry> buildExactAppSearchIndex(List<AppEntry> catalog) {
+    return new ExactAppSearchIndex<>(catalog, app -> app.exactLabel, app -> app.exactEnglish);
+  }
+  private final Map<String, String> appJa = new HashMap<>(),
+      appEn = new HashMap<>();
+  private android.icu.text.Transliterator latinize;
+  private MediaSessionManager mediaManager;
+  private Boolean mediaAccessGranted;
+  private boolean mediaSessionSnapshot, mediaSessionUnavailable;
+  private MediaController controller;
+  private MediaController.Callback mediaCallback;
+  private MediaMetadata mediaMetadata;
+  private PlaybackState playbackState;
+  private FrameLayout mediaAlbum;
+  private LinearLayout mediaBar;
+  private ImageView mediaArt, expandedArt;
+  private MiniEqualizer mediaEqualizer;
+  private TextView mediaGlyph, expandedGlyph, expandedTitle, expandedArtist;
+  private ImageButton prevButton, playButton, nextButton;
+  private boolean listeningToMedia;
+  private static final long[] MEDIA_RETRY_DELAYS_MS = {350L, 900L, 1800L};
+  private int mediaRetryAttempt;
+  private final Runnable refreshMediaSession = this::refreshMediaConnection;
+  private long updatedMinute = -1;
+  private final MediaSessionManager.OnActiveSessionsChangedListener sessionsListener =
+      this::useSessions;
+  private final Runnable refreshMediaDock = this::updateMedia;
+
+  private void queueMediaDockUpdate() {
+    if (!screenInteractive) return;
+    handler.removeCallbacks(mediaProgress);
+    if (!handler.hasCallbacks(refreshMediaDock)) handler.post(refreshMediaDock);
+  }
+
+  private void queueMediaPositionUpdate() {
+    // A pending metadata/control refresh already reads the latest position.
+    if (!screenInteractive || handler.hasCallbacks(refreshMediaDock)) return;
+    handler.removeCallbacks(mediaProgress);
+    handler.post(mediaProgress);
+  }
+
+  private final Runnable mediaProgress = this::updateProgress;
+  private final String[] themes = {"青灰", "墨", "深緑", "砂色"},
+      themeRead = {"せいかい", "すみ", "しんりょく", "すないろ"};
+  private static final int[] COLOR_ID = {
+    0xffa6cce5, 0xffb8d2b2, 0xffe1c58f, 0xffc9b5df, 0xffd9aeb7
+  };
+
+  private static final class AppEntry {
+    String label, kana, glyph, pkg, customReading, iconOverride, katakanaGlyph;
+    String displayReading = "";
+    String searchableReading = "";
+    String originalName;
+    final String searchableLabel, searchableEnglish;
+    final String exactLabel, exactEnglish;
+    ComponentName component;
+
+    AppEntry(String a, String b, String c, ComponentName d) {
+      label = a;
+      originalName = a;
+      kana = b;
+      searchableLabel = OfflineDictionary.normalize(a);
+      searchableEnglish = OfflineDictionary.normalize(b);
+      exactLabel = AppSearchOrder.labelKey(a);
+      exactEnglish = AppSearchOrder.labelKey(b);
+      glyph = c;
+      component = d;
+      pkg = d.getPackageName();
+    }
+  }
+
+  private final Runnable tick =
+      new Runnable() {
+        public void run() {
+          if (!minuteTickNeeded()) return;
+          if (timeAppearanceNeedsRefresh()) render();
+          else updateClock();
+          syncMinuteTick();
+        }
+      };
+
+  private boolean minuteTickNeeded() {
+    return MinuteTickPolicy.needed(active, screenInteractive, degraded, date != null,
+        active && screenInteractive && !degraded && date == null
+            ? get("mode", AppearanceMode.DEFAULT) : null);
+  }
+
+  private void syncMinuteTick() {
+    if (!minuteTickNeeded()) handler.removeCallbacks(tick);
+    else if (!handler.hasCallbacks(tick)) {
+      handler.postDelayed(tick, MinuteTickPolicy.nextDelayMs(System.currentTimeMillis()));
+    }
+  }
+
+  private final BroadcastReceiver appChange =
+      new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context c, Intent i) {
+          if (!degraded && active) reloadApps(true);
+          else invalidateAppLabelsOnResume = true;
+        }
+      };
+
+  @Override
+  public void onCreate(Bundle b) {
+    super.onCreate(b);
+    prefs = getSharedPreferences("kotoba", MODE_PRIVATE);
+    if (AppearanceMode.isLegacyOled(get("mode", AppearanceMode.DEFAULT))) {
+      prefs.edit().putString("mode", AppearanceMode.DARK)
+          .putBoolean(AppearanceMode.OLED_PREF, true).apply();
+    }
+    dictionary = new OfflineDictionary(this);
+    savedWords = new SavedWords(prefs);
+    if (b != null) {
+      page = b.getString("page", "home");
+      query = b.getString("query", "");
+      dailyWordDay = b.getLong("dailyWordDay", Long.MIN_VALUE);
+      dailyOffset = b.getInt("dailyOffset", 0);
+      editing = b.getBoolean("editing");
+      editingAppPicker = b.getBoolean("editingAppPicker");
+      String interruptedBackupSource = b.getString("backupBeforeRestoreSource");
+      if (interruptedBackupSource != null)
+        backupBeforeRestoreSource = Uri.parse(interruptedBackupSource);
+      int topic = b.getInt("settingsTopic", -1);
+      if (page.equals("settings") && topic >= 0 && topic < SETTING_TOPICS.length) {
+        settingsTopic = topic;
+        settingsOverviewScroll = Math.max(0, b.getInt("settingsOverviewScroll", 0));
+      }
+    }
+    Intent entry = getIntent();
+    if (entry != null && Intent.ACTION_SEND.equals(entry.getAction())) {
+      setIntent(new Intent(Intent.ACTION_MAIN));
+      if (b == null) {
+        sharedReaderText = incomingReaderText(entry);
+        if (!sharedReaderText.isEmpty()) page = "reader";
+      }
+    }
+    optionalStartup("Window options", () -> {
+      Window w = getWindow();
+      w.setStatusBarColor(Color.TRANSPARENT);
+      w.setNavigationBarColor(Color.TRANSPARENT);
+      WindowManager.LayoutParams attributes = w.getAttributes();
+      attributes.layoutInDisplayCutoutMode =
+          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+      w.setAttributes(attributes);
+      if (Build.VERSION.SDK_INT >= 30) w.setDecorFitsSystemWindows(false);
+      setVolumeControlStream(AudioManager.STREAM_MUSIC);
+      w.setStatusBarContrastEnforced(false);
+      w.setNavigationBarContrastEnforced(false);
+      getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+    });
+    optionalStartup("Package listener", () -> {
+      IntentFilter f = new IntentFilter();
+      f.addAction(Intent.ACTION_PACKAGE_ADDED);
+      f.addAction(Intent.ACTION_PACKAGE_REMOVED);
+      f.addAction(Intent.ACTION_PACKAGE_CHANGED);
+      f.addDataScheme("package");
+      if (Build.VERSION.SDK_INT >= 33) registerReceiver(appChange, f, Context.RECEIVER_NOT_EXPORTED);
+      else registerReceiver(appChange, f);
+      appReceiverRegistered = true;
+    });
+    // Paint Home before reading other APKs, making audio tracks, or talking to optional services.
+    render();
+  }
+
+  private void optionalStartup(String area, Runnable action) {
+    try {
+      action.run();
+    } catch (RuntimeException | LinkageError failure) {
+      android.util.Log.w(LOG_TAG, area + " unavailable", failure);
+    }
+  }
+
+  private void showStartupRecovery(Throwable failure) {
+    degraded = true;
+    android.util.Log.e(LOG_TAG, "Home render failed", failure);
+    LinearLayout panel = col();
+    panel.setPadding(dp(24), dp(30), dp(24), dp(24));
+    panel.setBackgroundColor(0xff24303a);
+    panel.addView(text("彦星", 30, Color.WHITE), lp(-1, -2));
+    gap(panel, 16);
+    panel.addView(text("Hikoboshi couldn’t finish opening. Your data has not been deleted.", 17,
+        Color.WHITE), lp(-1, -2));
+    gap(panel, 12);
+    panel.addView(text("Startup: " + failure.getClass().getSimpleName(), 13, 0xffbfd1df), lp(-1, -2));
+    Button backup = new Button(this);
+    backup.setText("バックアップを保存 · Save a backup");
+    backup.setOnClickListener(v -> backupFile(false));
+    panel.addView(backup, lp(-1, -2));
+    Button homeSettings = new Button(this);
+    homeSettings.setText("ホームアプリ · Android Home settings");
+    homeSettings.setOnClickListener(v -> optionalStartup("Android Home settings",
+        () -> startActivity(new Intent(Settings.ACTION_HOME_SETTINGS))));
+    panel.addView(homeSettings, lp(-1, -2));
+    ScrollView recovery = new ScrollView(this);
+    recovery.addView(panel);
+    attachInsets(recovery, null);
+    setContentView(recovery);
+    recovery.requestApplyInsets();
+  }
+
+  @Override
+  protected void onResume() {
+    super.onResume();
+    handler.removeCallbacks(releaseIdleSounds);
+    if (dictionaryWarm) keepDictionaryWarmFor(30_000L);
+    active = true;
+    if (degraded) return;
+    optionalStartup("Screen power status", () -> {
+      PowerManager power = getSystemService(PowerManager.class);
+      screenInteractive = power == null || power.isInteractive();
+      if (screenReceiverRegistered) return;
+      IntentFilter screen = new IntentFilter(Intent.ACTION_SCREEN_ON);
+      screen.addAction(Intent.ACTION_SCREEN_OFF);
+      if (Build.VERSION.SDK_INT >= 33)
+        registerReceiver(screenPower, screen, Context.RECEIVER_NOT_EXPORTED);
+      else registerReceiver(screenPower, screen);
+      screenReceiverRegistered = true;
+    });
+    updateAmbientMotion();
+    applySystemBars();
+    syncDisplayRefresh();
+    optionalStartup("Watch connection status", () -> {
+      if (statusNetworkManager == null) {
+        ConnectivityManager manager = getSystemService(ConnectivityManager.class);
+        if (manager != null) {
+          manager.registerDefaultNetworkCallback(statusNetworkCallback, handler);
+          statusNetworkManager = manager;
+        }
+      }
+    });
+    connectionIndicators.refreshNow();
+    updateHomeWeather();
+    renderAppCatalogIfNeeded();
+    // The receiver covers package changes. A periodic reconciliation still catches
+    // launcher-visibility changes that don't arrive as package broadcasts.
+    if (invalidateAppLabelsOnResume || !appReceiverRegistered || !appCatalogVerified
+        || SystemClock.elapsedRealtime() - catalogVerifiedAt >= CATALOG_RECHECK_MS)
+      reloadApps(invalidateAppLabelsOnResume);
+    invalidateAppLabelsOnResume = false;
+    if (page.equals("settings") && (settingsTopic == 4 || settingsTopic == 5))
+      optionalStartup("Permission status", () -> {
+        if (!permissionState().equals(lastHomePermissionState)) render();
+      });
+    // Sound initializes on demand. A paused Home never starts a media listener.
+    mediaAccessGranted = null;
+    mediaSessionSnapshot = false;
+    mediaSessionUnavailable = false;
+    updateMedia();
+    cancelMediaConnectionRetry();
+    if (root != null) handler.postDelayed(refreshMediaSession, 180L);
+    handler.removeCallbacks(tick);
+    if (minuteTickNeeded()) handler.post(tick);
+    scheduleReleaseNotes();
+  }
+
+  @Override
+  protected void onPause() {
+    active = false;
+    // Results cannot be presented while paused. Clear only a pending search,
+    // so returning to the Reader keeps any completed highlight in place.
+    if (readerLookup != null) clearReaderExamine();
+    if (screenReceiverRegistered) {
+      screenReceiverRegistered = false;
+      optionalStartup("Stop watching screen power", () -> unregisterReceiver(screenPower));
+    }
+    fastUntil = 0;
+    syncDisplayRefresh();
+    handler.removeCallbacks(releaseNotesCheck);
+    handler.removeCallbacks(searchGestureTipCheck);
+    examineTouch.cancel();
+    cancelLauncherHaptics();
+    touchInProgress = false;
+    seeking = false;
+    updateAmbientMotion();
+    connectionIndicators.cancel();
+    ConnectivityManager manager = statusNetworkManager;
+    statusNetworkManager = null;
+    if (manager != null) optionalStartup("Stop watching connection status",
+        () -> manager.unregisterNetworkCallback(statusNetworkCallback));
+    handler.removeCallbacks(tick);
+    handler.removeCallbacks(mediaProgress);
+    handler.removeCallbacks(refreshMediaDock);
+    cancelMediaConnectionRetry();
+    stopMediaListening();
+    optionalStartup("Disconnect media", () -> changeController(null));
+    super.onPause();
+  }
+
+  @Override
+  protected void onStop() {
+    // Detached/hidden views should not keep originals (which can be many MiB) alive.
+    releaseMediaArtwork();
+    ShinkansenView.releaseCachedArtwork();
+    if (dailyTrain != null) dailyTrain.releaseWeatherArtwork();
+    // The drawer projection holds only primitive catalog indices, not views or resource tables.
+    // Grace periods preserve rapid app switches and let the launch cue finish.
+    if (dictionaryWarm) keepDictionaryWarmFor(5_000L);
+    if (uiSounds != null) {
+      handler.removeCallbacks(releaseIdleSounds);
+      handler.postDelayed(releaseIdleSounds, 15_000L);
+    }
+    super.onStop();
+  }
+
+  @Override
+  protected void onDestroy() {
+    cancelPendingSearch();
+    cancelMediaConnectionRetry();
+    releaseMediaArtwork();
+    retireFavoriteSlot();
+    handler.removeCallbacksAndMessages(null);
+    if (appReceiverRegistered) optionalStartup("Unregister app listener", () -> unregisterReceiver(appChange));
+    releaseUiSounds();
+    appIo.shutdownNow();
+    coverIo.shutdownNow();
+    weatherIo.shutdownNow();
+    io.execute(dictionary::close);
+    io.shutdown();
+    super.onDestroy();
+  }
+
+  @Override
+  protected void onSaveInstanceState(Bundle out) {
+    out.putString("page", page.equals("reader") ? "vocab" : page);
+    out.putString("query", query);
+    out.putLong("dailyWordDay", dailyWordDay);
+    out.putInt("dailyOffset", dailyOffset);
+    out.putBoolean("editing", editing);
+    out.putBoolean("editingAppPicker", editingAppPicker);
+    out.putInt("settingsTopic", settingsTopic);
+    out.putInt("settingsOverviewScroll", settingsOverviewScroll);
+    if (backupBeforeRestoreSource != null)
+      out.putString("backupBeforeRestoreSource", backupBeforeRestoreSource.toString());
+    super.onSaveInstanceState(out);
+  }
+
+  @Override
+  protected void onNewIntent(Intent i) {
+    super.onNewIntent(i);
+    if (i != null && Intent.ACTION_SEND.equals(i.getAction())) {
+      if (!degraded) {
+        String selectedText = incomingReaderText(i);
+        if (!selectedText.isEmpty()) {
+          sharedReaderText = selectedText;
+          wordToolReturn = null; // External shares are not a return to a specific Words viewport.
+          go("reader", "");
+        }
+      }
+      return;
+    }
+    if (!degraded && Intent.ACTION_MAIN.equals(i.getAction())) {
+      sharedReaderText = "";
+      wordToolReturn = null;
+      settingsSearchReturn = null;
+      settingsTopic = -1;
+      settingsOverviewScroll = 0;
+      page = "home";
+      editingAppPicker = false;
+      editing = false;
+      expanding = false;
+      render();
+    }
+  }
+
+  private String sharedReaderText = "";
+
+  private static String incomingReaderText(Intent intent) {
+    // The exported Home activity handles only the text the user shares. Do not open streams,
+    // load URIs, run nested intents, or log/persist the input.
+    try {
+      if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())
+          || !"text/plain".equals(intent.getType()) || intent.getData() != null
+          || intent.hasExtra(Intent.EXTRA_STREAM)) return "";
+      ClipData clip = intent.getClipData();
+      if (clip != null) {
+        if (clip.getItemCount() != 1) return "";
+        ClipData.Item item = clip.getItemAt(0);
+        if (item.getUri() != null || item.getIntent() != null) return "";
+      }
+      return SharedReaderInput.copy(intent.getCharSequenceExtra(Intent.EXTRA_TEXT));
+    } catch (RuntimeException malformed) {
+      return "";
+    }
+  }
+
+  @Override
+  public void onConfigurationChanged(Configuration c) {
+    super.onConfigurationChanged(c);
+    syncDisplayRefresh();
+    render();
+  }
+
+  @Override
+  public void onBackPressed() {
+    if (LauncherDialog.dismissTop(this)) {
+      queueHaptic("back");
+      return;
+    }
+    if (page.equals("settings") && closeSettingsTopic()) return;
+    if (expanding) {
+      expanding = false;
+      render();
+      sound("back");
+    } else if (page.equals("homeEditor")) {
+      closeHomeEditor();
+    } else if (page.equals("reader")) {
+      returnToWordsFromTool();
+    } else if (page.equals("dictionary") && wordToolReturn != null
+        && wordToolReturn.matches(page)) {
+      returnToWordsFromTool();
+    } else if (editing) {
+      editing = false;
+      render();
+      sound("back");
+    } else if (!page.equals("home")) {
+      go(page.equals("search") ? previous : "home", "back");
+    } else if (!isTaskRoot() || !holdsHome()) super.onBackPressed();
+  }
+
+  private boolean holdsHome() {
+    RoleManager manager = getSystemService(RoleManager.class);
+    try {
+      return manager != null && manager.isRoleHeld(RoleManager.ROLE_HOME);
+    } catch (RuntimeException unavailable) {
+      return false;
+    }
+  }
+
+  private boolean compactHeight() {
+    return getResources().getConfiguration().screenHeightDp < 740;
+  }
+
+  private int contentWidth() {
+    int configured = getResources().getConfiguration().screenWidthDp;
+    if (configured <= 0) configured = (int) (getResources().getDisplayMetrics().widthPixels
+        / getResources().getDisplayMetrics().density);
+    return Math.max(1, Math.min(540, configured));
+  }
+
+  private int gutter() {
+    int width = contentWidth();
+    return width < 355 ? 12 : width >= 450 ? 22 : 16;
+  }
+
+  private int columns() {
+    int width = contentWidth();
+    float scale = getResources().getConfiguration().fontScale;
+    return Math.max(2, Math.min(6, (int) ((width - gutter() * 2) / (74 * Math.max(1f, scale * .85f)))));
+  }
+
+  private int dp(float n) {
+    return Math.round(getResources().getDisplayMetrics().density * n);
+  }
+
+  private boolean flag(String k, boolean d) {
+    try { return prefs.getBoolean(k, d); } catch (ClassCastException oldType) { return d; }
+  }
+
+  private String get(String k, String d) {
+    try { return prefs.getString(k, d); } catch (ClassCastException oldType) { return d; }
+  }
+
+  private int integer(String k, int fallback) {
+    try { return prefs.getInt(k, fallback); } catch (ClassCastException oldType) { return fallback; }
+  }
+
+  private Set<String> stringSet(String k, Set<String> fallback) {
+    try { return prefs.getStringSet(k, fallback); } catch (ClassCastException oldType) { return fallback; }
+  }
+
+  private void put(String k, String v) {
+    prefs.edit().putString(k, v).apply();
+  }
+
+  private void put(String k, boolean v) {
+    prefs.edit().putBoolean(k, v).apply();
+  }
+
+  private boolean timeAppearanceNeedsRefresh() {
+    return AppearanceMode.DAY_NIGHT.equals(get("mode", AppearanceMode.DEFAULT))
+        && !touchInProgress && !seeking && !(getCurrentFocus() instanceof EditText)
+        && !LauncherDialog.isShowing(this)
+        && AppearanceMode.isLight(AppearanceMode.DAY_NIGHT, false, now().getHour())
+            != lightNavigation;
+  }
+
+  private void palette() {
+    int oldHi = hi, oldLo = lo, oldEdge = edge;
+    boolean oldLight = lightNavigation, oldOled = oledBlack;
+    int i = Math.max(0, Math.min(3, integer("theme", 0)));
+    String mode = get("mode", AppearanceMode.DEFAULT);
+    boolean androidIsLight =
+        (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+            == Configuration.UI_MODE_NIGHT_NO;
+    int selectedHour = AppearanceMode.DAY_NIGHT.equals(mode) ? now().getHour() : 0;
+    boolean light = AppearanceMode.isLight(mode, androidIsLight, selectedHour);
+    oledBlack = AppearanceMode.usesOled(light, flag(AppearanceMode.OLED_PREF, false));
+    int[] p = ThemePalette.colors(i, light);
+    bg = AppearanceMode.surface(oledBlack, p[0]);
+    hi = AppearanceMode.surface(oledBlack, p[1]);
+    lo = AppearanceMode.surface(oledBlack, p[2]);
+    edge = p[3];
+    well = AppearanceMode.surface(oledBlack, p[4]);
+    fg = p[5];
+    muted = p[6];
+    accent = ThemePalette.accent(i, light);
+    if (!windowPaletteSet || windowPaletteColor != bg) {
+      getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(bg));
+      windowPaletteColor = bg;
+      windowPaletteSet = true;
+    }
+    lightNavigation = light;
+    if (oldHi != hi || oldLo != lo || oldEdge != edge || oldLight != light || oldOled != oledBlack) {
+      appKeyPalette.clear();
+      appKeyHalos.clear();
+    }
+  }
+
+  private boolean lightNavigation, oledBlack, windowPaletteSet;
+  private int windowPaletteColor;
+  private CrtOverlayDrawable crtOverlay;
+
+  private void applyCrtFilter() {
+    FrameLayout content = findViewById(android.R.id.content);
+    if (content == null) return;
+    if (!flag("crtFilter", CrtFilterStyle.DEFAULT_ENABLED)) {
+      if (content.getForeground() == crtOverlay && crtOverlay != null) content.setForeground(null);
+      return;
+    }
+    int period = CrtFilterStyle.periodPixels(getResources().getDisplayMetrics().density);
+    if (crtOverlay == null || crtOverlay.period != period) crtOverlay = new CrtOverlayDrawable(period);
+    if (content.getForeground() != crtOverlay) {
+      content.setForegroundGravity(Gravity.FILL);
+      // The activity content also hosts in-app dialogs, so the filter stays above them.
+      content.setForeground(crtOverlay);
+    }
+  }
+
+  private void applySystemBars() {
+    optionalStartup("Status bar", this::hideStatusBar);
+  }
+
+  private void hideStatusBar() {
+    if (Build.VERSION.SDK_INT >= 30) {
+      WindowInsetsController controller = getWindow().getInsetsController();
+      if (controller == null) return;
+      controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+      controller.setSystemBarsAppearance(
+          lightNavigation ? WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS : 0,
+          WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+      controller.hide(WindowInsets.Type.statusBars());
+    } else {
+      getWindow().getDecorView().setSystemUiVisibility(
+          View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+              | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+              | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+              | (lightNavigation ? View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0));
+    }
+  }
+
+  private void attachInsets(View content, View playbackDock) {
+    content.setOnApplyWindowInsetsListener((view, insets) -> {
+      DisplayCutout cutout = insets.getDisplayCutout();
+      int left = cutout == null ? 0 : cutout.getSafeInsetLeft();
+      int right = cutout == null ? 0 : cutout.getSafeInsetRight();
+      // The window paints the cutout band; only the controls need this safety margin.
+      int top = cutout == null ? 0 : cutout.getSafeInsetTop();
+      int bottom = cutout == null ? 0 : cutout.getSafeInsetBottom();
+      boolean keyboard;
+      if (Build.VERSION.SDK_INT >= 30) {
+        android.graphics.Insets nav = insets.getInsets(WindowInsets.Type.navigationBars());
+        left = Math.max(left, nav.left);
+        right = Math.max(right, nav.right);
+        bottom = Math.max(bottom, nav.bottom);
+        keyboard = insets.isVisible(WindowInsets.Type.ime());
+        if (keyboard) bottom = Math.max(bottom, insets.getInsets(WindowInsets.Type.ime()).bottom);
+      } else {
+        left = Math.max(left, insets.getStableInsetLeft());
+        right = Math.max(right, insets.getStableInsetRight());
+        keyboard = insets.getSystemWindowInsetBottom() > insets.getStableInsetBottom() + dp(60);
+        bottom = Math.max(bottom,
+            Math.max(insets.getStableInsetBottom(), insets.getSystemWindowInsetBottom()));
+      }
+      view.setPadding(left, top + dp(3), right, bottom);
+      if (view == root && notchWifi != null && notchBattery != null)
+        placeNotchIndicators(view, cutout, left, top, right);
+      if (playbackDock != null) {
+        int visibility = keyboard ? View.GONE : View.VISIBLE;
+        if (playbackDock.getVisibility() != visibility) playbackDock.setVisibility(visibility);
+      }
+      return Build.VERSION.SDK_INT >= 30 ? WindowInsets.CONSUMED
+          : insets.consumeDisplayCutout().consumeSystemWindowInsets();
+    });
+  }
+
+  private void placeNotchIndicators(View content, DisplayCutout cutout, int left, int top, int right) {
+    int width = content.getWidth();
+    if (width <= 0) width = getWindow().getDecorView().getWidth();
+    if (width <= 0) width = getResources().getDisplayMetrics().widthPixels;
+    android.graphics.Rect camera = null;
+    if (cutout != null && top >= dp(17)) {
+      for (android.graphics.Rect rect : cutout.getBoundingRects()) {
+        if (rect.top <= 1 && rect.bottom > 0 && rect.bottom <= top
+            && rect.left - left >= dp(70) && width - rect.right - right >= dp(70)) {
+          camera = rect;
+          break;
+        }
+      }
+    }
+    if (camera == null) {
+      notchWifi.setVisibility(View.GONE);
+      notchBattery.setVisibility(View.GONE);
+      if (status != null) status.setVisibility(View.VISIBLE);
+      return;
+    }
+    FrameLayout.LayoutParams wifi = new FrameLayout.LayoutParams(-1, top, Gravity.TOP);
+    wifi.leftMargin = left + dp(10);
+    wifi.rightMargin = width - camera.left + dp(10);
+    notchWifi.setLayoutParams(wifi);
+    FrameLayout.LayoutParams battery = new FrameLayout.LayoutParams(-1, top, Gravity.TOP);
+    battery.leftMargin = camera.right + dp(10);
+    battery.rightMargin = right + dp(10);
+    notchBattery.setLayoutParams(battery);
+    notchWifi.setVisibility(View.VISIBLE);
+    notchBattery.setVisibility(View.VISIBLE);
+    if (status != null) status.setVisibility(View.INVISIBLE);
+  }
+
+  private TextView newNotchIndicator(int gravity) {
+    TextView view = text("", 11, muted);
+    view.setSingleLine();
+    view.setEllipsize(TextUtils.TruncateAt.END);
+    view.setGravity(gravity | Gravity.CENTER_VERTICAL);
+    view.setVisibility(View.GONE);
+    return view;
+  }
+
+  @Override
+  public void onWindowFocusChanged(boolean hasFocus) {
+    super.onWindowFocusChanged(hasFocus);
+    if (hasFocus) {
+      applySystemBars();
+      scheduleReleaseNotes();
+    }
+    syncDisplayRefresh();
+  }
+
+  private void noteInteractiveInput() {
+    if (!active || !screenInteractive || !hasWindowFocus() || degraded) return;
+    fastUntil = LauncherRefreshRate.extendInput(SystemClock.uptimeMillis());
+    if (!fastRequested) syncDisplayRefresh();
+  }
+
+  private void syncDisplayRefresh() {
+    long now = SystemClock.uptimeMillis();
+    // Keep a stable display preference while visible motion is running. Battery savings
+    // should not involve changing the display mode under a moving train or playback bar.
+    boolean visible = active && screenInteractive && !degraded;
+    boolean visibleMotion = visible && motion() &&
+        (clock != null || dailyTrain != null || visibleMediaMotion());
+    boolean requested = LauncherRefreshRate.requestFast(visible,
+        hasWindowFocus(), visibleMotion, now, fastUntil);
+    boolean needsExpiry = requested && !visibleMotion;
+    if (needsExpiry && !fastExpiryPending) {
+      fastExpiryPending = handler.postAtTime(fastExpiry, fastUntil);
+    } else if (!needsExpiry && fastExpiryPending) {
+      handler.removeCallbacks(fastExpiry);
+      fastExpiryPending = false;
+    }
+    if (requested == fastRequested) return;
+    fastRequested = requested;
+    applyDisplayRefresh(requested);
+  }
+
+  private boolean visibleMediaMotion() {
+    if (!(playing(playbackState) || paused(playbackState))) return false;
+    return mediaEqualizer != null && flag(MEDIA_VISUALIZER, true)
+        || seek != null && flag(MEDIA_WAVE, false) && duration() > 0;
+  }
+
+  private void applyDisplayRefresh(boolean fast) {
+    optionalStartup("Display refresh rate", () -> {
+      Window window = getWindow();
+      Display display = window.getDecorView().getDisplay();
+      float rate = 0;
+      if (fast && display != null) {
+        Display.Mode current = display.getMode();
+        for (Display.Mode mode : display.getSupportedModes()) {
+          rate = LauncherRefreshRate.includeMode(rate, current.getPhysicalWidth(),
+              current.getPhysicalHeight(), mode.getPhysicalWidth(), mode.getPhysicalHeight(),
+              mode.getRefreshRate());
+        }
+      }
+      // A seamless preference only. Android can honor battery, thermal, and user settings.
+      WindowManager.LayoutParams attributes = window.getAttributes();
+      if (Float.compare(attributes.preferredRefreshRate, rate) != 0) {
+        attributes.preferredRefreshRate = rate;
+        window.setAttributes(attributes);
+      }
+    });
+  }
+
+  private boolean motion() {
+    return flag("motion", true) && android.animation.ValueAnimator.areAnimatorsEnabled();
+  }
+
+  private void enter(View view, int distance, long duration) {
+    resetViewMotion(view);
+    if (!motion()) return;
+    view.setAlpha(.87f);
+    view.setTranslationY(dp(distance));
+    view.animate().alpha(1f).translationY(0f).setDuration(duration)
+        .setInterpolator(new android.view.animation.PathInterpolator(.17f, .78f, .28f, 1f)).start();
+  }
+
+  private void enterPage(View view, String oldPage, String newPage, boolean fromSwipe) {
+    resetViewMotion(view);
+    if (!motion()) return;
+    int before = MainPageSwipe.orderOf(oldPage), after = MainPageSwipe.orderOf(newPage);
+    if (before < 0 || after < 0 || before == after) {
+      enter(view, 6, 190);
+      return;
+    }
+    int direction = Integer.compare(after, before);
+    // Translate the existing render nodes without blending the whole page each frame.
+    view.setTranslationX(dp(18) * direction);
+    view.animate().translationX(0f)
+        .setDuration(MainPageSwipe.entryDurationMs(fromSwipe))
+        .setInterpolator(PAGE_SLIDE).start();
+  }
+
+  private void resetViewMotion(View view) {
+    if (view == null) return;
+    view.animate().cancel();
+    view.setAlpha(1f);
+    view.setTranslationX(0f);
+    view.setTranslationY(0f);
+  }
+
+  private Drawable quickActionPlate(boolean compact, int color) {
+    // Match the Favorites curve and keep color in the edge, not behind the caption.
+    int rim = blend(edge, color, lightNavigation ? .32f : .42f);
+    return controlSurface(ConsoleShellDrawable.bowed(dp(compact ? 8 : 9), dp(1.35f), hi, lo, rim));
+  }
+
+  private int insetRim() {
+    return oledBlack ? NightPalette.oledInsetRim(edge)
+        : blend(edge, bg, lightNavigation ? .55f : .39f);
+  }
+
+  private ConsoleShellDrawable utilityPlate(boolean raised) {
+    return actionPlate(raised, raised ? edge : insetRim());
+  }
+
+  private Drawable controlSurface(Drawable face) {
+    return new ControlSurfaceDrawable(face, lightNavigation ? fg : accent, lightNavigation);
+  }
+
+  // Use the Favorites silhouette for visible button faces, independent of their layout.
+  private ConsoleShellDrawable actionPlate(boolean raised, int rim) {
+    return ConsoleShellDrawable.bowed(dp(10), dp(1), raised ? hi : well, raised ? lo : bg, rim);
+  }
+
+  private ConsoleShellDrawable menuOutline(ConsoleShellDrawable frame, boolean selected) {
+    return lightNavigation ? frame : frame.neonOutline(accent, selected ? .68f : .43f);
+  }
+
+  private Drawable menuSurface(int radius) {
+    return lightNavigation ? surface(false, radius)
+        : menuOutline(ConsoleShellDrawable.roundedMenu(dp(radius), dp(1.25f), well, bg, insetRim()),
+            false);
+  }
+
+  private Drawable selectedPlate() {
+    if (oledBlack) return ConsoleShellDrawable.bowed(dp(10), dp(1.65f), bg, bg, accent);
+    if (!lightNavigation)
+      return ConsoleShellDrawable.bowed(dp(10), dp(1.25f), blend(hi, accent, .12f), lo,
+          blend(edge, accent, .65f));
+    return actionPlate(false, blend(edge, accent, .2f));
+  }
+
+  private HandheldBatteryDrawable batteryIcon() {
+    return new HandheldBatteryDrawable(dp(23), dp(12), accent,
+        blend(fg, accent, .35f), blend(muted, bg, .72f));
+  }
+
+  private GradientDrawable surface(boolean raised, int radius) {
+    GradientDrawable d =
+        new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            raised ? new int[] {hi, lo} : new int[] {well, bg});
+    d.setCornerRadius(dp(radius));
+    d.setStroke(dp(1), raised ? edge : insetRim());
+    return d;
+  }
+
+  private GradientDrawable flat(int color, int radius) {
+    GradientDrawable d = new GradientDrawable();
+    d.setColor(color);
+    d.setCornerRadius(dp(radius));
+    return d;
+  }
+
+  private static int blend(int a, int b, float f) {
+    return Color.rgb(
+        (int) (Color.red(a) * (1 - f) + Color.red(b) * f),
+        (int) (Color.green(a) * (1 - f) + Color.green(b) * f),
+        (int) (Color.blue(a) * (1 - f) + Color.blue(b) * f));
+  }
+
+  private LinearLayout col() {
+    LinearLayout l = new LinearLayout(this);
+    l.setOrientation(LinearLayout.VERTICAL);
+    return l;
+  }
+
+  private LinearLayout row() {
+    LinearLayout l = new LinearLayout(this);
+    l.setOrientation(LinearLayout.HORIZONTAL);
+    l.setGravity(Gravity.CENTER_VERTICAL);
+    return l;
+  }
+
+  private LinearLayout.LayoutParams lp(int w, int h) {
+    return new LinearLayout.LayoutParams(w < 0 ? w : dp(w), h < 0 ? h : dp(h));
+  }
+
+  private void gap(LinearLayout l, int n) {
+    View v = new View(this);
+    l.addView(v, l.getOrientation() == LinearLayout.VERTICAL ? lp(1, n) : lp(n, 1));
+  }
+
+  private TextView text(CharSequence s, float size, int color) {
+    TextView v = new TextView(this);
+    v.setText(s);
+    v.setTextSize(size);
+    v.setTextColor(color);
+    v.setIncludeFontPadding(false);
+    v.setTextLocale(Locale.JAPANESE);
+    applyUiTypeface(v);
+    v.setGravity(Gravity.CENTER_VERTICAL);
+    v.setLineSpacing(dp(2), 1f);
+    return v;
+  }
+
+  private void applyUiTypeface(TextView view) {
+    if (uiTypeface != null) {
+      view.setTypeface(uiTypeface);
+      view.setTextLocale(Locale.JAPANESE);
+    }
+  }
+
+  // Keep tiny Japanese-only reading guides legible without excluding compact Latin text.
+  private TextView readingGuide(String reading, float size, int color) {
+    TextView view = text(reading, size, color);
+    if (uiTypeface != null) {
+      boolean hasLatin = false;
+      for (int offset = 0; offset < reading.length(); ) {
+        int codePoint = reading.codePointAt(offset);
+        if (Character.UnicodeScript.of(codePoint) == Character.UnicodeScript.LATIN) {
+          hasLatin = true;
+          break;
+        }
+        offset += Character.charCount(codePoint);
+      }
+      if (!hasLatin) view.setTypeface(Typeface.DEFAULT);
+    }
+    return view;
+  }
+
+  private boolean pixelStyle() {
+    return uiTypeface != null;
+  }
+
+  private Typeface pixelTypeface() {
+    if (!lookedForPixelTypeface) {
+      lookedForPixelTypeface = true;
+      try {
+        // Android supplies missing glyphs, for example rare kanji or transport symbols.
+        pixelTypeface = new Typeface.Builder(getAssets(), "fonts/kotoba-pixel.ttf").build();
+      } catch (RuntimeException unavailable) {
+        android.util.Log.w(LOG_TAG, "Pixel typeface unavailable; retaining default", unavailable);
+      }
+    }
+    return pixelTypeface;
+  }
+
+  private void setExamine(View view, View.OnLongClickListener action) {
+    view.setHapticFeedbackEnabled(false);
+    view.setOnLongClickListener(action);
+    if (view.getTag(R.id.examine_touch_custom) == null) view.setOnTouchListener(examineTouch);
+  }
+
+  private static View.AccessibilityDelegate examineAction(String label) {
+    return new View.AccessibilityDelegate() {
+      @Override public void onInitializeAccessibilityNodeInfo(View host,
+          android.view.accessibility.AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfo(host, info);
+        if (!host.isEnabled() || !host.isLongClickable()) return;
+        info.removeAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK);
+        info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+            android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK, label));
+      }
+    };
+  }
+
+  private static final View.AccessibilityDelegate ENGLISH_MEANING_ACTION =
+      examineAction("英語の意味 · English meaning");
+  private static final View.AccessibilityDelegate ENGLISH_APP_NAME_ACTION =
+      examineAction("英語名 · English app name");
+  private static final View.AccessibilityDelegate HOME_SHORTCUT_HELP_ACTION =
+      examineAction("名前と編集 · App name and editing options");
+
+  // Interface labels explain deliberate Japanese copy, not dynamic titles or user content.
+  private <V extends View> V explainLabel(V view, String japanese, String reading, String english) {
+    setExamine(view, v -> {
+      sound("open");
+      definition(v, japanese, reading, english, null);
+      return true;
+    });
+    return view;
+  }
+
+  private TextView glossText(String japanese, String reading, String english, float size, int color) {
+    return explainLabel(text(japanese, size, color), japanese, reading, english);
+  }
+
+  private boolean ruby() {
+    return get("language", "ruby").equals("ruby");
+  }
+
+  private String show(String k, String r) {
+    return get("language", "ruby").equals("kana") && !r.isEmpty() ? r : k;
+  }
+
+  private LinearLayout label(String k, String r, int size) {
+    return label(k, r, size, fg, muted);
+  }
+
+  private LinearLayout label(String k, String r, int size, int ink, int readingInk) {
+    LinearLayout c = col();
+    if (!r.isEmpty() && !r.equals(k)) {
+      TextView small = readingGuide(r, Math.max(10, size * .55f), readingInk);
+      small.setVisibility(ruby() && !known(k + "|" + r) ? View.VISIBLE : View.GONE);
+      c.addView(small, lp(-1, -2));
+    }
+    c.addView(text(show(k, r), size, ink), lp(-1, -2));
+    c.setContentDescription(k);
+    return c;
+  }
+
+  private void press(
+      View v, Runnable run, String snd, String word, String reading, String meaning) {
+    v.setClickable(true);
+    v.setFocusable(true);
+    v.setSoundEffectsEnabled(false);
+    v.setHapticFeedbackEnabled(false);
+    v.setOnClickListener(x -> performWithFeedback(snd, run));
+    if (word != null)
+      setExamine(v,
+          x -> {
+            sound("open");
+            definition(v, word, reading, meaning);
+            return true;
+          });
+    if (motion()) {
+      android.animation.StateListAnimator states = new android.animation.StateListAnimator();
+      android.animation.ObjectAnimator down = android.animation.ObjectAnimator.ofPropertyValuesHolder(v,
+          android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, .975f),
+          android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, .94f),
+          android.animation.PropertyValuesHolder.ofFloat(View.TRANSLATION_Y, dp(2)),
+          android.animation.PropertyValuesHolder.ofFloat(View.TRANSLATION_Z, -dp(1)));
+      down.setInterpolator(new android.view.animation.PathInterpolator(.2f, .7f, .3f, 1f));
+      down.setDuration(64);
+      android.animation.ObjectAnimator up = android.animation.ObjectAnimator.ofPropertyValuesHolder(v,
+          android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, 1f),
+          android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f),
+          android.animation.PropertyValuesHolder.ofFloat(View.TRANSLATION_Y, 0f),
+          android.animation.PropertyValuesHolder.ofFloat(View.TRANSLATION_Z, 0f));
+      up.setInterpolator(new android.view.animation.OvershootInterpolator(.95f));
+      up.setDuration(188);
+      states.addState(new int[] {android.R.attr.state_pressed}, down);
+      states.addState(new int[] {}, up);
+      v.setStateListAnimator(states);
+    }
+  }
+
+  private TextView button(String k, String r, String meaning, Runnable action) {
+    TextView v = text(show(k, r), 16, fg);
+    v.setGravity(Gravity.CENTER);
+    v.setPadding(dp(9), dp(8), dp(9), dp(8));
+    v.setMinHeight(dp(48));
+    v.setBackground(controlSurface(utilityPlate(true)));
+    press(v, action, "select", k, r, meaning);
+    return v;
+  }
+
+  private void separator(LinearLayout l) {
+    View v = new View(this);
+    v.setBackgroundColor(oledBlack ? NightPalette.oledDivider(edge) : blend(edge, bg, .55f));
+    l.addView(v, new LinearLayout.LayoutParams(-1, dp(1)));
+  }
+
+  private void heading(String k, String r) {
+    body.addView(label(k, r, 24), lp(-1, -2));
+    gap(body, 16);
+  }
+
+  private void heading(String japanese, String reading, String english) {
+    LinearLayout title = explainLabel(label(japanese, reading, 24), japanese, reading, english);
+    title.setAccessibilityHeading(true);
+    body.addView(title, lp(-1, -2));
+    gap(body, 16);
+  }
+
+  private void go(String p, String snd) {
+    go(p, snd, false);
+  }
+
+  private void go(String p, String snd, boolean fromSwipe) {
+    go(p, snd, fromSwipe, null);
+  }
+
+  private void openWordTool(String tool) {
+    go(tool, "open", false, MainSectionScrollMemory.WordToolReturn.capture(page, tool,
+        mainSectionViewport()));
+  }
+
+  private void returnToWordsFromTool() {
+    MainSectionScrollMemory.WordToolReturn route = wordToolReturn;
+    wordToolBackPosition = route != null && route.matches(page) ? route.position : null;
+    try {
+      go("vocab", "back");
+    } finally {
+      wordToolBackPosition = null;
+    }
+  }
+
+  private void go(String p, String snd, boolean fromSwipe,
+      MainSectionScrollMemory.WordToolReturn enteredFromWords) {
+    sound(snd);
+    if (page.equals("reader") && !p.equals("reader")) sharedReaderText = "";
+    if (!p.equals("settings") || pendingSettingsSearchTarget == null) settingsSearchReturn = null;
+    if (page.equals(p) && !expanding && !editing && MainPageSwipe.orderOf(p) >= 0) return;
+    View focus = getCurrentFocus();
+    if (focus instanceof EditText && !p.equals("search"))
+      ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+          .hideSoftInputFromWindow(focus.getWindowToken(), 0);
+    if (!page.equals(p)) {
+      wordToolReturn = enteredFromWords;
+      if (p.equals("search")) previous = page;
+      if (p.equals("search") || p.equals("dictionary")) query = "";
+    }
+    focusSearch = p.equals("search");
+    if (!p.equals("settings") || !page.equals("settings")) settingsTopic = -1;
+    if (p.equals("settings") && pendingSettingsSearchTarget != null)
+      settingsTopic = pendingSettingsSearchTarget.topic;
+    page = p;
+    editing = false;
+    editingAppPicker = false;
+    expanding = false;
+    render(fromSwipe);
+  }
+
+  private void render() {
+    render(false);
+  }
+
+  private void render(boolean fromSwipe) {
+    render(fromSwipe, null);
+  }
+
+  private void render(boolean fromSwipe, DrawerViewport<ComponentName> drawerViewport) {
+    if (degraded) return;
+    try {
+      renderContent(fromSwipe, drawerViewport);
+    } catch (RuntimeException | LinkageError failure) {
+      showStartupRecovery(failure);
+    }
+  }
+
+  private boolean isDrawerRailOnRight() {
+    return flag("drawerRailOnRight", false);
+  }
+
+  private void setDrawerRailOnRight(boolean right) {
+    put("drawerRailOnRight", right);
+  }
+
+  private final MainSectionScrollMemory sectionScroll = new MainSectionScrollMemory();
+  private ScrollView pendingSectionViewport;
+  private MainSectionScrollMemory.Position pendingSectionPosition;
+  private int pendingSectionInteraction;
+  private boolean renderedReviewStarredOnly;
+  private MainSectionScrollMemory.WordToolReturn wordToolReturn;
+  private MainSectionScrollMemory.Position wordToolBackPosition;
+
+  private MainSectionScrollMemory.Position mainSectionViewport() {
+    if (scroll == null) return null;
+    if (scroll == pendingSectionViewport && pendingSectionInteraction == drawerInteraction
+        && scroll.getScrollY() == 0) return pendingSectionPosition;
+    if (!scroll.isLaidOut()) return null;
+    int y = scroll.getScrollY();
+    View header = kanaRail == null ? null : kanaAnchors.get(kanaRail.selected);
+    return new MainSectionScrollMemory.Position(y, header == null ? null : kanaRail.selected,
+        header == null ? -1 : header.getTop(), kanaRail != null && kanaRail.requestedScrollY == y);
+  }
+
+  private void rememberMainSectionViewport(String oldPage) {
+    if (scroll == pendingSectionViewport) return;
+    MainSectionScrollMemory.Position position = mainSectionViewport();
+    if (position != null) sectionScroll.remember(oldPage, renderedReviewStarredOnly, position);
+  }
+
+  private void restoreMainSectionViewport(ScrollView current, MainSectionScrollMemory.Position saved) {
+    pendingSectionViewport = current;
+    pendingSectionPosition = saved;
+    int interaction = pendingSectionInteraction = drawerInteraction;
+    ViewTreeObserver observer = current.getViewTreeObserver();
+    observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+      @Override public boolean onPreDraw() {
+        (observer.isAlive() ? observer : current.getViewTreeObserver()).removeOnPreDrawListener(this);
+        if (pendingSectionViewport != current) return true;
+        pendingSectionViewport = null;
+        pendingSectionPosition = null;
+        if (scroll != current || expanding || drawerInteraction != interaction || current.getScrollY() != 0)
+          return true;
+        View header = kanaAnchors.get(saved.section);
+        current.scrollTo(0, saved.restoredY(header == null ? -1 : header.getTop()));
+        int y = current.getScrollY();
+        if (saved.railPinned && kanaRail != null && header != null
+            && header.getBottom() > y && header.getTop() < y + current.getHeight()) {
+          kanaRail.requestedScrollY = y;
+          kanaRail.highlight(saved.section);
+        }
+        return true;
+      }
+    });
+  }
+
+  private void renderContent(boolean fromSwipe, DrawerViewport<ComponentName> drawerViewport) {
+    LauncherDialog.dismissAll(this);
+    resetViewMotion(body);
+    retireFavoriteSlot();
+    String oldPage = renderedPage;
+    boolean oldPlayerExpanded = renderedPlayer;
+    boolean changed = !oldPage.equals(page) || oldPlayerExpanded != expanding;
+    boolean mainSectionSwap = !oldPage.equals(page) && !oldPlayerExpanded && !expanding
+        && MainPageSwipe.isMainPage(oldPage) && MainPageSwipe.isMainPage(page);
+    if (mainSectionSwap) rememberMainSectionViewport(oldPage);
+    // A catalog refresh can replace the return view before it draws.
+    boolean sameSection = !changed && (!page.equals("vocab")
+        || renderedReviewStarredOnly == reviewStarredOnly);
+    MainSectionScrollMemory.Position carriedSection = scroll != null
+        && MainSectionScrollMemory.canCarryPending(sameSection, scroll == pendingSectionViewport,
+            pendingSectionInteraction == drawerInteraction, scroll.getScrollY())
+        ? pendingSectionPosition : null;
+    pendingSectionViewport = null;
+    pendingSectionPosition = null;
+    int priorBackground = bg, priorAccent = accent;
+    Typeface priorTypeface = uiTypeface;
+    int y =
+        scroll != null && renderedPage.equals(page) && renderedPlayer == expanding
+                && pendingSavedWordJump == null
+            ? scroll.getScrollY()
+            : 0;
+    renderedPage = page;
+    renderedPlayer = expanding;
+    cancelPendingSearch();
+    renderedMinute = Long.MIN_VALUE;
+    palette();
+    uiTypeface = flag(PIXEL_TYPEFACE, DEFAULT_PIXEL_TYPEFACE) ? pixelTypeface() : null;
+    // Sections share the same playback dock. Keep its views, art, controls and progress
+    // callbacks alive on a plain tab swap instead of rebuilding them on the swipe path.
+    boolean reuseDock = changed && !oldPlayerExpanded && !expanding
+        && MainPageSwipe.isMainPage(oldPage) && MainPageSwipe.isMainPage(page)
+        && dock != null && navigation != null && dock.getParent() instanceof ViewGroup
+        && priorBackground == bg && priorAccent == accent && priorTypeface == uiTypeface;
+    date = weekday = season = dayPart = greet = status = dailyLabel = null;
+    dailySavedMark = null;
+    dailyMeaning = null;
+    dailyCard = null;
+    if (dailyTrain != null) dailyTrain.setMotionEnabled(false);
+    dailyTrain = null;
+    clock = null;
+    indicatorsRenderedFor = null;
+    weatherMarker = atlantaWeather = tokyoWeather = null;
+    notchWifi = notchBattery = null;
+    headerBatteryIcon = notchBatteryIcon = null;
+    expandedTitle = expandedArtist = expandedGlyph = null;
+    expandedArt = null;
+    if (!reuseDock) {
+      mediaTitle = mediaSub = null;
+      prevButton = playButton = nextButton = null;
+      mediaArt = null;
+      mediaEqualizer = null;
+      mediaGlyph = null;
+      seek = null;
+      seeking = false;
+    }
+    root = col();
+    if (oledBlack) root.setBackgroundColor(bg);
+    else root.setBackground(new ConsoleTextureDrawable(bg, accent,
+        getResources().getDisplayMetrics().density));
+    root.setPadding(0, dp(3), 0, 0);
+    root.setFocusableInTouchMode(true);
+    workspace = col();
+    editorOverlayHost = null;
+    shortcutUndoNotice = null;
+    reviewStarUndoHost = null;
+    reviewStarUndoNotice = null;
+    if (page.equals("homeEditor") && !expanding) {
+      editorOverlayHost = new FrameLayout(this);
+      editorOverlayHost.addView(workspace, new FrameLayout.LayoutParams(-1, -1));
+      root.addView(editorOverlayHost, new LinearLayout.LayoutParams(-1, 0, 1));
+    } else if (page.equals("vocab") && !expanding && reviewStarredOnly) {
+      reviewStarUndoHost = new FrameLayout(this);
+      reviewStarUndoHost.addView(workspace, new FrameLayout.LayoutParams(-1, -1));
+      root.addView(reviewStarUndoHost, new LinearLayout.LayoutParams(-1, 0, 1));
+    } else root.addView(workspace, new LinearLayout.LayoutParams(-1, 0, 1));
+    if (reviewStarUndoHost == null && pendingReviewStarUndo != null) clearReviewStarUndo();
+    boolean fixedHome = page.equals("home") && !expanding;
+    boolean showSavedWords = !expanding && page.equals("vocab");
+    List<Lexicon.Word> wordSnapshot = showSavedWords
+        ? SavedWordIndex.uniqueWords(savedWords.get().values()) : Collections.emptyList();
+    Set<String> starredWords = showSavedWords ? savedWords.stars() : Collections.emptySet();
+    if (showSavedWords && wordSnapshot.isEmpty()) reviewStarredOnly = false;
+    renderedReviewStarredOnly = showSavedWords && reviewStarredOnly;
+    if (!showSavedWords || wordSnapshot.isEmpty()) revealedReviewWords.clear();
+    List<Lexicon.Word> visibleSavedWords = reviewStarredOnly
+        ? SavedWordIndex.starredWords(wordSnapshot, starredWords) : wordSnapshot;
+    boolean indexedWords = !visibleSavedWords.isEmpty();
+    boolean indexedCatalog = indexedWords || (!expanding
+        && (page.equals("apps") || (page.equals("homeEditor") && editingAppPicker)));
+    boolean railOnRight = indexedCatalog && isDrawerRailOnRight();
+    kanaRail = null;
+    kanaAnchors.clear();
+    body = col();
+    body.setPadding(dp(indexedCatalog && !railOnRight ? 7 : gutter()), dp(fixedHome ? 3 : 11),
+        dp(railOnRight ? 7 : gutter()), dp(fixedHome ? 7 : 16));
+    if (fixedHome) {
+      scroll = null;
+      LinearLayout.LayoutParams viewport = new LinearLayout.LayoutParams(dp(contentWidth()), -1);
+      viewport.gravity = Gravity.CENTER_HORIZONTAL;
+      workspace.addView(body, viewport);
+    } else {
+      scroll = new ScrollView(this);
+      scroll.setFillViewport(true);
+      scroll.setClipToPadding(false);
+      scroll.setVerticalScrollBarEnabled(false);
+      if (indexedCatalog) {
+        LinearLayout sheet = row();
+        sheet.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        sheet.setBaselineAligned(false);
+        sheet.setPadding(railOnRight ? 0 : dp(6), 0, railOnRight ? dp(6) : 0, 0);
+        LinearLayout.LayoutParams panel = new LinearLayout.LayoutParams(dp(contentWidth()), -1);
+        panel.gravity = Gravity.CENTER_HORIZONTAL;
+        workspace.addView(sheet, panel);
+        kanaRail = new KanaRail(indexedWords);
+        LinearLayout.LayoutParams rail = lp(46, -1);
+        rail.topMargin = dp(7);
+        rail.bottomMargin = dp(5);
+        if (!railOnRight) sheet.addView(kanaRail, rail);
+        sheet.addView(scroll, new LinearLayout.LayoutParams(0, -1, 1f));
+        if (railOnRight) sheet.addView(kanaRail, rail);
+        scroll.addView(body, new ScrollView.LayoutParams(-1, -2));
+      } else {
+        workspace.addView(scroll, new LinearLayout.LayoutParams(-1, -1));
+        scroll.addView(body, new ScrollView.LayoutParams(dp(contentWidth()), -2, Gravity.CENTER_HORIZONTAL));
+      }
+    }
+    if (expanding) expanded();
+    else
+      switch (page) {
+        case "homeEditor":
+          homeEditor();
+          break;
+        case "apps":
+          appsPage();
+          break;
+        case "vocab":
+          vocabPage(wordSnapshot, visibleSavedWords, starredWords);
+          showReviewStarUndo();
+          break;
+        case "story":
+          storyPage();
+          break;
+        case "settings":
+          settingsPage();
+          break;
+        case "search":
+          searchPage();
+          break;
+        case "notes":
+          notesPage();
+          break;
+        case "dictionary":
+          dictionaryPage();
+          break;
+        case "reader":
+          readerPage();
+          break;
+        default:
+          home();
+      }
+    if (reuseDock) {
+      ((ViewGroup) dock.getParent()).removeView(dock);
+      root.addView(dock, lp(-1, -2));
+      updateDockSelection();
+    } else buildDock();
+    View windowContent = root;
+    if (fixedHome) {
+      FrameLayout surface = new FrameLayout(this);
+      surface.setBackgroundColor(bg);
+      surface.addView(root, new FrameLayout.LayoutParams(-1, -1));
+      notchWifi = newNotchIndicator(Gravity.END);
+      notchBattery = newNotchIndicator(Gravity.START);
+      notchBatteryIcon = batteryIcon();
+      notchBattery.setCompoundDrawablePadding(dp(4));
+      notchBattery.setCompoundDrawablesRelativeWithIntrinsicBounds(notchBatteryIcon, null, null, null);
+      surface.addView(notchWifi, new FrameLayout.LayoutParams(-1, 0, Gravity.TOP));
+      surface.addView(notchBattery, new FrameLayout.LayoutParams(-1, 0, Gravity.TOP));
+      windowContent = surface;
+    }
+    attachInsets(root, dock);
+    setContentView(windowContent);
+    applyCrtFilter();
+    applySystemBars();
+    root.requestApplyInsets();
+    root.requestFocus();
+    scheduleReleaseNotes();
+    boolean searchArriving = changed && !oldPage.isEmpty() && page.equals("search") && motion();
+    if (searchArriving) body.setTranslationY(-dp(44));
+    else if (changed && !oldPage.isEmpty() && !page.equals("search"))
+      enterPage(body, oldPage, page, fromSwipe);
+    updateAmbientMotion();
+    ScrollView current = scroll;
+    MainSectionScrollMemory.Position savedSection = pendingSavedWordJump != null ? null
+        : wordToolBackPosition != null && page.equals("vocab") ? wordToolBackPosition
+        : mainSectionSwap ? sectionScroll.recall(page, renderedReviewStarredOnly) : carriedSection;
+    if (drawerViewport != null && current != null) restoreDrawerViewport(current, body, drawerViewport);
+    else if (savedSection != null && savedSection.y > 0 && current != null)
+      restoreMainSectionViewport(current, savedSection);
+    else if (y > 0 && current != null) current.post(() -> {
+      if (current == scroll) current.scrollTo(0, y);
+    });
+    updateClock();
+    syncMinuteTick();
+    if (!reuseDock) updateMedia();
+    Runnable openSearchKeyboard = null;
+    if (page.equals("search") && focusSearch) {
+      focusSearch = false;
+      EditText e = body.findViewWithTag("searchInput");
+      if (e != null) {
+        e.requestFocus();
+        openSearchKeyboard = () -> {
+          if (active && e.isAttachedToWindow() && e.hasFocus() && page.equals("search"))
+            ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                .showSoftInput(e, InputMethodManager.SHOW_IMPLICIT);
+        };
+        if (!searchArriving) e.postDelayed(openSearchKeyboard, 100L);
+      }
+    }
+    if (searchArriving) {
+      ViewPropertyAnimator animation = body.animate().translationY(0f).setDuration(SEARCH_ENTRY_MS)
+          .setInterpolator(SEARCH_DROP);
+      if (openSearchKeyboard != null) animation.withEndAction(openSearchKeyboard);
+      animation.start();
+    }
+  }
+
+  private void home() {
+    int height = getResources().getConfiguration().screenHeightDp;
+    boolean dual = getResources().getConfiguration().screenWidthDp >= 560 && height < 540;
+    boolean tight = height < 690;
+    int rhythm = tight ? 4 : 7;
+    LinearLayout top = homeToolbar(tight);
+    if (dual) {
+      body.addView(top, lp(-1, 28));
+      gap(body, rhythm);
+    }
+    LinearLayout left = body, right = body;
+    if (dual) {
+      LinearLayout spread = row();
+      spread.setBaselineAligned(false);
+      body.addView(spread, new LinearLayout.LayoutParams(-1, 0, 1));
+      left = col();
+      right = col();
+      spread.addView(left, new LinearLayout.LayoutParams(0, -1, 1));
+      gap(spread, rhythm);
+      spread.addView(right, new LinearLayout.LayoutParams(0, -1, 1));
+    }
+
+    // Use spare portrait height for the date without squeezing pin space on short windows.
+    int dateRoom = dual || height < 630 ? 0 : tight ? 5 : 10;
+    FrameLayout scene = buildClockPanel(tight || dual, dateRoom, dual ? null : top);
+    left.addView(scene, dual ? new LinearLayout.LayoutParams(-1, 0, 1.5f)
+        : lp(-1, (tight ? 100 : 112) + dateRoom));
+    gap(left, rhythm);
+    LinearLayout greetingPanel = buildGreetingPanel(tight || dual);
+    left.addView(greetingPanel, dual ? new LinearLayout.LayoutParams(-1, 0, 1f)
+        : lp(-1, tight ? 54 : 63));
+    gap(left, rhythm);
+    addDailyCard(left, tight || dual);
+    if (left == right) gap(right, rhythm);
+
+    favoriteSlot = col();
+    favoriteSlot.setGravity(Gravity.TOP);
+    favoriteSlot.setPadding(0, dp(3), 0, 0);
+    favoriteHeight = favoriteWidth = 0;
+    compactFavorites = tight || dual;
+    right.addView(favoriteSlot, new LinearLayout.LayoutParams(-1, 0, 1f));
+    LinearLayout slot = favoriteSlot;
+    favoritePreDraw = () -> {
+      if (slot != favoriteSlot || expanding || !page.equals("home")) return true;
+      int actualHeight = slot.getHeight(), actualWidth = slot.getWidth();
+      if (actualHeight <= 0 || actualWidth <= 0
+          || (favoriteHeight == actualHeight && favoriteWidth == actualWidth)) return true;
+      favoriteHeight = actualHeight;
+      favoriteWidth = actualWidth;
+      // Install the measured tray before drawing. Never show a temporary one-row guess
+      // or post a refill into a later frame of an animation.
+      fillFavorites(0);
+      slot.requestLayout();
+      return false; // Lay out the new children before displaying this frame.
+    };
+    slot.getViewTreeObserver().addOnPreDrawListener(favoritePreDraw);
+    gap(right, rhythm);
+    addQuickActions(right, tight || dual);
+    gap(right, rhythm);
+    addHomeUtilities(right);
+  }
+
+  private void addHomeUtilities(LinearLayout parent) {
+    LinearLayout actions = row();
+    boolean tokyo = flag("tokyo", false);
+    TextView edit = miniButton("編集", "へんしゅう", "ホーム編集 · Edit Home screen",
+        () -> go("homeEditor", "open"));
+    boolean cityClock = AppearanceMode.DAY_NIGHT.equals(get("mode", AppearanceMode.DEFAULT));
+    String zoneName = tokyo ? "東京" : cityClock ? "アトランタ" : "現地";
+    String zoneReading = tokyo ? "とうきょう" : cityClock ? "" : "げんち";
+    String zoneHelp = tokyo ? (cityClock ? "Tokyo time. Tap for Atlanta time."
+        : "Tokyo time. Tap for local time.")
+        : (cityClock ? "Atlanta time. Tap for Tokyo time." : "Local time. Tap for Tokyo time.");
+    TextView zone = miniButton(zoneName, zoneReading, zoneName + " · " + zoneHelp, () -> {
+          put("tokyo", !flag("tokyo", false));
+          render();
+        });
+    TextView settings = miniButton("設定", "せってい", "設定 · Settings",
+        () -> go("settings", "open"));
+    addHomeUtilityIcon(edit, R.drawable.ic_ui_edit);
+    addHomeUtilityIcon(zone, R.drawable.ic_ui_time_zone);
+    addHomeUtilityIcon(settings, R.drawable.ic_ui_settings);
+    // Give unrelated actions separate targets without the visual weight of three cards.
+    for (TextView control : new TextView[] {edit, zone, settings}) {
+      if (actions.getChildCount() > 0) gap(actions, 12);
+      control.setBackground(controlSurface(utilityPlate(false)));
+      actions.addView(control, new LinearLayout.LayoutParams(0, -1, 1));
+    }
+    parent.addView(actions, lp(-1, 48));
+  }
+
+  private void addHomeUtilityIcon(TextView button, int iconResource) {
+    Drawable glyph = getDrawable(iconResource);
+    if (glyph == null) return;
+    glyph = glyph.mutate();
+    glyph.setTint(accent);
+    int size = dp(12);
+    glyph.setBounds(0, 0, size, size);
+    SpannableStringBuilder caption = new SpannableStringBuilder("\ufffc\u2009");
+    caption.append(button.getText());
+    caption.setSpan(new ImageSpan(glyph, DynamicDrawableSpan.ALIGN_CENTER),
+        0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    button.setText(caption);
+  }
+
+  private LinearLayout homeToolbar(boolean compact) {
+    LinearLayout top = row();
+    TextView brand = text("彦星", compact ? 13 : 14, accent);
+    if (uiTypeface == null)
+      brand.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+    brand.setLetterSpacing(.13f);
+    explainLabel(brand, "彦星", "ひこぼし", "Hikoboshi launcher. " + SearchGestureTip.GESTURES);
+    brand.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+    brand.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+      @Override public void onInitializeAccessibilityNodeInfo(View host,
+          android.view.accessibility.AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfo(host, info);
+        info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+            R.id.home_search_action, "検索 · Search"));
+      }
+
+      @Override public boolean performAccessibilityAction(View host, int action, Bundle arguments) {
+        if (action == R.id.home_search_action) {
+          markSearchGestureTipHandled();
+          go("search", "open");
+          return true;
+        }
+        return super.performAccessibilityAction(host, action, arguments);
+      }
+    });
+    top.addView(brand, lp(-2, -1));
+    gap(top, 8);
+    status = text("", 10, muted);
+    status.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+    status.setSingleLine();
+    headerBatteryIcon = batteryIcon();
+    status.setCompoundDrawablePadding(dp(4));
+    status.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, headerBatteryIcon, null);
+    status.setEllipsize(TextUtils.TruncateAt.END);
+    top.addView(status, new LinearLayout.LayoutParams(0, -1, 1));
+    return top;
+  }
+
+  private FrameLayout buildClockPanel(boolean compact, int dateRoom, LinearLayout toolbar) {
+    ConsoleShellDrawable clockFace = ConsoleShellDrawable.bowedRecess(dp(compact ? 12 : 14),
+        dp(1), well, bg, insetRim());
+    FrameLayout scene = new FrameLayout(this) {
+      @Override protected void dispatchDraw(android.graphics.Canvas canvas) {
+        // Clip the landscape to the new silhouette even before arbitrary outline clipping
+        // support; keep the rim uncovered.
+        int saved = canvas.save();
+        clockFace.clipToInnerFace(canvas);
+        super.dispatchDraw(canvas);
+        canvas.restoreToCount(saved);
+      }
+    };
+    scene.setBackground(clockFace);
+    if (!oledBlack) scene.addView(new HorizonView(), new FrameLayout.LayoutParams(-1, -1));
+    LinearLayout panel = col();
+    panel.setPadding(dp(11), dp(3), dp(10), dp(3));
+    scene.addView(panel, new FrameLayout.LayoutParams(-1, -1));
+    if (toolbar != null) panel.addView(toolbar, lp(-1, 24));
+    LinearLayout calendar = row();
+    calendar.setBaselineAligned(false);
+    calendar.setPadding(dp(1), 0, 0, 0);
+    panel.addView(calendar, new LinearLayout.LayoutParams(-1, 0, 1));
+
+    LinearLayout dateGroup = col();
+    dateGroup.setGravity(Gravity.CENTER_VERTICAL);
+    date = fitText("", (compact ? 26 : 32) + dateRoom / 2, 14, 1, fg);
+    if (uiTypeface == null)
+      date.setTypeface(Typeface.create(Typeface.create("sans-serif", Typeface.NORMAL), 600, false));
+    date.setGravity(Gravity.CENTER_VERTICAL);
+    dateGroup.addView(date, lp(-1, (compact ? 37 : 43) + dateRoom));
+    LinearLayout dateDetails = row();
+    dateDetails.setGravity(Gravity.CENTER_VERTICAL);
+    weekday = fitText("", 13, 9, 1, readableSecondary(muted, well, bg));
+    weekday.setGravity(Gravity.CENTER_VERTICAL);
+    dateDetails.addView(weekday, new LinearLayout.LayoutParams(0, -1, 2.45f));
+    gap(dateDetails, 3);
+    season = fitText("", 15, 11, 1, accent);
+    season.setGravity(Gravity.CENTER_VERTICAL);
+    season.setPaddingRelative(dp(2), 0, 0, 0);
+    season.setContentDescription("季節 · Season");
+    dateDetails.addView(season, new LinearLayout.LayoutParams(0, -1, 1));
+    gap(dateDetails, 3);
+    TextView marker = dayPart = fitText("", 15, 11, 1, accent);
+    marker.setGravity(Gravity.CENTER_VERTICAL);
+    marker.setPaddingRelative(dp(2), 0, 0, 0);
+    dateDetails.addView(marker, new LinearLayout.LayoutParams(0, -1, 1));
+    gap(dateDetails, 3);
+    weatherMarker = fitText("—", 15, 11, 1, readableSecondary(muted, well, bg));
+    weatherMarker.setGravity(Gravity.CENTER_VERTICAL);
+    weatherMarker.setPaddingRelative(dp(2), 0, 0, 0);
+    weatherMarker.setContentDescription("天気 · Weather unavailable");
+    explainLabel(weatherMarker, "天気", "てんき", "Weather");
+    dateDetails.addView(weatherMarker, new LinearLayout.LayoutParams(0, -1, 1));
+    Runnable dayPartHelp = () -> {
+      DayPart part = DayPart.at((lastTime == null ? now() : lastTime).getHour());
+      definition(marker, part.kanji, part.reading, part.meaning, null);
+    };
+    press(marker, dayPartHelp, "open", null, null, null);
+    setExamine(marker, v -> { sound("open"); dayPartHelp.run(); return true; });
+    dateGroup.addView(dateDetails, lp(-1, compact ? 26 : 29));
+    calendar.addView(dateGroup, new LinearLayout.LayoutParams(0, -1, 1));
+    gap(calendar, 10);
+
+    LinearLayout clockGroup = col();
+    clock = new SegmentClockView(this);
+    clock.setColonPulseEnabled(active && motion());
+    clock.setTextColor(readableSecondary(blend(accent, fg, .28f), well, bg));
+    clock.setPadding(0, dp(3), dp(1), dp(2));
+    clock.setContentDescription("時刻 · Time");
+    clockGroup.addView(clock, new LinearLayout.LayoutParams(-1, 0, 1));
+
+    LinearLayout temperatures = row();
+    temperatures.setGravity(Gravity.CENTER_VERTICAL);
+    temperatures.setBaselineAligned(false);
+    atlantaWeather = fitText("ATL —", compact ? 10 : 12, 8, 1, muted);
+    atlantaWeather.setGravity(Gravity.CENTER);
+    atlantaWeather.setPadding(dp(2), 0, dp(2), 0);
+    atlantaWeather.setContentDescription("Atlanta temperature unavailable");
+    explainLabel(atlantaWeather, "アトランタ", "アトランタ", "Atlanta temperature in degrees Celsius");
+    temperatures.addView(atlantaWeather, new LinearLayout.LayoutParams(0, -1, 1));
+    gap(temperatures, 5);
+    tokyoWeather = fitText("東京 —", compact ? 10 : 12, 8, 1, muted);
+    tokyoWeather.setGravity(Gravity.CENTER);
+    tokyoWeather.setPadding(dp(2), 0, dp(2), 0);
+    tokyoWeather.setContentDescription("Tokyo temperature unavailable");
+    explainLabel(tokyoWeather, "東京", "とうきょう", "Tokyo temperature in degrees Celsius");
+    temperatures.addView(tokyoWeather, new LinearLayout.LayoutParams(0, -1, 1));
+    clockGroup.addView(temperatures, lp(-1, compact ? 17 : 20));
+    calendar.addView(clockGroup, new LinearLayout.LayoutParams(0, -1, 1));
+    Runnable seasonHelp = () -> {
+      Lexicon.Word word = Lexicon.get(CalendarText.season(now().toLocalDate()));
+      if (word != null) definition(season, word);
+    };
+    press(season, seasonHelp, "open", null, null, null);
+    setExamine(season, v -> { sound("open"); seasonHelp.run(); return true; });
+    return scene;
+  }
+
+  private LinearLayout buildGreetingPanel(boolean compact) {
+    LinearLayout panel = col();
+    // The background can still be held by touch, but isn't a second reader focus target.
+    panel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    greetingOffset = -1;
+    panel.setBackground(ConsoleShellDrawable.bowedRecess(dp(9), dp(1),
+        oledBlack ? Color.BLACK : blend(well, bg, .14f), bg, insetRim()));
+    panel.setPadding(dp(10), dp(4), dp(10), dp(4));
+    LinearLayout header = row();
+    TextView caption = text(show("ご挨拶", "ごあいさつ"), 11, readableSecondary(accent, well, bg));
+    caption.setAccessibilityHeading(true);
+    caption.setSingleLine();
+    caption.setLetterSpacing(.03f);
+    explainLabel(caption, "ご挨拶", "ごあいさつ", "Greeting");
+    header.addView(caption, new LinearLayout.LayoutParams(0, -1, 1));
+    TextView hint = text("長押しで英訳", 10, readableSecondary(muted, well, bg));
+    hint.setSingleLine();
+    explainLabel(hint, "長押しで英訳", "ながおしでえいやく", "Hold for the English translation");
+    header.addView(hint, lp(-2, -1));
+    panel.addView(header, lp(-1, 15));
+    greet = fitText("", compact ? 16 : 19, 11, 2, fg);
+    greet.setLineSpacing(dp(1), 1);
+    panel.addView(greet, new LinearLayout.LayoutParams(-1, 0, 1f));
+    View.OnLongClickListener explain = v -> {
+      int wordOffset = v == greet ? greetingOffset : -1;
+      greetingOffset = -1;
+      showGreetingHelp(wordOffset);
+      return true;
+    };
+    setExamine(panel, explain);
+    // Leave the node's own text intact so assistive technology reads the current greeting.
+    // Label its actions separately instead of substituting instructions for the greeting.
+    greet.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+      @Override public void onInitializeAccessibilityNodeInfo(
+          View host, android.view.accessibility.AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfo(host, info);
+        android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction click =
+            android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK;
+        android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction hold =
+            android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK;
+        info.removeAction(click);
+        info.removeAction(hold);
+        info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+            click.getId(), "別の挨拶 · Another greeting"));
+        info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+            hold.getId(), "英訳 · English meaning"));
+      }
+
+      @Override public boolean performAccessibilityAction(View host, int action, Bundle arguments) {
+        if (action == android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK)
+          greetingOffset = -1; // Accessibility actions don't point at a particular word.
+        return super.performAccessibilityAction(host, action, arguments);
+      }
+    });
+    greet.setSoundEffectsEnabled(false);
+    greet.setTag(R.id.examine_touch_custom, true);
+    greet.setOnTouchListener((v, e) -> {
+      if (e.getActionMasked() == MotionEvent.ACTION_DOWN)
+        greetingOffset = greet.getOffsetForPosition(e.getX(), e.getY());
+      else if (e.getActionMasked() == MotionEvent.ACTION_UP
+          || e.getActionMasked() == MotionEvent.ACTION_CANCEL) greetingOffset = -1;
+      return examineTouch.onTouch(v, e);
+    });
+    setExamine(greet, explain);
+    greet.setOnClickListener(v -> {
+      salt++;
+      lastGreeting = "";
+      updateClock();
+      sound("navigate");
+      enter(greet, 3, 180);
+    });
+    return panel;
+  }
+
+  private TextView fitText(String value, int preferred, int floor, int lines, int color) {
+    TextView v = text(value, preferred, color);
+    v.setMaxLines(lines);
+    v.setEllipsize(TextUtils.TruncateAt.END);
+    v.setAutoSizeTextTypeUniformWithConfiguration(floor, preferred, 1,
+        android.util.TypedValue.COMPLEX_UNIT_SP);
+    return v;
+  }
+
+  private TextView miniButton(String title, String kana, String description, Runnable action) {
+    TextView v = fitText(show(title, kana), 15, 9, 1, fg);
+    v.setGravity(Gravity.CENTER);
+    v.setPadding(dp(3), 0, dp(3), 0);
+    v.setBackground(controlSurface(utilityPlate(true)));
+    v.setContentDescription(description);
+    press(v, action, "select", title, kana, description.substring(description.indexOf('·') + 1).trim());
+    return v;
+  }
+
+  private void retireFavoriteSlot() {
+    favoritesShine.reset();
+    if (favoriteSlot != null && favoritePreDraw != null) {
+      ViewTreeObserver observer = favoriteSlot.getViewTreeObserver();
+      if (observer.isAlive()) observer.removeOnPreDrawListener(favoritePreDraw);
+    }
+    resetViewMotion(favoriteTiles);
+    favoriteSlot = null;
+    favoriteTiles = null;
+    favoritePreDraw = null;
+  }
+
+  private void turnFavoritesPage(LinearLayout slot, int direction, int pages) {
+    if (slot != favoriteSlot || !page.equals("home") || expanding || pages <= 1) return;
+    favoritePage = Math.floorMod(favoritePage + direction, pages);
+    fillFavorites(direction);
+    slot.announceForAccessibility("ショートカット · Shortcuts, page " + (favoritePage + 1) + " of " + pages);
+  }
+
+  private void fillFavorites(int direction) {
+    LinearLayout slot = favoriteSlot;
+    if (slot == null || favoriteWidth <= 0 || favoriteHeight <= 0) return;
+    favoritesShine.reset();
+    resetViewMotion(favoriteTiles);
+    favoriteTiles = null;
+    slot.removeAllViews();
+    List<AppEntry> favorites = orderedFavorites();
+    String arrangement = get("layout", "mixed");
+    boolean list = arrangement.equals("list"), denseGrid = arrangement.equals("grid");
+    boolean compactCells = compactFavorites || denseGrid;
+    int gapSize = list ? 3 : compactCells ? 5 : 7;
+    int rowHeight = list ? 45 : compactCells ? 69 : 79;
+    int sideInset = dp(5);
+    int width = favoriteWidth;
+    int columns = list ? 1 : Math.max(2, Math.min(5,
+        (width - 2 * sideInset + dp(gapSize)) / dp(denseGrid ? 65 : 76)));
+    int usable = favoriteHeight;
+    int padTop = favoriteSlot.getPaddingTop(), padBottom = favoriteSlot.getPaddingBottom();
+    int titleGap = list ? 4 : 5;
+    int rowHeightPx = dp(rowHeight);
+    int rows;
+    if (list) {
+      int overhead = padTop + padBottom + dp(titleGap);
+      FavoriteListLayout fit = FavoriteListLayout.measure(usable, favorites.size(),
+          overhead + dp(24), overhead + dp(28), dp(gapSize), dp(36), rowHeightPx);
+      rows = fit.rows;
+      rowHeightPx = fit.rowHeight;
+    } else {
+      rows = Math.max(1, Math.min(3, (usable - dp(39) + dp(gapSize))
+          / Math.max(1, dp(rowHeight + gapSize))));
+    }
+    int slots = columns * rows;
+    int pages = Math.max(1, (favorites.size() + slots - 1) / slots);
+    favoritePage = Math.max(0, Math.min(favoritePage, pages - 1));
+
+    LinearLayout title = row();
+    TextView heading = fitText("よく使うアプリ", 15, 11, 1, accent);
+    heading.setAccessibilityHeading(true);
+    explainLabel(heading, "よく使うアプリ", "よくつかうアプリ", "Frequently used apps");
+    title.addView(heading, new LinearLayout.LayoutParams(0, -1, 1));
+    if (pages > 1) {
+      title.addView(miniButton("‹", "", "前へ · Previous shortcuts",
+          () -> turnFavoritesPage(slot, -1, pages)), lp(44, -1));
+      TextView pageNumber = text((favoritePage + 1) + " / " + pages, 11, muted);
+      pageNumber.setGravity(Gravity.CENTER);
+      pageNumber.setContentDescription("ページ · Shortcuts, page " + (favoritePage + 1) + " of " + pages);
+      title.addView(pageNumber, lp(40, -1));
+      title.addView(miniButton("›", "", "次へ · Next shortcuts",
+          () -> turnFavoritesPage(slot, 1, pages)), lp(44, -1));
+    }
+    int header = pages > 1 ? (list ? 28 : 34) : 24;
+    favoriteSlot.addView(title, lp(-1, header));
+    gap(favoriteSlot, titleGap);
+    int trayHeight = Math.max(0, usable - padTop - dp(header) - dp(titleGap) - padBottom);
+    // The recess owns the entire space below the heading, independent of row or page count.
+    LinearLayout tray = col();
+    tray.setBackground(favoriteRecess(true, list));
+    tray.setPadding(sideInset, 0, sideInset, 0);
+    favoriteSlot.addView(tray, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+    if (favorites.isEmpty()) {
+      FavoriteSlots.EmptyTray state = FavoriteSlots.emptyTray(
+          !favorites().isEmpty(), appCatalogVerified, appCatalogFailed);
+      if (state == FavoriteSlots.EmptyTray.EMPTY && trayHeight >= dp(146)) {
+        showEmptyFavoriteTray(tray);
+        return;
+      }
+      LinearLayout empty = row();
+      empty.setGravity(Gravity.CENTER_VERTICAL);
+      empty.setPadding(dp(6), 0, dp(6), 0);
+      String hintTitle, reading, english;
+      switch (state) {
+        case UNAVAILABLE:
+          hintTitle = "保存したアプリは現在使えません";
+          reading = "ほぞんしたアプリはげんざいつかえません";
+          english = "Your saved shortcuts are not currently available. Check them in Edit Home.";
+          break;
+        case UNVERIFIED:
+          hintTitle = "アプリを確認できませんでした";
+          reading = "アプリをかくにんできませんでした";
+          english = "Couldn't check which apps are available. Your shortcuts have not changed.";
+          break;
+        case LOADING:
+          hintTitle = "アプリを確認中…";
+          reading = "アプリをかくにんちゅう";
+          english = "Checking which apps are available…";
+          break;
+        default:
+          hintTitle = reading = "いつものアプリをここに";
+          english = "Put your everyday apps here";
+      }
+      TextView hint = fitText(show(hintTitle, reading), 14, 10, 2, readableSecondary(muted, well, bg));
+      explainLabel(hint, hintTitle, reading, english);
+      empty.addView(hint, new LinearLayout.LayoutParams(0, -1, 1));
+      if (state == FavoriteSlots.EmptyTray.UNAVAILABLE) {
+        gap(empty, 5);
+        empty.addView(miniButton("編集で確認", "へんしゅうでかくにん",
+            "編集で確認 · Open Edit Home to check unavailable shortcuts",
+            () -> go("homeEditor", "open")), lp(112, 44));
+      } else if (state == FavoriteSlots.EmptyTray.EMPTY) {
+        gap(empty, 5);
+        empty.addView(miniButton("アプリを選ぶ", "アプリをえらぶ",
+            "アプリを選ぶ · Choose Home shortcuts", this::openHomeAppPicker), lp(112, 44));
+      }
+      tray.setGravity(Gravity.CENTER_VERTICAL);
+      tray.addView(empty, new LinearLayout.LayoutParams(-1, Math.min(dp(56), trayHeight)));
+      return;
+    }
+
+    if (rowHeightPx <= 0) return;
+    int from = favoritePage * slots, to = Math.min(favorites.size(), from + slots);
+    int occupiedRows = (to - from + columns - 1) / columns;
+    int rowGap = dp(gapSize);
+    // Preserve occupied rows at size boundaries before spending any height on tray insets.
+    rowHeightPx = Math.min(rowHeightPx,
+        Math.max(0, (trayHeight - (occupiedRows - 1) * rowGap) / occupiedRows));
+    if (rowHeightPx == 0) return;
+    int spareFit = (trayHeight + rowGap) / (rowHeightPx + rowGap);
+    int visibleRows = Math.max(occupiedRows, Math.min(rows, spareFit));
+    int spareHeight = trayHeight - visibleRows * rowHeightPx - (visibleRows - 1) * rowGap;
+    int verticalInset = Math.min(dp(5), Math.max(0, spareHeight / 2));
+    tray.setPadding(sideInset, verticalInset, sideInset, verticalInset);
+    favoriteTiles = col();
+    tray.addView(favoriteTiles, lp(-1, -2));
+    for (int index = 0; index < visibleRows; index++) {
+      int start = from + index * columns;
+      if (index > 0) gap(favoriteTiles, gapSize);
+      LinearLayout line = row();
+      line.setBaselineAligned(false);
+      for (int i = 0; i < columns; i++) {
+        if (i > 0) gap(line, gapSize);
+        int at = start + i;
+        View cell;
+        if (at < to) cell = favoriteCell(favorites.get(at), list);
+        else {
+          cell = new View(this);
+          cell.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+          cell.setBackground(favoriteRecess(false, list));
+        }
+        line.addView(cell, new LinearLayout.LayoutParams(0, -1, 1));
+      }
+      favoriteTiles.addView(line, new LinearLayout.LayoutParams(-1, rowHeightPx));
+    }
+    if (direction != 0 && motion()) {
+      favoriteTiles.setTranslationX(dp(7) * direction);
+      favoriteTiles.animate().translationX(0f).setDuration(155).setInterpolator(PAGE_SLIDE).start();
+    }
+  }
+
+  private void openHomeAppPicker() {
+    editingAppPicker = true;
+    page = "homeEditor";
+    sound("open");
+    render();
+  }
+
+  private void showEmptyFavoriteTray(LinearLayout tray) {
+    tray.setGravity(Gravity.CENTER);
+    LinearLayout marks = row();
+    marks.setGravity(Gravity.CENTER);
+    marks.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+    for (int i = 0; i < 3; i++) {
+      if (i > 0) gap(marks, 6);
+      TextView wellMark = text(i == 1 ? "+" : "", 15, readableSecondary(accent, well, bg));
+      wellMark.setGravity(Gravity.CENTER);
+      wellMark.setBackground(favoriteRecess(false, false));
+      marks.addView(wellMark, lp(33, 26));
+    }
+    tray.addView(marks, lp(-1, 26));
+    gap(tray, 6);
+    TextView hint = fitText("いつものアプリをここに", 14, 11, 2,
+        readableSecondary(muted, well, bg));
+    hint.setGravity(Gravity.CENTER);
+    explainLabel(hint, "いつものアプリをここに", "", "Put your everyday apps here");
+    tray.addView(hint, lp(-1, 34));
+    gap(tray, 6);
+    TextView choose = miniButton("アプリを選ぶ", "アプリをえらぶ",
+        "アプリを選ぶ · Choose Home shortcuts", this::openHomeAppPicker);
+    choose.setBackground(controlSurface(utilityPlate(true)));
+    tray.addView(choose, lp(134, 48));
+  }
+
+  private Drawable favoriteRecess(boolean tray, boolean list) {
+    int upper = oledBlack ? Color.BLACK
+        : blend(well, Color.BLACK, lightNavigation ? .09f : tray ? .22f : .34f);
+    int lower = oledBlack ? Color.BLACK : tray ? blend(well, bg, .28f) : well;
+    int rim = oledBlack
+        ? (tray ? NightPalette.oledDivider(edge) : blend(bg, edge, .30f))
+        : blend(bg, edge, lightNavigation ? (tray ? .35f : .24f) : (tray ? .51f : .36f));
+    return ConsoleShellDrawable.bowedRecess(dp(tray ? 11 : list ? 8 : 10), dp(1), upper, lower, rim);
+  }
+
+  private View favoriteCell(AppEntry app, boolean list) {
+    int appAccent = appColor(app);
+    AppIconPalette.Face colors = lightNavigation || oledBlack
+        ? AppIconPalette.favoriteFace(appAccent, edge, oledBlack)
+        : AppIconPalette.darkFace(appAccent, hi, lo, edge, true);
+    int glyphInk = colors.ink;
+    TextView cell = fitText(AppNames.favoriteGlyph(app.glyph, app.label, app.katakanaGlyph),
+        list ? 24 : 27, 9, 1, glyphInk);
+    // Keep the selected font family; Android provides bold even for a single-weight face.
+    cell.setTypeface(cell.getTypeface(), Typeface.BOLD);
+    cell.setGravity(Gravity.CENTER);
+    cell.setIncludeFontPadding(true);
+    cell.setPadding(dp(list ? 10 : 4), dp(3), dp(list ? 10 : 4), dp(3));
+    ConsoleShellDrawable face = ConsoleShellDrawable.bowedIcon(dp(list ? 10 : 12),
+        dp(list ? 1 : 2), colors, AppIconPalette.neonHalo(colors, appAccent, lightNavigation), lightNavigation);
+    favoritesShine.register(cell, face, app.component.flattenToString());
+    // The full-size tile shows only the glyph; hold and screen readers retain the app name.
+    cell.setContentDescription(app.label);
+    press(cell, () -> launch(app), "select", null, null, null);
+    setExamine(cell, v -> { showHomeShortcutHelp(app); return true; });
+    cell.setAccessibilityDelegate(HOME_SHORTCUT_HELP_ACTION);
+    return cell;
+  }
+
+  private void showHomeShortcutHelp(AppEntry app) {
+    sound("open");
+    String reading = appReading(app);
+    String title = app.label + (reading.isEmpty() || reading.equals(app.label) ? "" : "\n" + reading);
+    showConsole(dialogBuilder()
+        .setMessage(title + (app.kana.isEmpty() || app.kana.equals(app.label) ? "" : "\n\n" + app.kana))
+        .setNegativeButton("閉じる", null)
+        .setPositiveButton("編集", (dialog, which) -> editApp(app)), "アプリの名前");
+  }
+
+  private void closeHomeEditor() {
+    editingAppPicker = false;
+    go("home", "back");
+  }
+
+  private void setPinned(AppEntry app, boolean pin) {
+    changeShortcutPin(app.component.flattenToString(), app.label, pin);
+  }
+
+  private void changeShortcutPin(String key, String title, boolean pin) {
+    Set<String> set = favorites();
+    handleShortcutPinChange(key, title, set.contains(key), pin);
+    SharedPreferences.Editor edit = prefs.edit();
+    saveCurrentShortcutSlots(edit, key, title);
+    if (pin) set.add(key);
+    else set.remove(key);
+    edit.putStringSet("favorites", set).apply();
+    sound("complete");
+  }
+
+  private void handleShortcutPinChange(String key, String title, boolean wasPinned, boolean pin) {
+    if (!page.equals("homeEditor") || wasPinned == pin) return;
+    if (pin) {
+      if (pendingShortcutUndo != null && pendingShortcutUndo.key.equals(key)) clearShortcutUndo();
+      return;
+    }
+    FavoriteUndo removed = new FavoriteUndo(shortcutUndoIds(), key);
+    if (!removed.captured()) return;
+    clearShortcutUndo();
+    pendingShortcutUndo = removed;
+    shortcutUndoLabel = title;
+    announceShortcutUndo = true;
+    int duration = 6_500;
+    android.view.accessibility.AccessibilityManager service =
+        getSystemService(android.view.accessibility.AccessibilityManager.class);
+    if (service != null) duration = service.getRecommendedTimeoutMillis(duration,
+        android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT
+            | android.view.accessibility.AccessibilityManager.FLAG_CONTENT_CONTROLS);
+    shortcutUndoUntil = SystemClock.uptimeMillis() + duration;
+    handler.postDelayed(expireShortcutUndo, duration);
+  }
+
+  /** Includes temporarily unavailable pins so Undo also preserves their saved placement. */
+  private List<String> shortcutUndoIds() {
+    Set<String> pinned = favorites();
+    LinkedHashSet<String> ordered = new LinkedHashSet<>();
+    for (String id : get("favoriteOrder", "").split("\n"))
+      if (pinned.contains(id)) ordered.add(id);
+    for (AppEntry entry : orderedFavorites()) ordered.add(entry.component.flattenToString());
+    pinned.removeAll(ordered);
+    List<String> unplaced = new ArrayList<>(pinned);
+    Collections.sort(unplaced);
+    ordered.addAll(unplaced);
+    return new ArrayList<>(ordered);
+  }
+
+  private List<String> savedFavoriteSlots() {
+    return Arrays.asList(get("favoriteOrder", "").split("\n"));
+  }
+
+  private void saveCurrentShortcutSlots(SharedPreferences.Editor edit, String id, String title) {
+    List<String> saved = savedFavoriteSlots();
+    List<String> live = shortcutUndoIds();
+    if (!live.contains(id) && !saved.contains(id)) live.add(id);
+    edit.putString("favoriteOrder", String.join("\n", FavoriteSlots.replaceVisible(saved, live)));
+    edit.putString("homePinLabel:" + id, AppNames.safeLabel(title));
+  }
+
+  private void clearShortcutUndo() {
+    handler.removeCallbacks(expireShortcutUndo);
+    if (shortcutUndoNotice != null && shortcutUndoNotice.getParent() instanceof ViewGroup)
+      ((ViewGroup) shortcutUndoNotice.getParent()).removeView(shortcutUndoNotice);
+    shortcutUndoNotice = null;
+    pendingShortcutUndo = null;
+    shortcutUndoLabel = null;
+    announceShortcutUndo = false;
+  }
+
+  private void restoreShortcutUndo(FavoriteUndo removed) {
+    if (removed != pendingShortcutUndo || SystemClock.uptimeMillis() >= shortcutUndoUntil) return;
+    List<String> restored = removed.restore(shortcutUndoIds());
+    Set<String> pins = favorites();
+    pins.add(removed.key);
+    List<String> merged = FavoriteSlots.replaceVisible(savedFavoriteSlots(), restored);
+    prefs.edit().putStringSet("favorites", pins)
+        .putString("favoriteOrder", String.join("\n", merged)).apply();
+    clearShortcutUndo();
+    sound("complete");
+    render();
+  }
+
+  private void showShortcutUndo() {
+    FavoriteUndo removed = pendingShortcutUndo;
+    if (editorOverlayHost == null || removed == null) return;
+    if (SystemClock.uptimeMillis() >= shortcutUndoUntil) {
+      clearShortcutUndo();
+      return;
+    }
+    LinearLayout toast = row();
+    toast.setGravity(Gravity.CENTER_VERTICAL);
+    toast.setClickable(true); // Do not act on the editor row under the notice.
+    toast.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    toast.setPadding(dp(12), dp(4), dp(4), dp(4));
+    toast.setBackground(menuSurface(12));
+    toast.setElevation(dp(3));
+    TextView message = fitText("", 14, 10, 2, fg);
+    toast.addView(message, new LinearLayout.LayoutParams(0, -1, 1));
+    gap(toast, 6);
+    TextView undo = fitText(show("元に戻す", "もとにもどす"), 14, 10, 1, fg);
+    undo.setGravity(Gravity.CENTER);
+    undo.setBackground(controlSurface(utilityPlate(true)));
+    undo.setContentDescription("元に戻す · Undo removing " + shortcutUndoLabel);
+    press(undo, () -> restoreShortcutUndo(removed), "", "元に戻す", "もとにもどす",
+        "Undo removing this Home shortcut");
+    toast.addView(undo, lp(82, 48));
+    FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(
+        dp(contentWidth() - 2 * gutter()), dp(56), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+    position.bottomMargin = dp(6);
+    editorOverlayHost.addView(toast, position);
+    shortcutUndoNotice = toast;
+    String caption = shortcutUndoLabel + " · " + show("ホームから外しました", "ホームからはずしました");
+    if (!announceShortcutUndo) message.setText(caption);
+    else message.post(() -> {
+      if (pendingShortcutUndo != removed || shortcutUndoNotice != toast || !message.isAttachedToWindow())
+        return;
+      message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+      message.setText(caption);
+      announceShortcutUndo = false;
+    });
+  }
+
+  private void homeEditor() {
+    showShortcutUndo();
+    LinearLayout title = row();
+    LinearLayout editorTitle = explainLabel(label("ホーム編集", "ホームへんしゅう", 24),
+        "ホーム編集", "ホームへんしゅう", "Edit the Home screen");
+    editorTitle.setAccessibilityHeading(true);
+    title.addView(editorTitle, new LinearLayout.LayoutParams(0, -2, 1));
+    title.addView(inspectableMenuButton("完了", "かんりょう", "Finish editing Home",
+        this::closeHomeEditor));
+    body.addView(title);
+    gap(body, 10);
+    TextView hint = editingAppPicker
+        ? glossText("追加・外すボタンでホームを変更。名前を長押しで英語名",
+            "ついか・はずすボタンでホームをへんこう。なまえをながおしでえいごめい",
+            "Use Add or Remove to change your Home shortcuts. Hold an app name for its English title.",
+            14, muted)
+        : glossText("アプリの追加・並べ替え・取り外し", "アプリのついか・ならべかえ・とりはずし",
+            "Add, reorder, or remove Home shortcuts. Tap an app name to edit it.", 14, muted);
+    body.addView(hint);
+    gap(body, 10);
+    body.addView(inspectableMenuButton(editingAppPicker ? "並べ替えに戻る" : "アプリを追加・削除",
+        editingAppPicker ? "ならべかえにもどる" : "アプリをついか・さくじょ",
+        editingAppPicker ? "Return to shortcut order" : "Add or remove Home shortcuts", () -> {
+          editingAppPicker = !editingAppPicker;
+          scroll.scrollTo(0, 0);
+          render();
+        }), lp(-1, -2));
+    gap(body, 10);
+    if (editingAppPicker) {
+      showIndexedApps(true);
+      return;
+    }
+    List<AppEntry> pinned = orderedFavorites();
+    List<String> unavailable = unavailableShortcutIds();
+    if (pinned.isEmpty() && unavailable.isEmpty() && appCatalogVerified) {
+      body.addView(glossText("選んだアプリがここに表示されます。", "えらんだアプリがここにひょうじされます",
+          "The apps you choose will appear here.", 16, muted), lp(-1, 56));
+    } else if (!pinned.isEmpty()) {
+      body.addView(glossText("取っ手を長押しして移動。名前を長押しで英語名",
+          "とってをながおししていどう。なまえをながおしでえいごめい",
+          "Hold the handle and drag to reorder, or tap the arrows. Hold an app name for its English title.",
+          13, muted));
+      gap(body, 4);
+      LinearLayout list = col();
+      body.addView(list, lp(-1, -2));
+      HomeReorderDrag drag = new HomeReorderDrag(list, scroll, pinned);
+      list.setOnDragListener(drag);
+      for (int i = 0; i < pinned.size(); i++)
+        addHomeReorderEntry(drag, pinned.get(i), i);
+    }
+    addUnavailableShortcuts(unavailable);
+    section("画面配置", "がめんはいち");
+    homeLayouts();
+  }
+
+  private List<String> unavailableShortcutIds() {
+    Set<String> catalog = new HashSet<>();
+    for (AppEntry entry : apps) catalog.add(entry.component.flattenToString());
+    return FavoriteSlots.unavailable(shortcutUndoIds(), catalog, appCatalogVerified);
+  }
+
+  private String lastShortcutLabel(String id) {
+    String title = get("name:" + id, "");
+    if (title.isEmpty()) title = get("homePinLabel:" + id, "");
+    if (!title.isEmpty()) return AppNames.safeLabel(title);
+    ComponentName component = ComponentName.unflattenFromString(id);
+    return component == null ? "アプリ" : AppNames.safeLabel(component.getPackageName());
+  }
+
+  private void addUnavailableShortcuts(List<String> unavailable) {
+    if (!appCatalogVerified) {
+      body.addView(appCatalogFailed
+          ? glossText("アプリの状態を確認できませんでした。", "アプリのじょうたいをかくにんできませんでした",
+              "Couldn't verify the app list. Your saved shortcuts are unchanged.", 14, muted)
+          : glossText("アプリの状態を確認中…", "アプリのじょうたいをかくにんちゅう",
+              "Checking which saved apps are available…", 14, muted));
+      return;
+    }
+    if (unavailable.isEmpty()) return;
+    gap(body, 12);
+    body.addView(glossText("今は開けないアプリ", "いまはひらけないアプリ",
+        "Apps that aren't currently available", 16, accent));
+    body.addView(glossText("使えるようになれば、元の位置に戻ります。", "つかえるようになれば、もとのいちにもどります",
+        "These saved shortcuts return to their position when available again. Remove a shortcut only if you no longer want it.", 13, muted));
+    gap(body, 5);
+    for (String id : unavailable) {
+      String title = lastShortcutLabel(id);
+      LinearLayout line = row();
+      line.setGravity(Gravity.CENTER_VERTICAL);
+      line.setPadding(dp(9), dp(3), dp(4), dp(3));
+      line.setBackground(utilityPlate(false));
+      TextView name = text(title, 14, fg);
+      name.setMaxLines(2);
+      name.setEllipsize(TextUtils.TruncateAt.END);
+      explainLabel(name, title, "", "Android doesn't currently list this shortcut as available. Its saved Home position is kept.");
+      line.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+      gap(line, 8);
+      line.addView(homeRemoveButton(id, title), lp(62, 48));
+      body.addView(line, lp(-1, -2));
+      gap(body, 5);
+    }
+  }
+
+  private void addHomeReorderEntry(HomeReorderDrag drag, AppEntry app, int position) {
+    int tint = appColor(app);
+    int face = oledBlack ? bg : blend(hi, tint, lightNavigation ? .20f : .28f);
+    int base = oledBlack ? bg : blend(lo, tint, .14f);
+    int rim = blend(edge, tint, .65f);
+    int iconInk = lightNavigation ? blend(fg, tint, .28f) : blend(tint, Color.WHITE, .45f);
+    boolean stacked = contentWidth() - 2 * gutter() < 300
+        || getResources().getConfiguration().fontScale >= 1.30f;
+    LinearLayout line = row();
+    LinearLayout card = stacked ? col() : line;
+    card.setPadding(dp(3), 0, dp(3), 0);
+    card.setBackground(ConsoleShellDrawable.bowed(dp(10), dp(1.2f), face, base, rim));
+    LinearLayout controls = stacked ? row() : line;
+    if (stacked) controls.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+
+    LinearLayout name = row();
+    name.setGravity(Gravity.CENTER_VERTICAL);
+    View icon = iconKey(app.glyph, iconInk, 20);
+    colorAppKey(icon, tint, 8);
+    icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    name.addView(icon, lp(32, 42));
+    TextView label = fitText(show(app.label, appReading(app)), 16, 10, 2, fg);
+    label.setGravity(Gravity.CENTER_VERTICAL);
+    name.addView(label, new LinearLayout.LayoutParams(0, -1, 1));
+    name.setContentDescription(app.label + " · Edit app");
+    press(name, () -> editApp(app), "select", null, null, null);
+    setExamine(name, v -> { appTitleHelp(v, app); return true; });
+    name.setAccessibilityDelegate(ENGLISH_APP_NAME_ACTION);
+    if (stacked) card.addView(name, lp(-1, 48));
+    else line.addView(name, new LinearLayout.LayoutParams(0, -1, 1));
+
+    TextView handle = text("⠿", 22, iconInk);
+    handle.setGravity(Gravity.CENTER);
+    handle.setHapticFeedbackEnabled(false);
+    if (drag.entries.size() > 1) {
+      handle.setContentDescription(app.label + " · Drag to reorder");
+      handle.setOnLongClickListener(v -> {
+        boolean began = v.startDragAndDrop(ClipData.newPlainText("", ""),
+            new View.DragShadowBuilder(card), app, 0);
+        if (began) {
+          sound("select");
+          queueHaptic("drag");
+        }
+        return began;
+      });
+    } else {
+      // There is no drag action with one shortcut. Explain the otherwise inert handle.
+      handle.setAlpha(.36f);
+      handle.setContentDescription(app.label + " · 並べ替えできません · Add another shortcut to reorder");
+      inspectSetting(handle, "並べ替え", "ならべかえ", "Add another Home shortcut to reorder. "
+          + "Then hold this handle and drag, or tap the arrows.");
+    }
+    controls.addView(handle, lp(48, 48));
+    controls.addView(homeMoveButton(app, -1, position > 0), lp(48, -2));
+    gap(controls, 4);
+    controls.addView(homeMoveButton(app, 1, position < drag.entries.size() - 1), lp(48, -2));
+    gap(controls, 4);
+    controls.addView(homeRemoveButton(app), lp(54, 48));
+    if (stacked) card.addView(controls, lp(-1, 52));
+
+    LinearLayout item = col();
+    View before = homeInsertionLine(), after = homeInsertionLine();
+    drag.before.add(before);
+    drag.after.add(after);
+    item.addView(before, lp(-1, 3));
+    item.addView(card, lp(-1, stacked ? -2 : 52));
+    item.addView(after, lp(-1, 3));
+    drag.list.addView(item, lp(-1, -2));
+  }
+
+  private View homeInsertionLine() {
+    View marker = new View(this);
+    marker.setBackgroundColor(accent);
+    marker.setVisibility(View.INVISIBLE);
+    return marker;
+  }
+
+  /** A local-only drag controller. The ordinary buttons still work without drag or touch input. */
+  private final class HomeReorderDrag implements View.OnDragListener {
+    final LinearLayout list;
+    final ScrollView viewport;
+    final List<AppEntry> entries;
+    final ArrayList<View> before = new ArrayList<>(), after = new ArrayList<>();
+    final int[] windowPosition = new int[2];
+    int hovered = -1, scrollStep;
+    boolean below;
+    float screenY;
+    final Runnable edgeScroll = this::scrollDuringDrag;
+
+    HomeReorderDrag(LinearLayout list, ScrollView viewport, List<AppEntry> entries) {
+      this.list = list;
+      this.viewport = viewport;
+      this.entries = entries;
+    }
+
+    @Override public boolean onDrag(View view, DragEvent event) {
+      Object payload = event.getLocalState();
+      switch (event.getAction()) {
+        case DragEvent.ACTION_DRAG_STARTED:
+          return payload instanceof AppEntry && entries.contains(payload);
+        case DragEvent.ACTION_DRAG_LOCATION:
+          mark(event.getY());
+          list.getLocationOnScreen(windowPosition);
+          screenY = windowPosition[1] + event.getY();
+          viewport.getLocationOnScreen(windowPosition);
+          int top = windowPosition[1], bottom = top + viewport.getHeight();
+          scrollStep = screenY < top + dp(46) ? -dp(12)
+              : screenY > bottom - dp(46) ? dp(12) : 0;
+          handler.removeCallbacks(edgeScroll);
+          if (scrollStep != 0) handler.postDelayed(edgeScroll, 40);
+          return true;
+        case DragEvent.ACTION_DROP:
+          mark(event.getY());
+          if (!(payload instanceof AppEntry) || hovered < 0) return false;
+          AppEntry source = (AppEntry) payload, target = entries.get(hovered);
+          boolean insertAfter = below;
+          // Do not rebuild the content while Android is still delivering the drop.
+          handler.post(() -> {
+            if (list.isAttachedToWindow() && page.equals("homeEditor") && !editingAppPicker)
+              insertFavorite(source, target, insertAfter);
+          });
+          return true;
+        case DragEvent.ACTION_DRAG_EXITED:
+        case DragEvent.ACTION_DRAG_ENDED:
+          scrollStep = 0;
+          handler.removeCallbacks(edgeScroll);
+          clearMarker();
+          return true;
+        default:
+          return true;
+      }
+    }
+
+    private void scrollDuringDrag() {
+      if (scrollStep == 0 || !list.isAttachedToWindow()) return;
+      int previous = viewport.getScrollY();
+      viewport.scrollBy(0, scrollStep);
+      list.getLocationOnScreen(windowPosition);
+      mark(screenY - windowPosition[1]);
+      if (viewport.getScrollY() != previous) handler.postDelayed(edgeScroll, 40);
+    }
+
+    private void clearMarker() {
+      if (hovered < 0) return;
+      (below ? after : before).get(hovered).setVisibility(View.INVISIBLE);
+      hovered = -1;
+    }
+
+    private void mark(float localY) {
+      int next = -1;
+      boolean nextBelow = false;
+      for (int i = 0; i < list.getChildCount(); i++) {
+        View item = list.getChildAt(i);
+        if (localY < item.getBottom() || i + 1 == list.getChildCount()) {
+          next = i;
+          nextBelow = localY >= (item.getTop() + item.getBottom()) / 2f;
+          break;
+        }
+      }
+      if (next == hovered && nextBelow == below) return;
+      clearMarker();
+      hovered = next;
+      below = nextBelow;
+      if (hovered >= 0) (below ? after : before).get(hovered).setVisibility(View.VISIBLE);
+    }
+  }
+
+  private TextView homeMoveButton(AppEntry app, int direction, boolean available) {
+    boolean up = direction < 0;
+    String english = up ? "Move up" : "Move down";
+    String title = up ? "上に移動" : "下に移動";
+    TextView arrow = button(up ? "↑" : "↓", "", english, () -> moveFavorite(app, direction));
+    String boundary = up ? "Already first." : "Already last.";
+    if (available) explainLabel(arrow, title, up ? "うえにいどう" : "したにいどう", english);
+    else explainLabel(arrow, up ? "すでに先頭です" : "すでに一番下です",
+        up ? "すでにせんとうです" : "すでにいちばんしたです", english + " unavailable. " + boundary);
+    arrow.setAccessibilityDelegate(ENGLISH_MEANING_ACTION);
+    String state = "移動不可 · Unavailable. " + boundary;
+    arrow.setContentDescription(app.label + " · " + title + " · " + english
+        + (!available && Build.VERSION.SDK_INT < 30 ? " · " + state : ""));
+    // At a boundary, don't move on tap, but keep the long-press translation available.
+    if (!available) {
+      arrow.setOnClickListener(null);
+      arrow.setClickable(false);
+      // No raised face or glow: the crossed-out glyph stays legible even on OLED black.
+      arrow.setBackground(null);
+      arrow.setTextColor(blend(fg, muted, .30f));
+      arrow.setPaintFlags(arrow.getPaintFlags() | android.graphics.Paint.STRIKE_THRU_TEXT_FLAG);
+      if (Build.VERSION.SDK_INT >= 30) arrow.setStateDescription(state);
+    }
+    return arrow;
+  }
+
+  private TextView homeRemoveButton(AppEntry app) {
+    return homeRemoveButton(app.component.flattenToString(), app.label);
+  }
+
+  private TextView homeRemoveButton(String key, String label) {
+    String title = "外す", reading = "はずす";
+    String help = "Remove this shortcut from Home. The app stays installed.";
+    TextView remove = fitText(show(title, reading), 13, 10, 1,
+        lightNavigation ? 0xff781b21 : 0xffffbbb4);
+    remove.setGravity(Gravity.CENTER);
+    remove.setPadding(dp(4), 0, dp(4), 0);
+    remove.setBackground(utilityPlate(true));
+    remove.setContentDescription(label + " · ホームから外す · Remove from Home");
+    press(remove, () -> {
+      // The same reversible action used by the Add Apps picker; no uninstall intent.
+      changeShortcutPin(key, label, false);
+      render();
+    }, "", title, reading, help);
+    inspectSetting(remove, title, reading, help);
+    return remove;
+  }
+
+  private int dailyOffset, greetingOffset = -1;
+  private TextView dailyMeaning;
+
+  private void showGreetingHelp(int wordOffset) {
+    String greeting = lastGreeting;
+    if (greeting.isEmpty()) return;
+    sound("open");
+    String reading = ReadingText.kana(greeting);
+    String english = GreetingEnglish.translate(greeting);
+    StringBuilder message = new StringBuilder(greeting);
+    if (!reading.equals(greeting)) message.append("\n").append(reading);
+    if (!english.isEmpty()) message.append("\n\n").append(english);
+
+    String lookup = "";
+    if (!get("language", "ruby").equals("kana") && wordOffset >= 0) {
+      for (int i = 0; i < greeting.length(); ) {
+        ReadingText.Part part = ReadingText.match(greeting, i);
+        if (part == null) { i++; continue; }
+        if (wordOffset >= i && wordOffset < i + part.writing.length()) {
+          lookup = part.writing;
+          Lexicon.Word word = Lexicon.get(lookup);
+          message.append("\n\n").append(lookup).append("（").append(part.reading).append("）");
+          if (word != null) message.append(" · ").append(word.meaning);
+          break;
+        }
+        i += part.writing.length();
+      }
+    }
+    LauncherDialog.Builder dialog = dialogBuilder()
+        .setMessage(message.toString())
+        .setPositiveButton("閉じる", null);
+    if (!lookup.isEmpty()) {
+      String target = lookup;
+      dialog.setNeutralButton("辞書", (d, which) -> {
+        go("dictionary", "open");
+        query = target;
+        render();
+      });
+    }
+    showConsole(dialog, "ご挨拶 · Greeting");
+  }
+
+  private void addQuickActions(LinearLayout parent, boolean tight) {
+    LinearLayout quick = row();
+    String[] names = {"読む", "辞書", "学ぶ", "メモ"},
+        kana = {"よむ", "じしょ", "まなぶ", ""},
+        help = {"Read " + SerialStory.ENGLISH, "Dictionary", "Study apps", "Notes"};
+    Runnable[] actions = {this::openStory, () -> go("dictionary", "open"),
+        () -> launchLearning(true), () -> go("notes", "open")};
+    String[] glyphs = {"本", "字", "学", "記"};
+    for (int i = 0; i < names.length; i++) {
+      LinearLayout block = col();
+      block.setGravity(Gravity.CENTER);
+      block.setBackground(quickActionPlate(tight, COLOR_ID[i]));
+      int glyphColor = readableSecondary(blend(COLOR_ID[i], fg, .30f), hi, lo);
+      int iconBox = tight ? 24 : 28;
+      // Use one font, optical weight, and baseline for the four kanji, including the dense 記.
+      TextView icon = fitText(glyphs[i], tight ? 18 : 22, 10, 1, glyphColor);
+      if (uiTypeface == null) icon.setTypeface(icon.getTypeface(), Typeface.BOLD);
+      icon.setGravity(Gravity.CENTER);
+      icon.setIncludeFontPadding(true);
+      icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+      block.addView(icon, lp(iconBox, iconBox));
+      TextView buttonText = fitText(show(names[i], kana[i]), tight ? 11 : 13, 8, 1, fg);
+      buttonText.setGravity(Gravity.CENTER);
+      block.addView(buttonText, lp(-1, tight ? 17 : 20));
+      block.setContentDescription(names[i] + " · " + help[i]);
+      press(block, actions[i], "open", names[i], kana[i], help[i]);
+      if (i > 0) gap(quick, 5);
+      quick.addView(block, new LinearLayout.LayoutParams(0, -1, 1));
+    }
+    parent.addView(quick, lp(-1, tight ? 44 : 52));
+  }
+
+  private void launchLearning(boolean study) {
+    ArrayList<AppEntry> matches = new ArrayList<>();
+    for (AppEntry a : apps) {
+      String p = a.pkg.toLowerCase(Locale.ROOT);
+      if (study
+          ? (p.contains("renshuu") || p.contains("anki") || p.contains("duolingo"))
+          : (p.contains("kindle")
+              || p.contains("books")
+              || p.contains("tadoku")
+              || p.contains("read"))) matches.add(a);
+    }
+    if (matches.isEmpty()) {
+      if (!study && page.equals("story")) {
+        toast("読書アプリが見つかりません。No reading app found.");
+        sound("unavailable");
+      } else go(study ? "vocab" : "dictionary", "open");
+    } else if (matches.size() == 1) launch(matches.get(0));
+    else
+      showConsole(dialogBuilder()
+          .setItems(
+              matches.stream().map(a -> a.label).toArray(String[]::new),
+              (d, i) -> launch(matches.get(i)))
+          .inspectListItems((option, index) -> {
+            AppEntry app = matches.get(index);
+            explainLabel(option, app.label, appReading(app), app.kana);
+          })
+          .setNegativeButton("戻る", null), study ? "学ぶ" : "読む");
+  }
+
+  private void addDailyCard(LinearLayout parent, boolean tight) {
+    LinearLayout split = row();
+    split.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+    split.setBaselineAligned(false);
+    int cardHeight = tight ? 53 : 62;
+
+    LinearLayout shell = row();
+    shell.setGravity(Gravity.CENTER_VERTICAL);
+    shell.setBaselineAligned(false);
+    shell.setBackground(utilityPlate(false));
+    shell.setPadding(dp(7), dp(3), dp(7), dp(3));
+    dailyCard = shell;
+    LinearLayout words = col();
+    TextView caption = fitText("今日の言葉", 10, 8, 1, accent);
+    caption.setGravity(Gravity.CENTER);
+    FrameLayout captionRow = new FrameLayout(this);
+    captionRow.addView(caption, new FrameLayout.LayoutParams(-1, -1));
+    dailySavedMark = text("✓", 10, accent);
+    dailySavedMark.setGravity(Gravity.CENTER);
+    dailySavedMark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    dailySavedMark.setVisibility(View.INVISIBLE);
+    captionRow.addView(dailySavedMark, new FrameLayout.LayoutParams(dp(13), -1, Gravity.END));
+    words.addView(captionRow, lp(-1, 13));
+    dailyLabel = fitText("", 18, 11, 1, fg);
+    dailyLabel.setGravity(Gravity.CENTER);
+    words.addView(dailyLabel, new LinearLayout.LayoutParams(-1, 0, 1));
+    dailyMeaning = fitText("", 12, 9, 1, readableSecondary(muted, well, bg));
+    dailyMeaning.setGravity(Gravity.CENTER);
+    words.addView(dailyMeaning, lp(-1, 15));
+    shell.addView(words, new LinearLayout.LayoutParams(0, -1, 1));
+    press(shell, () -> {
+      long day = now().toLocalDate().toEpochDay();
+      syncDailyWordDay(day);
+      dailyOffset = (dailyOffset + 1) % Lexicon.WORDS.length;
+      updateDaily(day);
+      enter(words, 4, 195);
+    }, "select", null, null, null);
+    shell.setContentDescription("今日の言葉 · Word of the day");
+    setExamine(shell, v -> {
+      if (dailyWord != null) {
+        sound("open");
+        definition(v, dailyWord, this::updateDailySavedMark);
+      }
+      return true;
+    });
+    split.addView(shell, new LinearLayout.LayoutParams(0, -1, 1f));
+    gap(split, tight ? 4 : 7);
+    dailyTrain = new ShinkansenView(this, oledBlack);
+    dailyTrain.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    dailyTrain.setMotionEnabled(active && motion());
+    dailyTrain.setStaticMode(flag(TRAIN_STATIC, false));
+    ConsoleShellDrawable bezel = utilityPlate(false);
+    FrameLayout trainCard = new FrameLayout(this) {
+      @Override protected void dispatchDraw(android.graphics.Canvas canvas) {
+        int checkpoint = canvas.save();
+        if (bezel.clipToFace(canvas)) super.dispatchDraw(canvas);
+        canvas.restoreToCount(checkpoint);
+        bezel.drawFaceLip(canvas);
+      }
+
+      @Override public void onInitializeAccessibilityNodeInfo(
+          android.view.accessibility.AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfo(info);
+        info.setClassName(android.widget.ToggleButton.class.getName());
+        info.setCheckable(true);
+        info.setChecked(isSelected());
+      }
+    };
+    trainCard.setBackground(bezel);
+    trainCard.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+    ShinkansenView train = dailyTrain;
+    trainCard.addView(train, new FrameLayout.LayoutParams(-1, -1));
+    describeTrainCard(trainCard, flag(TRAIN_STATIC, false));
+    press(trainCard, () -> {
+      boolean showStatic = !flag(TRAIN_STATIC, false);
+      put(TRAIN_STATIC, showStatic);
+      train.setStaticMode(showStatic);
+      describeTrainCard(trainCard, showStatic);
+    }, "select", "列車と砂嵐", "れっしゃとすなあらし",
+        "Train and TV static. Tap to switch between the moving landscape and a retro TV signal.");
+    split.addView(trainCard, new LinearLayout.LayoutParams(0, -1, 1f));
+    parent.addView(split, lp(-1, cardHeight));
+  }
+
+  private void describeTrainCard(View card, boolean staticMode) {
+    card.setSelected(staticMode);
+    card.setContentDescription(staticMode
+        ? "テレビの砂嵐 · TV static. Tap to show the train."
+        : "列車 · Train scenery. Tap to show TV static.");
+  }
+
+  private void syncDailyWordDay(long day) {
+    if (dailyWordDay == day) return;
+    dailyWordDay = day;
+    dailyOffset = 0;
+  }
+
+  private void updateDaily(long day) {
+    if (dailyLabel == null) return;
+    syncDailyWordDay(day);
+    if (dailyRotation == null) dailyRotation = new DailyWordRotation(Lexicon.WORDS.length);
+    Lexicon.Word next = Lexicon.WORDS[dailyRotation.index(day, dailyOffset)];
+    boolean changed = next != dailyWord;
+    dailyWord = next;
+    if (changed || dailyLabel.length() == 0) {
+      dailyLabel.setText(annotate(dailyWord.kanji));
+      dailyMeaning.setText(dailyWord.meaning);
+    }
+    if (changed || dailySavedMark.getTag() == null) updateDailySavedMark();
+  }
+
+  private void updateDailySavedMark() {
+    if (dailySavedMark == null || dailyCard == null || dailyWord == null) return;
+    boolean saved = savedWords.isSaved(dailyWord);
+    dailySavedMark.setTag(saved);
+    dailySavedMark.setVisibility(saved ? View.VISIBLE : View.INVISIBLE);
+    dailyCard.setContentDescription("今日の言葉 · " + dailyWord.kanji + " · " + dailyWord.meaning
+        + (saved ? " · 保存済み · Saved word" : "")
+        + " · Tap for another word. Hold for its definition.");
+  }
+
+  private final class HorizonView extends View {
+    private final android.graphics.Paint paint =
+        new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+    private final android.graphics.Path far = new android.graphics.Path();
+    private final android.graphics.Path near = new android.graphics.Path();
+    private final int terrainInk = blend(accent, bg, .72f) & 0x00ffffff;
+    private final int skyInk = accent & 0x00ffffff;
+    private final float sunRadius = dp(13), starRadius = dp(1);
+
+    HorizonView() {
+      super(MainActivity.this);
+      setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+    }
+
+    @Override protected void onSizeChanged(int w, int h, int oldWidth, int oldHeight) {
+      far.rewind();
+      far.moveTo(0, h);
+      far.lineTo(w * .29f, h * .67f);
+      far.lineTo(w * .47f, h * .80f);
+      far.lineTo(w * .68f, h * .38f);
+      far.lineTo(w * .84f, h * .70f);
+      far.lineTo(w, h * .56f);
+      far.lineTo(w, h);
+      far.close();
+      near.rewind();
+      near.moveTo(0, h);
+      near.lineTo(w * .21f, h * .83f);
+      near.lineTo(w * .39f, h * .90f);
+      near.lineTo(w * .60f, h * .77f);
+      near.lineTo(w * .81f, h * .89f);
+      near.lineTo(w, h * .77f);
+      near.lineTo(w, h);
+      near.close();
+    }
+
+    @Override protected void onDraw(android.graphics.Canvas canvas) {
+      float w = getWidth(), h = getHeight();
+      paint.setColor(terrainInk | (65 << 24));
+      canvas.drawPath(far, paint);
+      paint.setColor(terrainInk | (87 << 24));
+      canvas.drawPath(near, paint);
+      paint.setColor(skyInk | (69 << 24));
+      canvas.drawCircle(w * .69f, h * .20f, sunRadius, paint);
+      paint.setColor(skyInk | (92 << 24));
+      for (int i = 1; i < 9; i++)
+        canvas.drawCircle(w * (.44f + i * .055f), h * (.10f + (i * 19 % 71) / 170f), starRadius, paint);
+    }
+  }
+
+  private ZonedDateTime now() {
+    return now(flag("tokyo", false));
+  }
+
+  private ZonedDateTime now(boolean tokyo) {
+    return ZonedDateTime.now(AppearanceMode.clockZone(
+        get("mode", AppearanceMode.DEFAULT), tokyo, ZoneId.systemDefault()));
+  }
+
+  private static final DateTimeFormatter HOME_CLOCK_TIME = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT);
+  private static final DateTimeFormatter HOME_ENGLISH_DATE = DateTimeFormatter.ofPattern("MMMM d", Locale.ENGLISH);
+  private static final DateTimeFormatter HOME_ENGLISH_WEEKDAY = DateTimeFormatter.ofPattern("EEEE", Locale.ENGLISH);
+
+  private void updateClock() {
+    if (date == null) return;
+    boolean tokyo = flag("tokyo", false);
+    ZonedDateTime t = now(tokyo);
+    long minute = t.toEpochSecond() / 60;
+    if (renderedMinute == minute && !lastGreeting.isEmpty() && lastTime != null
+        && lastTime.getZone().equals(t.getZone())) return;
+    boolean newHeader = renderedMinute == Long.MIN_VALUE;
+    renderedMinute = minute;
+    DayPart part = DayPart.at(t.getHour());
+    if (dailyTrain != null) dailyTrain.setScene(tokyo, part == DayPart.NIGHT);
+    boolean newDate = lastTime == null || !lastTime.toLocalDate().equals(t.toLocalDate())
+        || !lastTime.getZone().equals(t.getZone());
+    boolean newDayPart = lastTime == null || part != DayPart.at(lastTime.getHour());
+    if (newDate) lastGreeting = "";
+    lastTime = t;
+    if (newHeader || newDate) {
+      String ds = t.getMonthValue() + "月" + t.getDayOfMonth() + "日";
+      String dr = CalendarText.dateReading(t.toLocalDate());
+      updateDaily(t.toLocalDate().toEpochDay());
+      if (ruby()) {
+        SpannableString rd = new SpannableString(ds);
+        String[] parts = dr.split(" ");
+        int divide = ds.indexOf('月') + 1;
+        if (parts.length >= 2) {
+          rd.setSpan(new RubySpan(parts[0], muted), 0, divide, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+          rd.setSpan(new RubySpan(parts[1], muted), divide, ds.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        date.setText(rd);
+      } else date.setText(show(ds, dr));
+      explainLabel(date, ds, dr, t.format(HOME_ENGLISH_DATE));
+      String wd = CalendarText.weekday(t.toLocalDate());
+      String wr =
+          new String[] {"げつようび", "かようび", "すいようび", "もくようび", "きんようび", "どようび", "にちようび"}
+              [t.getDayOfWeek().getValue() - 1];
+      if (ruby()) {
+        SpannableString reading = new SpannableString(wd);
+        reading.setSpan(new RubySpan(wr, weekday.getCurrentTextColor()), 0, wd.length(),
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        weekday.setText(reading);
+      } else weekday.setText(show(wd, wr));
+      explainLabel(weekday, wd, wr, t.format(HOME_ENGLISH_WEEKDAY));
+      String s = CalendarText.season(t.toLocalDate());
+      Lexicon.Word w = Lexicon.get(s);
+      season.setText(show(s, w.kana));
+      season.setContentDescription(s + " · 季節 · Season");
+      applyHomeKanjiGlow(season, flag("seasonColor", true) ? HomeKanjiGlow.season(s) : HomeKanjiGlow.NONE, fg);
+    }
+    String time = t.format(HOME_CLOCK_TIME);
+    clock.setText(time);
+    String timeReading = ClockReading.kana(t.getHour(), t.getMinute());
+    clock.setContentDescription(time + " · " + timeReading + " · Time");
+    explainLabel(clock, time, timeReading, null);
+    if (dayPart != null && (newHeader || newDayPart)) {
+      dayPart.setText(part.kanji);
+      applyHomeKanjiGlow(dayPart, HomeKanjiGlow.dayPart(part), fg);
+      dayPart.setContentDescription(part.kanji + " · 時間帯 · " + part.meaning);
+    }
+    String greeting =
+        CalendarText.greeting(
+            t.withZoneSameInstant(AppearanceMode.clockZone(
+                get("mode", AppearanceMode.DEFAULT), false, ZoneId.systemDefault())),
+            t.withZoneSameInstant(AppearanceMode.clockZone(
+                get("mode", AppearanceMode.DEFAULT), true, ZoneId.systemDefault())),
+            tokyo,
+            get("name", ""),
+            salt,
+            flag("simpleGreeting", false));
+    if (!lastGreeting.equals(greeting) || greet.length() == 0) {
+      greetingOffset = -1;
+      lastGreeting = greeting;
+      greet.setText(annotate(greeting));
+    }
+    updateDeviceIndicators();
+    updateHomeWeather();
+  }
+
+  private void applyHomeKanjiGlow(TextView view, int tint, int foreground) {
+    int ink = HomeKanjiGlow.ink(tint, lightNavigation, foreground, well, bg);
+    if (view.getCurrentTextColor() != ink) view.setTextColor(ink);
+    int shadow = HomeKanjiGlow.shadow(tint, lightNavigation);
+    if (view.getShadowColor() != shadow)
+      view.setShadowLayer(shadow == 0 ? 0f : dp(lightNavigation ? 1.5f : 2.0f), 0f, 0f, shadow);
+  }
+
+  private int readableSecondary(int preferred, int top, int bottom) {
+    return AppIconPalette.contrast(preferred, top) >= 4.5
+        && AppIconPalette.contrast(preferred, bottom) >= 4.5 ? preferred : fg;
+  }
+
+  private void updateHomeWeather() {
+    if (weatherMarker == null || atlantaWeather == null || tokyoWeather == null) return;
+    boolean enabled = flag("homeWeather", true);
+    weatherMarker.setVisibility(enabled ? View.VISIBLE : View.GONE);
+    ((View) atlantaWeather.getParent()).setVisibility(enabled ? View.VISIBLE : View.GONE);
+    if (!enabled) {
+      applyHomeKanjiGlow(weatherMarker, HomeKanjiGlow.NONE, readableSecondary(muted, well, bg));
+      if (dailyTrain != null) dailyTrain.setWeather(HomeWeather.Condition.UNAVAILABLE);
+      return;
+    }
+    long now = System.currentTimeMillis();
+    HomeWeather.Reading atl = readHomeWeather(HomeWeather.City.ATLANTA);
+    HomeWeather.Reading tokyo = readHomeWeather(HomeWeather.City.TOKYO);
+    requestHomeWeatherIfNeeded(atl, tokyo, now);
+    HomeWeather.City selected = HomeWeather.City.selected(flag("tokyo", false));
+    displayWeatherTemperature(atlantaWeather, HomeWeather.City.ATLANTA, atl, now, selected);
+    displayWeatherTemperature(tokyoWeather, HomeWeather.City.TOKYO, tokyo, now, selected);
+    HomeWeather.Reading current = selected == HomeWeather.City.TOKYO ? tokyo : atl;
+    HomeWeather.Condition condition = HomeWeather.visibleCondition(current, now);
+    if (dailyTrain != null) dailyTrain.setWeather(condition);
+    HomeWeather.Availability availability = HomeWeather.availability(current, now, weatherInFlight);
+    boolean loading = availability == HomeWeather.Availability.LOADING;
+    String glyph = loading ? "…" : condition.glyph;
+    if (!TextUtils.equals(weatherMarker.getText(), glyph)) weatherMarker.setText(glyph);
+    applyHomeKanjiGlow(weatherMarker, HomeKanjiGlow.weather(condition),
+        readableSecondary(condition == HomeWeather.Condition.UNAVAILABLE
+            || availability == HomeWeather.Availability.CACHED ? muted : fg, well, bg));
+    String value = HomeWeather.temperatureDescription(current, now, weatherInFlight);
+    String details = selected.english + " · " + (loading ? value : condition.english
+        + (availability == HomeWeather.Availability.UNAVAILABLE ? "" : " · " + value));
+    if (!TextUtils.equals(weatherMarker.getContentDescription(), details)) {
+      weatherMarker.setContentDescription(details);
+      explainLabel(weatherMarker, condition.japanese, condition.reading,
+          details + "\n\nWeather data: Open-Meteo (CC BY 4.0).");
+    }
+  }
+
+  private void requestHomeWeatherIfNeeded(HomeWeather.Reading atl, HomeWeather.Reading tokyo, long now) {
+    if (!active || !screenInteractive || weatherInFlight || weatherIo.isShutdown()
+        || (atl != null && atl.fresh(now) && tokyo != null && tokyo.fresh(now))) return;
+    long elapsed = SystemClock.elapsedRealtime();
+    if (lastWeatherAttempt >= 0 && elapsed - lastWeatherAttempt < 10 * 60_000L) return;
+    ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+    if (cm == null || cm.getActiveNetwork() == null) return;
+    lastWeatherAttempt = elapsed;
+    weatherInFlight = true;
+    weatherIo.execute(() -> {
+      EnumMap<HomeWeather.City, HomeWeather.Reading> fetched = new EnumMap<>(HomeWeather.City.class);
+      try {
+        fetched = HomeWeatherFetch.fetch(System.currentTimeMillis());
+      } catch (java.io.IOException | org.json.JSONException | RuntimeException unavailable) {
+        // The last usable model reading stays available, and the next retry is throttled.
+      }
+      EnumMap<HomeWeather.City, HomeWeather.Reading> result = fetched;
+      handler.post(() -> {
+        weatherInFlight = false;
+        if (isDestroyed()) return;
+        SharedPreferences.Editor edit = null;
+        for (Map.Entry<HomeWeather.City, HomeWeather.Reading> item : result.entrySet()) {
+          String key = "homeWeather." + item.getKey().name() + ".";
+          HomeWeather.Reading value = item.getValue();
+          HomeWeather.Reading previous = readHomeWeather(item.getKey());
+          if (previous != null && (previous.reportedAt > value.reportedAt
+              || previous.reportedAt == value.reportedAt && previous.celsius == value.celsius
+                  && previous.code == value.code)) continue;
+          if (edit == null) edit = prefs.edit();
+          edit.putLong(key + "at", value.reportedAt).putInt(key + "celsius", value.celsius)
+              .putInt(key + "code", value.code);
+        }
+        if (edit != null) edit.apply();
+        if (active) updateHomeWeather();
+      });
+    });
+  }
+
+  private HomeWeather.Reading readHomeWeather(HomeWeather.City city) {
+    String key = "homeWeather." + city.name() + ".";
+    long reportedAt = prefs.getLong(key + "at", 0L);
+    return reportedAt == 0 ? null : new HomeWeather.Reading(
+        prefs.getInt(key + "code", -1), prefs.getInt(key + "celsius", 0), reportedAt);
+  }
+
+  private void displayWeatherTemperature(TextView view, HomeWeather.City city,
+      HomeWeather.Reading reading, long now, HomeWeather.City selected) {
+    String label = HomeWeather.label(city, reading, now, weatherInFlight);
+    boolean currentCity = city == selected;
+    int ink = readableSecondary(currentCity ? blend(fg, accent, .28f) : muted, well, bg);
+    if (view.getBackground() == null && currentCity)
+      view.setBackground(ConsoleShellDrawable.bowedRecess(dp(5), dp(1),
+          well, bg, insetRim()));
+    boolean cached = HomeWeather.availability(reading, now, weatherInFlight)
+        == HomeWeather.Availability.CACHED;
+    String visualKey = label + '|' + ink + '|' + cached;
+    if (!visualKey.equals(view.getTag())) {
+      view.setTag(visualKey);
+      if (cached) {
+        Drawable mark = getDrawable(R.drawable.ic_cached_weather_clock);
+        if (mark != null) {
+          mark = mark.mutate();
+          mark.setTint(ink);
+          mark.setBounds(0, 0, dp(8), dp(8));
+          int at = city.shortName.length() + 1;
+          SpannableStringBuilder withMark = new SpannableStringBuilder(label);
+          withMark.insert(at, "\ufffc\u2009");
+          withMark.setSpan(new ImageSpan(mark, DynamicDrawableSpan.ALIGN_CENTER), at, at + 1,
+              Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+          view.setText(withMark);
+        } else view.setText(label);
+      } else view.setText(label);
+      view.setTextColor(ink);
+    }
+    String details = city.english + " · " + (currentCity ? "Selected city · " : "")
+        + HomeWeather.temperatureDescription(reading, now, weatherInFlight);
+    if (!TextUtils.equals(view.getContentDescription(), details)) {
+      view.setContentDescription(details);
+      explainLabel(view, city.japanese, city == HomeWeather.City.TOKYO ? "とうきょう" : "",
+          details + "\n\nWeather data: Open-Meteo (CC BY 4.0).");
+    }
+  }
+
+  private boolean deviceIndicatorsCanRefresh() {
+    return active && screenInteractive && !degraded;
+  }
+
+  private void refreshDeviceIndicatorsNow() {
+    lastIndicatorRead = -1;
+    updateDeviceIndicators();
+  }
+
+  private void updateDeviceIndicators() {
+    if (status == null) return;
+    optionalStartup("Device indicators", () -> {
+      long now = SystemClock.elapsedRealtime();
+      if (lastIndicatorRead < 0 || now - lastIndicatorRead >= 15_000L) {
+        BatteryManager bm = getSystemService(BatteryManager.class);
+        cachedBattery = bm == null ? -1 : bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        cachedWifiBars = readWifiBadge();
+        lastIndicatorRead = now;
+      }
+      int actual = cachedBattery, wifiBars = cachedWifiBars;
+      boolean capMode = flag(BatteryDisplayScale.PREF, false);
+      if (indicatorsRenderedFor == status && actual == displayedBattery
+          && capMode == displayedBattery80Mode && wifiBars == displayedWifiBars) return;
+      indicatorsRenderedFor = status;
+      displayedBattery = actual;
+      displayedBattery80Mode = capMode;
+      displayedWifiBars = wifiBars;
+      int level = BatteryDisplayScale.displayedPercent(actual, capMode);
+      String battery = level == BatteryDisplayScale.UNKNOWN ? "" : level + "%";
+      String batteryDescription = BatteryDisplayScale.description(actual, capMode);
+      if (headerBatteryIcon != null) headerBatteryIcon.setBatteryPercent(level);
+      if (notchBatteryIcon != null) notchBatteryIcon.setBatteryPercent(level);
+      String wifiDescription = WifiBadgeSignal.description(wifiBars);
+      String wifiHeading = WifiBadgeSignal.label(wifiBars);
+      String wifiReading = wifiBars == WifiBadgeSignal.DISCONNECTED ? "みせつぞく"
+          : wifiBars == WifiBadgeSignal.UNKNOWN ? "ふめい" : "";
+      if (notchWifi != null) {
+        notchWifi.setText(wifiBadge(wifiBars));
+        notchWifi.setContentDescription(wifiDescription);
+        explainLabel(notchWifi, wifiHeading, wifiReading, wifiDescription);
+      }
+      if (notchBattery != null) {
+        notchBattery.setText(battery);
+        notchBattery.setContentDescription(batteryDescription);
+        explainLabel(notchBattery, "電池", "でんち", batteryDescription);
+      }
+      SpannableStringBuilder summary = new SpannableStringBuilder().append(wifiBadge(wifiBars));
+      if (!battery.isEmpty()) summary.append("   ").append(battery);
+      status.setText(summary);
+      status.setContentDescription(wifiDescription + " · " + batteryDescription);
+      explainLabel(status, wifiHeading, wifiReading, wifiDescription + "\n" + batteryDescription);
+    });
+  }
+
+  private int readWifiBadge() {
+    try {
+      ConnectivityManager manager = getSystemService(ConnectivityManager.class);
+      Network network = manager == null ? null : manager.getActiveNetwork();
+      NetworkCapabilities cap = network == null ? null : manager.getNetworkCapabilities(network);
+      boolean wifi = cap != null && cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+      // A VPN can obscure its physical connection. Do not turn that ambiguity into an X.
+      boolean known = cap != null && (wifi || !cap.hasTransport(NetworkCapabilities.TRANSPORT_VPN));
+      int state = WifiBadgeSignal.activeConnection(manager != null, network != null, known, wifi);
+      if (!WifiBadgeSignal.connected(state)) return state;
+      int bars = WifiBadgeSignal.bars(cap.getSignalStrength());
+      if (bars == WifiBadgeSignal.SIGNAL_UNAVAILABLE
+          && cap.getTransportInfo() instanceof android.net.wifi.WifiInfo)
+        return WifiBadgeSignal.bars(((android.net.wifi.WifiInfo) cap.getTransportInfo()).getRssi());
+      return bars;
+    } catch (SecurityException unavailable) {
+      return WifiBadgeSignal.UNKNOWN;
+    }
+  }
+
+  private CharSequence wifiBadge(int bars) {
+    HandheldWifiDrawable badge = new HandheldWifiDrawable(bars, uiTypeface);
+    badge.setBounds(0, 0, dp(56), dp(15));
+    SpannableString text = new SpannableString(WifiBadgeSignal.label(bars));
+    text.setSpan(new ImageSpan(badge, DynamicDrawableSpan.ALIGN_CENTER),
+        0, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    return text;
+  }
+
+  private boolean readerFurigana = true;
+  private CancellationSignal readerLookup;
+  private ReaderPassage examinedPassage;
+  private TextView examineStatus;
+
+  private LinearLayout readingPlate() {
+    LinearLayout plate = col();
+    plate.setBackground(menuSurface(14));
+    plate.setPadding(dp(14), dp(14), dp(14), dp(14));
+    return plate;
+  }
+
+  private void addReaderTextInput() {
+    LinearLayout editor = readingPlate();
+    editor.addView(glossText("日本語を入力、貼り付け、または他のアプリから共有できます。",
+        "にほんごをにゅうりょく、はりつけ、またはほかのアプリからきょうゆうできます。",
+        "Type or paste Japanese here, or share text to Hikoboshi from another app.", 15, fg));
+    gap(editor, 10);
+    EditText draft = input(show("読む文章", "よむぶんしょう"));
+    draft.setSingleLine(false);
+    draft.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+    draft.setImeOptions(draft.getImeOptions() | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+    draft.setSaveEnabled(false);
+    draft.setGravity(Gravity.TOP | Gravity.START);
+    draft.setMinLines(4);
+    draft.setMaxLines(8);
+    draft.setFilters(new InputFilter[] {new InputFilter.LengthFilter(SharedReaderInput.MAX_CHARS)});
+    editor.addView(draft, lp(-1, -2));
+    gap(editor, 6);
+    TextView length = text("", 12, muted);
+    length.setGravity(Gravity.END);
+    Runnable showLength = () -> {
+      int used = draft.length(), limit = SharedReaderInput.MAX_CHARS;
+      length.setText(String.format(Locale.getDefault(), "%,d / %,d", used, limit));
+      length.setContentDescription(used + " of " + limit + " text units used");
+      length.setTextColor(used == limit ? accent : muted);
+    };
+    showLength.run();
+    draft.addTextChangedListener(new TextWatcher() {
+      @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+      @Override public void onTextChanged(CharSequence text, int start, int before, int count) { showLength.run(); }
+      @Override public void afterTextChanged(Editable text) {}
+    });
+    editor.addView(length, lp(-1, -2));
+    gap(editor, 9);
+    LinearLayout actions = row();
+    actions.addView(button("貼り付け", "はりつけ", "Paste text from your clipboard", () -> {
+      String plain = clipboardReaderText();
+      if (plain.isEmpty()) {
+        toast("貼り付けられる文章がありません。No text to paste.");
+        sound("unavailable");
+        return;
+      }
+      draft.setText(plain);
+      draft.setSelection(draft.length());
+      draft.announceForAccessibility("Text pasted");
+    }), new LinearLayout.LayoutParams(0, -2, 1));
+    gap(actions, 6);
+    actions.addView(button("読み始める", "よみはじめる", "Read the text you entered", () -> {
+      String plain = SharedReaderInput.copy(draft.getText());
+      if (plain.isEmpty()) {
+        toast("読む文章を入力してください。Enter some text to read.");
+        sound("unavailable");
+        return;
+      }
+      sharedReaderText = plain;
+      InputMethodManager keyboard = getSystemService(InputMethodManager.class);
+      if (keyboard != null) keyboard.hideSoftInputFromWindow(draft.getWindowToken(), 0);
+      if (scroll != null) scroll.scrollTo(0, 0);
+      go("reader", "open");
+    }), new LinearLayout.LayoutParams(0, -2, 1));
+    editor.addView(actions, lp(-1, -2));
+    body.addView(editor, lp(-1, -2));
+    gap(body, 10);
+    body.addView(glossText("文章は保存されません。", "ぶんしょうはほぞんされません。",
+        "Pasted and shared passages aren’t saved.", 13, muted), lp(-1, -2));
+  }
+
+  private String clipboardReaderText() {
+    // Invoked only by the Paste button. Never inspect clipboard contents in the background.
+    try {
+      android.content.ClipboardManager clipboard = getSystemService(android.content.ClipboardManager.class);
+      ClipData clip = clipboard == null ? null : clipboard.getPrimaryClip();
+      return clip == null || clip.getItemCount() == 0 ? ""
+          : SharedReaderInput.copy(clip.getItemAt(0).getText());
+    } catch (RuntimeException inaccessible) {
+      return "";
+    }
+  }
+
+  private void addReadingAppsAction() {
+    body.addView(button("読書アプリを開く", "どくしょアプリをひらく",
+        "Open an installed reading app instead", () -> launchLearning(false)), lp(-1, -2));
+    gap(body, 8);
+  }
+
+  private void readerPage() {
+    body.addView(button("言葉に戻る", "ことばにもどる", "Back to Words",
+        this::returnToWordsFromTool), lp(-1, -2));
+    gap(body, 12);
+    heading("文章を読む", "ぶんしょうをよむ", "Read pasted or shared text");
+    String source = sharedReaderText;
+    if (source.isEmpty()) {
+      addReaderTextInput();
+      return;
+    }
+    body.addView(glossText("単語をタップ。範囲を選んで辞書でも調べられます。",
+        "たんごをタップ。はんいをえらんでじしょでもしらべられます。",
+        "Tap a word to look it up, or select text and choose Dictionary.", 14, muted));
+    gap(body, 8);
+    LinearLayout plate = readingPlate();
+    ReaderPassage passage = new ReaderPassage();
+    ArrayList<int[]> spans = new ArrayList<>();
+    SpannableString[] annotated = {null};
+    Runnable showPassage = () -> {
+      if (readerFurigana && annotated[0] == null) annotated[0] = readerRuby(source, spans);
+      passage.setText(readerFurigana ? annotated[0] : source, TextView.BufferType.SPANNABLE);
+    };
+    settingsSwitch(body, "振り仮名を表示", "ふりがなをひょうじ",
+        "Show available readings above known words without changing the original text.",
+        readerFurigana, checked -> {
+          readerFurigana = checked;
+          showPassage.run();
+        });
+    showPassage.run();
+    TextView status = text("", 14, muted);
+    status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    status.setVisibility(View.GONE);
+    bindPassageExamine(passage, status, source, spans);
+    gap(body, 8);
+    plate.addView(passage, lp(-1, -2));
+    plate.addView(status, lp(-1, -2));
+    body.addView(plate, lp(-1, -2));
+    gap(body, 10);
+    body.addView(glossText("文章の終わり", "ぶんしょうのおわり", "End of passage.", 13, muted));
+  }
+
+  private void bindPassageExamine(ReaderPassage passage, TextView status, String source,
+      List<int[]> spans) {
+    passage.setTextIsSelectable(true);
+    android.view.GestureDetector detector = new android.view.GestureDetector(this,
+        new android.view.GestureDetector.SimpleOnGestureListener() {
+          @Override public boolean onDown(MotionEvent event) { return true; }
+          @Override public boolean onSingleTapUp(MotionEvent event) {
+            if (passage.hasSelection()) return false;
+            int at = readerTappedOffset(passage, spans, event.getX(), event.getY());
+            readerTap(passage, status, source, spans, at);
+            return false;
+          }
+        });
+    passage.setOnTouchListener((v, event) -> { detector.onTouchEvent(event); return false; });
+    passage.setCustomSelectionActionModeCallback(new android.view.ActionMode.Callback() {
+      private static final int LOOK_UP = 3772;
+      @Override public boolean onCreateActionMode(android.view.ActionMode mode, android.view.Menu menu) {
+        menu.add(0, LOOK_UP, 0, "辞書 · Dictionary")
+            .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM);
+        return true;
+      }
+      @Override public boolean onPrepareActionMode(android.view.ActionMode mode, android.view.Menu menu) {
+        return false;
+      }
+      @Override public boolean onActionItemClicked(android.view.ActionMode mode, android.view.MenuItem item) {
+        if (item.getItemId() != LOOK_UP) return false;
+        int start = passage.getSelectionStart(), end = passage.getSelectionEnd();
+        mode.finish();
+        lookupReader(passage, status, source, Math.min(start, end), Math.max(start, end));
+        return true;
+      }
+      @Override public void onDestroyActionMode(android.view.ActionMode mode) {}
+    });
+    passage.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+      @Override public void onViewAttachedToWindow(View view) {}
+      @Override public void onViewDetachedFromWindow(View view) {
+        if (examinedPassage == passage) clearReaderExamine();
+      }
+    });
+  }
+
+  private void clearReaderExamine() {
+    if (readerLookup != null) readerLookup.cancel();
+    readerLookup = null;
+    if (examinedPassage != null) examinedPassage.showMatch(null);
+    if (examineStatus != null) readerStatus(examineStatus, "", "", "");
+    examinedPassage = null;
+    examineStatus = null;
+  }
+
+  private final class ReaderPassage extends TextView {
+    private final android.graphics.Path matchPath = new android.graphics.Path();
+    private final android.graphics.Paint matchPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+    private ReaderContext.Range match;
+    private android.icu.text.BreakIterator wordBoundaries;
+
+    ReaderPassage() {
+      super(MainActivity.this);
+      setTextSize(20);
+      setTextColor(fg);
+      setTextLocale(Locale.JAPANESE);
+      setGravity(Gravity.TOP | Gravity.START);
+      setIncludeFontPadding(true);
+      setLineSpacing(dp(6), 1.06f);
+      applyUiTypeface(this);
+      matchPaint.setColor((accent & 0x00ffffff) | 0x50000000);
+    }
+
+    android.icu.text.BreakIterator wordBoundaries(String source) {
+      // A bound passage keeps its original text when display aids are toggled.
+      // Build ICU's segmentation state only after the first lookup, on the UI thread.
+      if (wordBoundaries == null) {
+        wordBoundaries = android.icu.text.BreakIterator.getWordInstance(Locale.JAPANESE);
+        wordBoundaries.setText(source);
+      }
+      return wordBoundaries;
+    }
+
+    void showMatch(ReaderContext.Range range) {
+      match = range;
+      invalidate();
+    }
+
+    @Override protected void onDraw(android.graphics.Canvas canvas) {
+      android.text.Layout layout = getLayout();
+      if (layout != null && match != null && match.end <= length()) {
+        int save = canvas.save();
+        canvas.translate(getTotalPaddingLeft(), getTotalPaddingTop());
+        matchPath.rewind();
+        layout.getSelectionPath(match.start, match.end, matchPath);
+        canvas.drawPath(matchPath, matchPaint);
+        canvas.restoreToCount(save);
+      }
+      super.onDraw(canvas);
+    }
+  }
+
+  private int readerTappedOffset(ReaderPassage passage, List<int[]> spans, float touchX, float touchY) {
+    android.text.Layout layout = passage.getLayout();
+    if (layout == null || passage.length() == 0) return -1;
+    float x = touchX - passage.getTotalPaddingLeft() + passage.getScrollX();
+    float y = touchY - passage.getTotalPaddingTop() + passage.getScrollY();
+    if (y < 0 || y >= layout.getHeight()) return -1;
+    int line = layout.getLineForVertical((int) y);
+    if (x < layout.getLineLeft(line) || x >= layout.getLineRight(line)) return -1;
+    int start = layout.getLineStart(line), end = layout.getLineVisibleEnd(line);
+    if (start >= end) return -1;
+    int offset = layout.getOffsetForHorizontal(line, x);
+    for (int i = ReaderContext.firstEndingAtOrAfter(spans, offset); i < spans.size(); i++) {
+      int[] span = spans.get(i);
+      if (span[0] > offset) break;
+      if (span[0] < start || span[1] > end) continue;
+      CharSequence text = passage.getText();
+      if (!(text instanceof Spanned)) continue;
+      if (((Spanned) text).getSpans(span[0], span[1], RubySpan.class).length == 0) continue;
+      float left = layout.getPrimaryHorizontal(span[0]), right = layout.getPrimaryHorizontal(span[1]);
+      if (x < left || x >= right) continue;
+      // ReplacementSpan has one cursor interval; apportion it across the drawn base characters.
+      String spelling = text.subSequence(span[0], span[1]).toString();
+      int cps = spelling.codePointCount(0, spelling.length());
+      int hit = Math.min(cps - 1, (int) ((x - left) * cps / (right - left)));
+      return span[0] + spelling.offsetByCodePoints(0, hit);
+    }
+    if (offset > start && (offset >= end || (!layout.isRtlCharAt(offset)
+        && x < layout.getPrimaryHorizontal(offset)))) offset--;
+    CharSequence source = passage.getText();
+    if (offset > start && Character.isLowSurrogate(source.charAt(offset))) offset--;
+    return offset >= start && offset < end ? offset : -1;
+  }
+
+  private SpannableString readerRuby(String source, List<int[]> spans) {
+    SpannableString annotated = new SpannableString(source);
+    for (int i = 0; i < source.length(); ) {
+      ReadingText.Part part = ReadingText.match(source, i);
+      if (part != null) {
+        int end = i + part.writing.length();
+        // Do not paint a partial reading over the inside of an unknown kanji compound.
+        if (!(i > 0 && hanAt(source.codePointBefore(i)) && hanAt(source.codePointAt(i)))
+            && !(end < source.length() && hanAt(source.codePointBefore(end))
+                && hanAt(source.codePointAt(end)))) {
+          spans.add(new int[] {i, end});
+          if (!part.writing.equals(part.reading))
+            annotated.setSpan(new RubySpan(part.reading, muted), i, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+          i = end;
+          continue;
+        }
+      }
+      i += Character.charCount(source.codePointAt(i));
+    }
+    return annotated;
+  }
+
+  private static boolean hanAt(int cp) {
+    return Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN;
+  }
+
+  private void readerTap(ReaderPassage passage, TextView status, String source, List<int[]> spans, int at) {
+    if (at < 0 || at >= source.length()) return;
+    android.icu.text.BreakIterator words = passage.wordBoundaries(source);
+    int end = words.following(at);
+    if (end == android.icu.text.BreakIterator.DONE) return;
+    int[] around = new int[7];
+    int first = 3, last = 3;
+    around[3] = end;
+    while (first > 0) {
+      int boundary = words.previous();
+      if (boundary == android.icu.text.BreakIterator.DONE) break;
+      around[--first] = boundary;
+    }
+    words.following(at);
+    while (last + 1 < around.length) {
+      int boundary = words.next();
+      if (boundary == android.icu.text.BreakIterator.DONE) break;
+      around[++last] = boundary;
+    }
+    List<ReaderContext.Range> ranges = ReaderContext.tapRanges(
+        source, at, Arrays.copyOfRange(around, first, last + 1), spans);
+    if (!ranges.isEmpty()) lookupReader(passage, status, source, ranges, true);
+  }
+
+  private void readerStatus(TextView view, String japanese, String reading, String english) {
+    view.setText(japanese);
+    view.setVisibility(japanese.isEmpty() ? View.GONE : View.VISIBLE);
+    if (!japanese.isEmpty()) explainLabel(view, japanese, reading, english);
+  }
+
+  private void readerFailure(ReaderPassage passage, TextView status,
+      String japanese, String reading, String english) {
+    // The persistent status sits below the passage. A word in a long passage can be
+    // many screens away from it; announce via the existing short toast only in that case.
+    ScrollView viewport = scroll;
+    boolean offscreen = false;
+    if (viewport != null && passage.isAttachedToWindow()) {
+      int[] position = new int[2];
+      viewport.getLocationOnScreen(position);
+      int top = position[1] + viewport.getPaddingTop();
+      int bottom = position[1] + viewport.getHeight() - viewport.getPaddingBottom();
+      passage.getLocationOnScreen(position);
+      offscreen = ReaderContext.failureNeedsToast(position[1] + passage.getHeight(),
+          top, bottom, dp(40));
+    }
+    status.setAccessibilityLiveRegion(offscreen
+        ? View.ACCESSIBILITY_LIVE_REGION_NONE : View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    readerStatus(status, japanese, reading, english);
+    if (offscreen) toast(japanese + "\n" + english);
+  }
+
+  private void lookupReader(ReaderPassage passage, TextView status, String source, int from, int to) {
+    if (from < 0 || to <= from || to > source.length() || to - from > ReaderContext.MAX_LOOKUP_CHARS
+        || !ReaderContext.hasJapanese(source.substring(from, to))) {
+      clearReaderExamine();
+      examinedPassage = passage;
+      examineStatus = status;
+      readerFailure(passage, status, "日本語の単語を選んでください。", "にほんごのたんごをえらんでください。",
+          "Select a short Japanese word to look it up.");
+      return;
+    }
+    lookupReader(passage, status, source, Collections.singletonList(new ReaderContext.Range(from, to)), false);
+  }
+
+  private void lookupReader(ReaderPassage passage, TextView status, String source,
+      List<ReaderContext.Range> ranges, boolean fromTap) {
+    clearReaderExamine();
+    if (io.isShutdown()) return;
+    String origin = page;
+    examinedPassage = passage;
+    examineStatus = status;
+    status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    readerStatus(status, "辞書を検索中…", "じしょをけんさくちゅう", "Searching the offline dictionary…");
+    CancellationSignal signal = new CancellationSignal();
+    readerLookup = signal;
+    dictionaryWarm = true;
+    keepDictionaryWarmFor(active ? 30_000L : 5_000L);
+    io.execute(() -> {
+      List<Lexicon.Word> matches = Collections.emptyList();
+      ReaderContext.Range winner = null;
+      boolean failed = false;
+      try {
+        // Retain a query budget for fallback verb keys, separate from the capped range list.
+        int remainingVerbLookups = 12;
+        for (ReaderContext.Range range : ranges) {
+          signal.throwIfCanceled();
+          String surface = source.substring(range.start, range.end).trim();
+          List<Lexicon.Word> exact = dictionary.readerExact(surface, signal);
+          matches = fromTap ? ReaderContext.credibleExact(surface, range, exact) : exact;
+          if (matches.isEmpty()) {
+            Lexicon.Word curated = Lexicon.get(surface);
+            if (curated != null) matches = Collections.singletonList(curated);
+          }
+          if (matches.isEmpty() && remainingVerbLookups > 0) {
+            List<Lexicon.Word> verbs = new ArrayList<>();
+            for (String candidate : ReaderContext.verbCandidates(surface)) {
+              if (remainingVerbLookups == 0) break;
+              remainingVerbLookups--;
+              for (Lexicon.Word hit : dictionary.readerExact(candidate, signal))
+                if (ReaderContext.attestedVerb(candidate, hit)) verbs.add(hit);
+            }
+            matches = verbs;
+          }
+          if (!matches.isEmpty()) { winner = range; break; }
+        }
+      } catch (OperationCanceledException cancelled) {
+        return;
+      } catch (java.io.IOException | RuntimeException unavailable) {
+        matches = Collections.emptyList();
+        failed = true;
+      }
+      if (signal.isCanceled()) return;
+      if (failed) for (ReaderContext.Range range : ranges) {
+        Lexicon.Word curated = Lexicon.get(source.substring(range.start, range.end).trim());
+        if (curated != null) { winner = range; matches = Collections.singletonList(curated); break; }
+      }
+      List<Lexicon.Word> choices = SavedWordIndex.uniqueWords(matches);
+      boolean unavailable = failed;
+      ReaderContext.Range selected = winner;
+      handler.post(() -> {
+        if (signal.isCanceled() || readerLookup != signal || isDestroyed() || !active
+            || !page.equals(origin) || !passage.isAttachedToWindow()
+            || (origin.equals("reader") && sharedReaderText != source)) return;
+        readerLookup = null;
+        readerStatus(status, "", "", "");
+        if (choices.isEmpty()) {
+          if (unavailable) readerFailure(passage, status, "オフライン辞書を開けませんでした。",
+              "オフラインじしょをひらけませんでした。", "The offline dictionary could not be opened.");
+          else readerFailure(passage, status, "一致する語がありません。選ぶ範囲を変えてください。",
+                  "いっちするごがありません。えらぶはんいをかえてください。",
+                  "No exact match. Adjust the selected text and try again.");
+        } else {
+          passage.showMatch(selected);
+          String sentence = ReaderContext.sentence(source, selected.start, selected.end);
+          if (choices.size() == 1) {
+            definition(passage, ReaderContext.withSentence(choices.get(0), sentence));
+            return;
+          }
+          String lookupSurface = source.substring(selected.start, selected.end).trim();
+          int count = Math.min(6, choices.size());
+          String[] names = new String[count];
+          for (int i = 0; i < count; i++) {
+            Lexicon.Word word = choices.get(i);
+            names[i] = word.kanji + (word.kana.equals(word.kanji) ? "" : " · " + word.kana);
+          }
+          showConsole(dialogBuilder().inspectActions(null).inspectHeading(null)
+              .setItems(names, (d, index) -> {
+                if (index >= 0 && index < count)
+                  definition(passage, ReaderContext.withSentence(choices.get(index), sentence));
+              }).setNegativeButton("閉じる", null), lookupSurface);
+        }
+      });
+    });
+  }
+
+  private CharSequence annotate(String input) {
+    String mode = get("language", "ruby");
+    if (mode.equals("kanji")) return input;
+    SpannableStringBuilder out = new SpannableStringBuilder();
+    for (int i = 0; i < input.length(); ) {
+      ReadingText.Part part = ReadingText.match(input, i);
+      if (part != null) {
+        int start = out.length();
+        if (mode.equals("kana")) out.append(part.reading);
+        else {
+          out.append(part.writing);
+          if (!known(part.writing + "|" + part.reading))
+            out.setSpan(
+                new RubySpan(part.reading, muted),
+                start,
+                out.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        i += part.writing.length();
+      } else {
+        int end = i + Character.charCount(input.codePointAt(i));
+        out.append(input, i, end);
+        i = end;
+      }
+    }
+    return out;
+  }
+
+  private final class RubySpan extends ReplacementSpan {
+    final String reading;
+    final int color;
+
+    RubySpan(String r, int c) {
+      reading = r;
+      color = c;
+    }
+
+    @Override
+    public int getSize(
+        android.graphics.Paint p,
+        CharSequence t,
+        int start,
+        int end,
+        android.graphics.Paint.FontMetricsInt fm) {
+      float old = p.getTextSize(), a = p.measureText(t, start, end);
+      Typeface face = p.getTypeface();
+      if (uiTypeface != null && uiTypeface.equals(face)) p.setTypeface(Typeface.DEFAULT);
+      p.setTextSize(old * .45f);
+      float b = p.measureText(reading);
+      p.setTypeface(face);
+      p.setTextSize(old);
+      if (fm != null) {
+        android.graphics.Paint.FontMetricsInt normal = p.getFontMetricsInt();
+        fm.ascent = normal.ascent - (int) (old * .55f);
+        fm.top = fm.ascent;
+        fm.descent = normal.descent;
+        fm.bottom = normal.bottom;
+      }
+      return (int) Math.ceil(Math.max(a, b));
+    }
+
+    @Override
+    public void draw(
+        android.graphics.Canvas c,
+        CharSequence t,
+        int start,
+        int end,
+        float x,
+        int top,
+        int y,
+        int bottom,
+        android.graphics.Paint p) {
+      float sz = p.getTextSize();
+      int old = p.getColor();
+      float width = getSize(p, t, start, end, null);
+      c.drawText(t, start, end, x + (width - p.measureText(t, start, end)) / 2, y, p);
+      Typeface face = p.getTypeface();
+      if (uiTypeface != null && uiTypeface.equals(face)) p.setTypeface(Typeface.DEFAULT);
+      p.setTextSize(sz * .45f);
+      p.setColor(color);
+      c.drawText(reading, x + (width - p.measureText(reading)) / 2, y - sz * .9f, p);
+      p.setTypeface(face);
+      p.setTextSize(sz);
+      p.setColor(old);
+    }
+  }
+
+  private View iconKey(String glyph, int color, int size) {
+    if (glyph.equals("本") || glyph.equals("学") || glyph.equals("字")) {
+      View v = new GlyphKey(glyph, color);
+      v.setContentDescription(glyph);
+      v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+      return v;
+    }
+    TextView v = text(glyph, size, color);
+    v.setGravity(Gravity.CENTER);
+    return v;
+  }
+
+  private final class GlyphKey extends View {
+    final String glyph;
+    final android.graphics.Paint paint =
+        new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+    GlyphKey(String g, int c) {
+      super(MainActivity.this);
+      glyph = g;
+      paint.setColor(c);
+      paint.setStyle(android.graphics.Paint.Style.STROKE);
+      paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+      paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+      paint.setStrokeWidth(3.8f);
+    }
+
+    void line(android.graphics.Canvas c, float... a) {
+      android.graphics.Path p = new android.graphics.Path();
+      p.moveTo(a[0], a[1]);
+      for (int i = 2; i < a.length; i += 2) p.lineTo(a[i], a[i + 1]);
+      c.drawPath(p, paint);
+    }
+
+    @Override
+    protected void onDraw(android.graphics.Canvas c) {
+      super.onDraw(c);
+      c.save();
+      c.translate(getWidth() / 2f, getHeight() / 2f);
+      float scale = Math.min(getWidth(), getHeight()) / 64f;
+      c.scale(scale, scale);
+      if (glyph.equals("本")) {
+        line(c, -18, -10, 18, -10);
+        line(c, 0, -21, 0, 22);
+        line(c, -1, -9, -8, 3, -20, 15);
+        line(c, 1, -9, 8, 3, 20, 15);
+        line(c, -9, 10, 9, 10);
+      } else {
+        if (glyph.equals("学")) {
+          line(c, -13, -23, -9, -17);
+          line(c, -2, -23, 1, -17);
+          line(c, 13, -23, 8, -16);
+          line(c, -18, -6, -18, -12, 18, -12, 18, -6);
+        } else {
+          line(c, 0, -23, 1, -16);
+          line(c, -19, -6, -19, -13, 19, -13, 19, -6);
+        }
+        line(c, -11, -3, 11, -3, 0, 5, 0, 19, -3, 22, -7, 20);
+        line(c, -19, 8, 19, 8);
+      }
+      c.restore();
+    }
+  }
+
+  private View tile(String glyph, String title, String r, int color, Runnable action) {
+    LinearLayout c = col();
+    c.setGravity(Gravity.CENTER_HORIZONTAL);
+    View key = iconKey(glyph, blend(color, fg, .25f), 30);
+    key.setBackground(utilityPlate(true));
+    key.setElevation(dp(2));
+    c.addView(key, lp(49, 49));
+    gap(c, 7);
+    if (!r.isEmpty()) {
+      TextView small = readingGuide(r, 9, muted);
+      small.setGravity(Gravity.CENTER);
+      small.setVisibility(ruby() ? View.VISIBLE : View.GONE);
+      c.addView(small, lp(-1, -2));
+    } else gap(c, 3);
+    TextView label = text(show(title, r), 12, fg);
+    label.setMaxLines(2);
+    label.setEllipsize(TextUtils.TruncateAt.END);
+    label.setGravity(Gravity.CENTER);
+    c.addView(label, lp(-1, -2));
+    c.setMinimumHeight(dp(92));
+    press(c, action, "select", title, r, title);
+    return c;
+  }
+
+  private void addGrid(LinearLayout parent, List<View> views, int cols) {
+    for (int i = 0; i < views.size(); i += cols) {
+      LinearLayout line = row();
+      line.setGravity(Gravity.TOP);
+      for (int j = 0; j < cols; j++) {
+        View v = i + j < views.size() ? views.get(i + j) : new View(this);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
+        p.setMargins(dp(2), 0, dp(2), 0);
+        line.addView(v, p);
+      }
+      parent.addView(line, lp(-1, -2));
+      gap(parent, 8);
+    }
+  }
+
+  private LinearLayout actionRow(
+      LinearLayout parent, String glyph, String k, String r, String meaning, Runnable action) {
+    return actionRow(parent, iconKey(glyph, accent, 23), k, r, meaning, action);
+  }
+
+  // Settings uses real kanji in the selected UI font, not the illustrated shortcut marks.
+  private LinearLayout settingsActionRow(
+      LinearLayout parent, String glyph, String k, String r, String meaning, Runnable action) {
+    TextView key = fitText(glyph, 23, 14, 1, accent);
+    key.setGravity(Gravity.CENTER);
+    key.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    return actionRow(parent, key, k, r, meaning, action);
+  }
+
+  private LinearLayout actionRow(
+      LinearLayout parent, View key, String k, String r, String meaning, Runnable action) {
+    return actionRow(parent, key, k, r, meaning, action, label(k, r, 17));
+  }
+
+  private LinearLayout actionRow(
+      LinearLayout parent, View key, String k, String r, String meaning, Runnable action,
+      LinearLayout caption) {
+    LinearLayout l = row();
+    key.setBackground(utilityPlate(true));
+    l.addView(key, lp(46, 46));
+    gap(l, 12);
+    l.addView(caption, new LinearLayout.LayoutParams(0, -2, 1));
+    TextView more = text("›", 25, muted);
+    l.addView(more, lp(18, 48));
+    l.setPadding(0, dp(7), 0, dp(7));
+    press(l, action, "select", k, r, meaning);
+    parent.addView(l, lp(-1, -2));
+    separator(parent);
+    return l;
+  }
+
+  private void reloadApps(boolean invalidateLabels) {
+    final int generation = appScans.advance();
+    final List<AppEntry> before = apps;
+    final boolean firstLoad = !appsLoaded;
+    if (appIo.isShutdown()) return;
+    appIo.execute(() -> {
+      android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+      if (invalidateLabels) {
+        appJa.clear();
+        appEn.clear();
+      }
+      // Preserve cache invalidation even when a refresh that doesn't clear labels
+      // overtakes a package-change refresh on the same serial worker.
+      if (!appScans.canContinue(generation)) return;
+      List<AppEntry> found;
+      ExactAppSearchIndex<AppEntry> exact;
+      DrawerCatalogProjection projection;
+      boolean changed;
+      try {
+        found = queryApps(generation);
+        if (found == null || !appScans.canContinue(generation)) return;
+        changed = !sameAppCatalog(before, found);
+        exact = (changed || firstLoad) ? buildExactAppSearchIndex(found) : null;
+        projection = (changed || firstLoad) ? DrawerCatalogProjection.build(found,
+            app -> AppDrawerIndex.sectionFor(app.pkg, app.customReading, app.displayReading,
+                app.label, app.katakanaGlyph),
+            app -> app.displayReading.isEmpty() ? app.katakanaGlyph + app.label : app.displayReading,
+            app -> app.label) : null;
+      } catch (RuntimeException | LinkageError failure) {
+        android.util.Log.w(LOG_TAG, "Could not refresh app list", failure);
+        handler.post(() -> {
+          if (isDestroyed() || degraded || !appScans.isCurrent(generation)) return;
+          boolean verificationChanged = !appsLoaded || appCatalogVerified || !appCatalogFailed;
+          appsLoaded = true;
+          appCatalogVerified = false;
+          appCatalogFailed = true;
+          if (verificationChanged) {
+            appCatalogUiDirty = true;
+            renderAppCatalogIfNeeded();
+          }
+        });
+        return;
+      }
+      if (!appScans.canContinue(generation)) return;
+      List<AppEntry> snapshot = found;
+      handler.post(() -> {
+        if (isDestroyed() || degraded || !appScans.isCurrent(generation)) return;
+        boolean verificationChanged = !appCatalogVerified;
+        appsLoaded = true;
+        appCatalogVerified = true;
+        catalogVerifiedAt = SystemClock.elapsedRealtime();
+        appCatalogFailed = false;
+        if (changed || firstLoad) {
+          // All indices were built for this exact ordered snapshot and generation.
+          apps = Collections.unmodifiableList(snapshot);
+          exactApps = exact;
+          drawerApps = projection;
+        }
+        if (changed || firstLoad || verificationChanged) {
+          rememberLoadedShortcutState();
+          appCatalogUiDirty = true;
+          renderAppCatalogIfNeeded();
+        }
+      });
+    });
+  }
+
+  private void renderAppCatalogIfNeeded() {
+    if (!active || !appCatalogUiDirty || degraded || LauncherDialog.isShowing(this)) return;
+    if (page.equals("apps") && !expanding && touchInProgress) return;
+    if (page.equals("search") && !expanding) {
+      if (refreshVisibleAppSearch == null) return;
+      appCatalogUiDirty = false;
+      refreshVisibleAppSearch.run();
+      return;
+    }
+    appCatalogUiDirty = false;
+    if (page.equals("apps") && !expanding) render(false, captureDrawerViewport());
+    else if (page.equals("home") || page.equals("apps") || page.equals("homeEditor")) render();
+  }
+
+  private static boolean sameAppCatalog(List<AppEntry> before, List<AppEntry> after) {
+    if (before.size() != after.size()) return false;
+    // Both snapshots are ordered lists; this comparison runs on the catalog worker.
+    for (int i = 0; i < before.size(); i++) {
+      AppEntry a = before.get(i), b = after.get(i);
+      if (!a.component.equals(b.component) || !a.label.equals(b.label) || !a.glyph.equals(b.glyph)
+          || !a.katakanaGlyph.equals(b.katakanaGlyph) || !a.customReading.equals(b.customReading)
+          || !a.kana.equals(b.kana) || !a.originalName.equals(b.originalName)
+          || !a.displayReading.equals(b.displayReading) || !a.iconOverride.equals(b.iconOverride))
+        return false;
+    }
+    return true;
+  }
+
+  private List<AppEntry> queryApps(int generation) {
+    List<AppEntry> found = new ArrayList<>();
+    CatalogLocaleResources<Context, Resources, PackageManager.NameNotFoundException> localeResources =
+        new CatalogLocaleResources<>(pkg -> createPackageContext(pkg, 0), (context, locale) -> {
+          Configuration config = new Configuration(context.getResources().getConfiguration());
+          config.setLocale(locale);
+          return context.createConfigurationContext(config).getResources();
+        });
+    PackageManager pm = getPackageManager();
+    Intent query = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+    // The PackageManager call itself is synchronous. Once it returns, do not spend
+    // resources localizing and sorting a result already superseded by a newer scan.
+    if (!appScans.visit(generation, pm.queryIntentActivities(query, 0),
+        activity -> collectLauncherEntry(activity, pm, localeResources, found))) return null;
+    found.sort(Comparator.comparing(app -> app.label, java.text.Collator.getInstance(Locale.JAPANESE)));
+    return found;
+  }
+
+  private void collectLauncherEntry(ResolveInfo ri, PackageManager pm,
+      CatalogLocaleResources<Context, Resources, PackageManager.NameNotFoundException> localeResources,
+      List<AppEntry> found) {
+    if (ri == null || ri.activityInfo == null || !ri.activityInfo.enabled) return;
+    String p = ri.activityInfo.packageName, activity = ri.activityInfo.name;
+    if (p == null || activity == null || p.equals(getPackageName())
+        || p.equals("dev.kotoba.launcher") || p.equals("dev.kotoba.launcher.next")) return;
+    ComponentName component = new ComponentName(p, activity);
+    String raw = p;
+    try {
+      CharSequence title = ri.loadLabel(pm);
+      if (title != null && title.length() > 0) raw = title.toString();
+    } catch (RuntimeException ignored) {}
+    try {
+      found.add(localizeApp(ri, p, component, safeAppLabel(raw), localeResources));
+    } catch (RuntimeException | LinkageError invalidLabel) {
+      // A bad third-party label must not hide other apps or prevent Home launching.
+      String fallback = AppNames.safeLabel(raw);
+      AppEntry safe = new AppEntry(fallback, fallback, "・", component);
+      safe.customReading = safe.iconOverride = "";
+      safe.katakanaGlyph = "・";
+      found.add(safe);
+      android.util.Log.w(LOG_TAG, "Used original label for a launcher entry", invalidLabel);
+    }
+  }
+
+  private AppEntry localizeApp(ResolveInfo ri, String p, ComponentName component, String raw,
+      CatalogLocaleResources<Context, Resources, PackageManager.NameNotFoundException> localeResources) {
+      String name = "", glyph = "";
+      String english = localizedAppLabel(ri, Locale.US, appEn, raw, localeResources);
+      String japanese = localizedAppLabel(ri, Locale.JAPAN, appJa, name, localeResources);
+      switch (p) {
+        case "com.ichi2.anki":
+          name = "アンキ";
+          glyph = "暗";
+          break;
+        case "com.renshuu.renshuu_org":
+          name = "れんしゅう";
+          glyph = "学";
+          break;
+        case "com.spotify.music":
+          name = "スポティファイ";
+          glyph = "音";
+          break;
+        case "com.google.android.youtube":
+          name = "ユーチューブ";
+          glyph = "映";
+          break;
+        case "com.android.chrome":
+          name = "クローム";
+          glyph = "網";
+          break;
+        case "com.android.settings":
+          name = "設定";
+          glyph = "設";
+          break;
+        case "com.sec.android.app.sbrowser":
+          name = "ブラウザ";
+          glyph = "網";
+          break;
+        case "com.sec.android.app.clockpackage":
+          name = "時計";
+          glyph = "時";
+          break;
+        case "com.sec.android.app.camera":
+        case "com.android.camera2":
+        case "com.google.android.GoogleCamera":
+          name = "カメラ";
+          glyph = "写";
+          break;
+        case "com.sec.android.app.gallery3d":
+        case "com.google.android.apps.photos":
+          name = "写真";
+          glyph = "写";
+          break;
+        case "com.samsung.android.app.notes":
+          name = "ノート";
+          glyph = "記";
+          break;
+        case "com.android.dialer":
+        case "com.google.android.dialer":
+        case "com.samsung.android.dialer":
+          name = "電話";
+          glyph = "話";
+          break;
+        case "com.android.contacts":
+        case "com.samsung.android.app.contacts":
+        case "com.google.android.contacts":
+          name = "連絡先";
+          glyph = "連";
+          break;
+        case "com.google.android.apps.messaging":
+        case "com.samsung.android.messaging":
+        case "com.android.messaging":
+          name = "メッセージ";
+          glyph = "信";
+          break;
+        case "com.sec.android.app.myfiles":
+        case "com.google.android.documentsui":
+        case "com.android.documentsui":
+          name = "ファイル";
+          glyph = "文";
+          break;
+        case "com.samsung.android.calendar":
+        case "com.google.android.calendar":
+        case "com.android.calendar":
+          name = "予定";
+          glyph = "暦";
+          break;
+        case "com.google.android.apps.maps":
+          name = "マップ";
+          glyph = "地";
+          break;
+        default:
+          break;
+      }
+      String id = component.flattenToString();
+      String nativeName = AppNames.nativeJapaneseLabel(japanese, raw);
+      if (!nativeName.isEmpty()) name = nativeName;
+      if (name.isEmpty()) name = japaneseDrawerLabel(english);
+      String originalName = japaneseDrawerLabel(name);
+      String nameOverride = get("name:" + id, "");
+      name = nameOverride.isEmpty() ? originalName : japaneseDrawerLabel(nameOverride);
+      AppEntry app = new AppEntry(name, english, glyph.isEmpty() ? AppInitial.of(name, "") : glyph, component);
+      app.originalName = originalName;
+      app.customReading = get("reading:" + id, "");
+      app.iconOverride = get("glyph:" + id, "");
+      app.displayReading = AppNames.appReading(name, app.customReading);
+      app.searchableReading = AppSearchOrder.readingKey(AppSearchOrder.labelKey(app.displayReading));
+      app.katakanaGlyph = AppNames.indexInitial(name, app.displayReading);
+      if (!app.iconOverride.isEmpty()) app.glyph = app.iconOverride;
+      return app;
+  }
+
+  private String safeAppLabel(String label) {
+    return AppNames.safeLabel(label);
+  }
+
+  private String localizedAppLabel(ResolveInfo info, Locale locale,
+      Map<String, String> cache, String fallback,
+      CatalogLocaleResources<Context, Resources, PackageManager.NameNotFoundException> localeResources) {
+    String packageName = info.activityInfo.packageName;
+    String cacheKey = packageName + "/" + info.activityInfo.name;
+    String saved = cache.get(cacheKey);
+    if (saved != null) return saved;
+    String label = fallback;
+    if (info.nonLocalizedLabel != null) label = info.nonLocalizedLabel.toString().trim();
+    else if (info.labelRes == 0 && info.activityInfo.nonLocalizedLabel != null)
+      label = info.activityInfo.nonLocalizedLabel.toString().trim();
+    else {
+      try {
+        Resources resources = localeResources.forLocale(packageName, locale);
+        int[] ids = {info.labelRes, info.activityInfo.labelRes, info.activityInfo.applicationInfo.labelRes};
+        for (int id : ids) {
+          if (id == 0) continue;
+          try {
+            String candidate = resources.getText(id).toString().trim();
+            if (!candidate.isEmpty()) {
+              label = candidate;
+              break;
+            }
+          } catch (android.content.res.Resources.NotFoundException ignored) {}
+        }
+      } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) {
+        // A just-removed app can disappear between discovery and resource lookup.
+      }
+    }
+    label = safeAppLabel(label);
+    cache.put(cacheKey, label);
+    return label;
+  }
+
+  private String japaneseDrawerLabel(String label) {
+    // Generate a Japanese name locally, without asking for network access.
+    label = safeAppLabel(label);
+    if (!AppNames.hasJapanese(label) && AppNames.hasNonLatinLetters(label)) {
+      try {
+        if (latinize == null) latinize = android.icu.text.Transliterator.getInstance("Any-Latin; Latin-ASCII");
+        label = latinize.transliterate(label);
+      } catch (RuntimeException | LinkageError unavailable) {
+        // Older Android builds may not provide all ICU transforms.
+      }
+    }
+    return AppNames.japanese(label);
+  }
+
+  private void appTitleHelp(View anchor, AppEntry app) {
+    sound("open");
+    definition(anchor, app.label, appReading(app), app.kana, null);
+  }
+
+  private int appColor(AppEntry app) {
+    return AppIconPalette.accent(app.pkg);
+  }
+
+  private String drawerGlyph(AppEntry app) {
+    return AppNames.drawerInitial(app.label, app.katakanaGlyph);
+  }
+
+  private AppIconPalette.Face appKeyColors(int color) {
+    AppIconPalette.Face colors = appKeyPalette.get(color);
+    if (colors == null) {
+      colors = lightNavigation || oledBlack ? AppIconPalette.face(color, edge, oledBlack)
+          : AppIconPalette.darkFace(color, hi, lo, edge, false);
+      appKeyPalette.put(color, colors);
+      appKeyHalos.put(color, AppIconPalette.neonHalo(colors, color, lightNavigation));
+    }
+    return colors;
+  }
+
+  private Drawable createDrawerIconFace(int color) {
+    AppIconPalette.Face colors = appKeyColors(color);
+    Drawable face = ConsoleShellDrawable.bowedIcon(dp(8), dp(1.5f),
+        colors, appKeyHalos.get(color), lightNavigation);
+    face.setBounds(0, 0, dp(39), dp(39));
+    return face;
+  }
+
+  private void colorAppKey(View key, int color, int radius) {
+    AppIconPalette.Face colors = appKeyColors(color);
+    key.setBackground(ConsoleShellDrawable.bowedIcon(dp(radius), dp(1.5f),
+        colors, appKeyHalos.get(color), lightNavigation));
+    setAppKeyInk(key, colors.ink);
+  }
+
+  private static void setAppKeyInk(View key, int ink) {
+    if (key instanceof TextView)
+      ((TextView) key).setTextColor(ink);
+    else if (key instanceof GlyphKey)
+      ((GlyphKey) key).paint.setColor(ink);
+  }
+
+  private boolean isDefaultFavorite(AppEntry a) {
+    return a.pkg.contains("anki")
+        || a.pkg.contains("renshuu")
+        || a.pkg.equals("com.spotify.music")
+        || a.pkg.equals("com.android.chrome");
+  }
+
+  private Set<String> favorites() {
+    Set<String> fs = stringSet("favorites", null);
+    if (fs != null) return new HashSet<>(fs);
+    Set<String> out = new HashSet<>();
+    for (AppEntry a : apps) if (isDefaultFavorite(a)) out.add(a.component.flattenToString());
+    return out;
+  }
+
+  private List<AppEntry> orderedFavorites() {
+    LinkedHashMap<String, AppEntry> remaining = new LinkedHashMap<>();
+    Set<String> ids = favorites();
+    for (AppEntry app : apps) {
+      String key = app.component.flattenToString();
+      if (ids.contains(key)) remaining.put(key, app);
+    }
+    List<AppEntry> out = new ArrayList<>();
+    for (String id : get("favoriteOrder", "").split("\n")) {
+      AppEntry app = remaining.remove(id);
+      if (app != null) out.add(app);
+    }
+    out.addAll(remaining.values());
+    return out;
+  }
+
+  private void moveFavorite(AppEntry a, int step) {
+    List<AppEntry> list = orderedFavorites();
+    int i = list.indexOf(a);
+    if (i < 0 || i + step < 0 || i + step >= list.size()) return;
+    Collections.swap(list, i, i + step);
+    saveFavoriteOrder(list);
+  }
+
+  private void insertFavorite(AppEntry source, AppEntry target, boolean after) {
+    if (source.component.equals(target.component)) return;
+    List<AppEntry> list = orderedFavorites();
+    int sourceIndex = -1, targetIndex = -1;
+    for (int i = 0; i < list.size(); i++) {
+      if (list.get(i).component.equals(source.component)) sourceIndex = i;
+      if (list.get(i).component.equals(target.component)) targetIndex = i;
+    }
+    int destination = FavoriteReorder.insertionIndex(list.size(), sourceIndex, targetIndex, after);
+    if (destination < 0) return;
+    list.add(destination, list.remove(sourceIndex));
+    saveFavoriteOrder(list);
+  }
+
+  private void saveFavoriteOrder(List<AppEntry> list) {
+    List<String> visible = new ArrayList<>();
+    for (AppEntry app : list) visible.add(app.component.flattenToString());
+    put("favoriteOrder", String.join("\n", FavoriteSlots.replaceVisible(savedFavoriteSlots(), visible)));
+    sound("complete");
+    render();
+  }
+
+  private void rememberLoadedShortcutState() {
+    Set<String> pinned = favorites();
+    SharedPreferences.Editor change = prefs.edit();
+    boolean dirty = false;
+    for (AppEntry app : apps) {
+      String id = app.component.flattenToString();
+      if (!pinned.contains(id)) continue;
+      String key = "homePinLabel:" + id;
+      String name = AppNames.safeLabel(app.label);
+      if (!name.equals(get(key, ""))) {
+        change.putString(key, name);
+        dirty = true;
+      }
+    }
+    String order = String.join("\n", FavoriteSlots.replaceVisible(savedFavoriteSlots(), shortcutUndoIds()));
+    if (!order.equals(get("favoriteOrder", ""))) {
+      change.putString("favoriteOrder", order);
+      dirty = true;
+    }
+    if (dirty) change.apply();
+  }
+
+  private boolean launch(AppEntry a) {
+    try {
+      startActivity(
+          new Intent(Intent.ACTION_MAIN)
+              .addCategory(Intent.CATEGORY_LAUNCHER)
+              .setComponent(a.component)
+              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
+      return true;
+    } catch (ActivityNotFoundException unavailable) {
+      showAppLaunchFailure(a, false);
+    } catch (SecurityException denied) {
+      showAppLaunchFailure(a, true);
+    }
+    return false;
+  }
+
+  private void showAppLaunchFailure(AppEntry app, boolean denied) {
+    sound("unavailable");
+    String japaneseName = app.label;
+    String englishName = TextUtils.isEmpty(app.kana) ? japaneseName : app.kana;
+    String title = denied ? "起動が制限されています" : "アプリを開けません";
+    String reading = denied ? "きどうがせいげんされています" : "アプリをひらけません";
+    String heading = denied ? "Android did not allow Hikoboshi to open this app."
+        : "Hikoboshi could not find this app’s launch shortcut.";
+    LinearLayout details = col();
+    details.setPadding(dp(12), dp(6), dp(12), dp(10));
+    LinearLayout name = explainLabel(label(japaneseName, appReading(app), 19),
+        japaneseName, appReading(app), englishName);
+    name.setContentDescription(japaneseName.equals(englishName) ? japaneseName
+        : japaneseName + " · " + englishName);
+    details.addView(name, lp(-1, -2));
+    gap(details, 8);
+    String hint = denied ? "端末の利用制限を確認してください。仕事用のアプリなら、仕事用プロファイルも確認してください。"
+        : "アプリ一覧で確認してください。見つからない場合は、インストールや無効化の状態を確認してください。";
+    String hintReading = denied ? "たんまつのりようせいげんをかくにんしてください。しごとようのアプリなら、しごとようプロファイルもかくにんしてください。"
+        : "アプリいちらんでかくにんしてください。みつからないばあいは、インストールやむこうかのじょうたいをかくにんしてください。";
+    String hintEnglish = denied
+        ? "Check for device or administrator restrictions. If it’s a work app, check that your work profile is enabled."
+        : "Check the app drawer. If the app is missing, check that it’s still installed and enabled.";
+    TextView nextStep = glossText(hint, hintReading, hintEnglish, 14, muted);
+    nextStep.setContentDescription(hint + " · " + hintEnglish);
+    details.addView(nextStep, lp(-1, -2));
+    LauncherDialog.Builder dialog = dialogBuilder().allowNested().setView(details)
+        .inspectHeading((view, ignored) -> {
+          view.setContentDescription(title + " · " + heading);
+          explainLabel(view, title, reading, heading);
+        })
+        .inspectActions((view, action) -> {
+          if ("アプリ一覧を開く".contentEquals(action)) {
+            view.setContentDescription("アプリ一覧を開く · Open app drawer");
+            explainLabel(view, "アプリ一覧を開く", "アプリいちらんをひらく", "Open the app drawer.");
+          } else {
+            view.setContentDescription("閉じる · Close");
+            inspectMenuAction(view, action);
+          }
+        })
+        .setNegativeButton("閉じる", null);
+    if (!denied && !page.equals("apps") && !page.equals("search"))
+      dialog.setPositiveButton("アプリ一覧を開く", (d, which) -> go("apps", ""));
+    showConsole(dialog, title);
+  }
+
+  private String appReading(AppEntry a) {
+    return a.displayReading;
+  }
+
+  private View appTile(AppEntry a) {
+    boolean drawer = page.equals("apps");
+    View v =
+        tile(
+            drawer ? drawerGlyph(a) : a.glyph,
+            a.label,
+            appReading(a),
+            drawer ? appColor(a) : accent,
+            () -> {
+              if (editing) editApp(a);
+              else launch(a);
+            });
+    if (drawer) colorAppKey(((LinearLayout) v).getChildAt(0), appColor(a), 11);
+    setExamine(v, x -> {
+      if (drawer) appTitleHelp(v, a);
+      else {
+        sound("open");
+        editApp(a);
+      }
+      return true;
+    });
+    return v;
+  }
+
+  private void appSearchRow(LinearLayout l, AppEntry a, boolean readingOnly) {
+    String reading = appReading(a);
+    LinearLayout caption;
+    if (readingOnly && !show(a.label, reading).equals(reading)) {
+      // Replace the usual ruby with a subtitle on phonetic-only hits, including kanji mode.
+      caption = col();
+      caption.addView(text(a.label, 17, fg), lp(-1, -2));
+      TextView guide = readingGuide(reading, 10, muted);
+      guide.setSingleLine();
+      guide.setEllipsize(TextUtils.TruncateAt.END);
+      caption.addView(guide, lp(-1, -2));
+      caption.setContentDescription(a.label + " · " + reading);
+    } else caption = label(a.label, reading, 17);
+    View key = iconKey(drawerGlyph(a), accent, 23);
+    LinearLayout app = actionRow(l, key, a.label, reading, a.kana, () -> {
+      if (editing) editApp(a);
+      else launch(a);
+    }, caption);
+    colorAppKey(key, appColor(a), 9);
+    setExamine(app, v -> {
+      appTitleHelp(app, a);
+      return true;
+    });
+  }
+
+  private void appsPage() {
+    LinearLayout top = row();
+    LinearLayout title = explainLabel(label("アプリ", "", 25), "アプリ", "", "Apps");
+    title.setAccessibilityHeading(true);
+    top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+    TextView edit = miniButton(editing ? "完了" : "編集", editing ? "かんりょう" : "へんしゅう",
+        editing ? "完了 · Finish editing apps" : "編集 · Edit app names and readings", () -> {
+          editing = !editing;
+          render();
+        });
+    top.addView(edit, lp(60, 48));
+    body.addView(top, lp(-1, -2));
+    gap(body, 6);
+    if (editing) {
+      body.addView(glossText("タップで編集、長押しで英語名", "タップでへんしゅう、ながおしでえいごめい", "Tap to edit. Hold to see the English name.", 13, muted));
+    } else if (appsLoaded && !apps.isEmpty()) {
+      // Count the actual catalog, including pinned System apps only once.
+      String count = Integer.toString(apps.size());
+      body.addView(glossText(count + "件 · かな索引で移動", count + "けん・かなさくいんでいどう",
+          count + " apps · Use the kana index to jump.", 13, muted), lp(-1, -2));
+    }
+    gap(body, 10);
+    showIndexedApps(false);
+  }
+
+  private int drawerInteraction;
+
+  private DrawerViewport<ComponentName> captureDrawerViewport() {
+    if (!renderedPage.equals("apps") || renderedPlayer || scroll == null || body == null
+        || scroll.getScrollY() <= 0 || scroll.getHeight() <= 0) return null;
+    int y = scroll.getScrollY(), height = scroll.getHeight();
+    String selectedSection = kanaRail != null && kanaRail.requestedScrollY == y ? kanaRail.selected : null;
+    DrawerViewport<ComponentName> viewport = new DrawerViewport<>(y, height, selectedSection);
+    Map<ComponentName, AppEntry> updated = new HashMap<>();
+    for (AppEntry app : apps) updated.put(app.component, app);
+    for (int i = 0; i < body.getChildCount(); i++) {
+      View group = body.getChildAt(i);
+      if (!(group instanceof DrawerRows) || group.getBottom() <= y || group.getTop() >= y + height)
+        continue;
+      DrawerRows rows = (DrawerRows) group;
+      for (int j = 0; j < rows.getChildCount(); j++) {
+        View row = rows.getChildAt(j);
+        AppEntry old = (AppEntry) row.getTag(), replacement = updated.get(old.component);
+        if (replacement == null || !old.label.equals(replacement.label)
+            || !old.customReading.equals(replacement.customReading)
+            || !old.displayReading.equals(replacement.displayReading)
+            || !old.katakanaGlyph.equals(replacement.katakanaGlyph)) continue;
+        viewport.addUnchangedRow(old.component,
+            group.getTop() + row.getTop(), group.getTop() + row.getBottom());
+      }
+    }
+    return viewport;
+  }
+
+  private void restoreDrawerViewport(ScrollView current, LinearLayout drawer,
+      DrawerViewport<ComponentName> viewport) {
+    int interaction = drawerInteraction;
+    ViewTreeObserver observer = current.getViewTreeObserver();
+    observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+      @Override public boolean onPreDraw() {
+        ViewTreeObserver registered = observer.isAlive() ? observer : current.getViewTreeObserver();
+        registered.removeOnPreDrawListener(this);
+        if (scroll == current && body == drawer && active && page.equals("apps") && !expanding
+            && drawerInteraction == interaction && current.getScrollY() == 0) {
+          current.scrollTo(0, viewport.restoredScrollY(component -> drawerRowTop(drawer, component)));
+          View heading = kanaAnchors.get(viewport.railSelection);
+          int y = current.getScrollY();
+          if (kanaRail != null && heading != null && heading.getBottom() > y
+              && heading.getTop() < y + current.getHeight()) {
+            kanaRail.requestedScrollY = y;
+            kanaRail.highlight(viewport.railSelection);
+          }
+        }
+        return true;
+      }
+    });
+  }
+
+  private int drawerRowTop(LinearLayout drawer, ComponentName component) {
+    for (int i = 0; i < drawer.getChildCount(); i++) {
+      View group = drawer.getChildAt(i);
+      if (!(group instanceof DrawerRows)) continue;
+      DrawerRows rows = (DrawerRows) group;
+      for (int j = 0; j < rows.getChildCount(); j++) {
+        View row = rows.getChildAt(j);
+        if (component.equals(((AppEntry) row.getTag()).component)) return group.getTop() + row.getTop();
+      }
+    }
+    return -1;
+  }
+
+  private final class DrawerRows extends LinearLayout {
+    DrawerRows() {
+      super(MainActivity.this);
+      setOrientation(VERTICAL);
+    }
+  }
+
+  private void showIndexedApps(boolean pickingShortcuts) {
+    if (!appsLoaded) {
+      body.addView(glossText("アプリを読み込んでいます…", "アプリをよみこんでいます", "Loading apps…", 15, muted), lp(-1, 48));
+      if (kanaRail != null) kanaRail.populate();
+      return;
+    }
+    if (apps.isEmpty()) {
+      body.addView(glossText("アプリが見つかりません。", "アプリがみつかりません",
+          "No apps were found.", 16, muted), lp(-1, 56));
+      if (kanaRail != null) kanaRail.populate();
+      return;
+    }
+
+    Set<String> pinned = pickingShortcuts ? favorites() : null;
+    DrawerRowStyle style = new DrawerRowStyle(get("language", "ruby"), motion(),
+        getResources().getConfiguration().fontScale);
+    DrawerFacePool<Drawable> iconFaces = new DrawerFacePool<>(this::createDrawerIconFace);
+    int dividerColor = oledBlack ? NightPalette.oledDivider(edge) : blend(edge, bg, .55f);
+    int dividerHeight = dp(1);
+    for (int bucket = 0; bucket < AppDrawerIndex.SECTION_ORDER.size(); bucket++) {
+      String key = AppDrawerIndex.SECTION_ORDER.get(bucket);
+      int start = drawerApps.start(bucket), end = drawerApps.end(bucket);
+      if (start == end && !key.equals("★")) continue;
+      View section = kanaHeading(key, false);
+      kanaAnchors.put(key, section);
+      if (start == end) {
+        TextView empty = glossText("システムアプリが見つかりません", "システムアプリがみつかりません", "No system apps found.", 13, muted);
+        empty.setPadding(dp(8), 0, dp(2), 0);
+        body.addView(empty, lp(-1, 38));
+      } else {
+        LinearLayout rows = new DrawerRows();
+        // Keep the same trailing rule and row heights without a decorative View for every app.
+        // The section headings remain direct children of the scroll body for the kana rail.
+        rows.setDividerDrawable(new android.graphics.drawable.ColorDrawable(dividerColor) {
+          @Override public int getIntrinsicHeight() { return dividerHeight; }
+        });
+        rows.setShowDividers(LinearLayout.SHOW_DIVIDER_MIDDLE | LinearLayout.SHOW_DIVIDER_END);
+        for (int i = start; i < end; i++) {
+          AppEntry app = apps.get(drawerApps.catalogIndex(i));
+          drawerEntry(rows, app, appReading(app), pinned, style, iconFaces);
+        }
+        body.addView(rows, lp(-1, -2));
+      }
+      gap(body, 11);
+    }
+    bindKanaRail();
+  }
+
+  private void bindKanaRail() {
+    KanaRail rail = kanaRail;
+    if (rail == null || scroll == null) return;
+    rail.populate();
+    scroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> {
+      if (v != scroll || kanaRail != rail || rail.dragging || kanaAnchors.isEmpty()) return;
+      if (rail.requestedScrollY >= 0) {
+        if (KanaJump.isApproachingOrAt(y, oldY, rail.requestedScrollY)) return;
+        rail.requestedScrollY = -1; // Free scrolling moved away from the rail's destination.
+      }
+      String visible = kanaAnchors.keySet().iterator().next();
+      for (Map.Entry<String, View> anchor : kanaAnchors.entrySet()) {
+        if (anchor.getValue().getTop() > y + dp(31)) break;
+        visible = anchor.getKey();
+      }
+      rail.highlight(visible);
+    });
+  }
+
+  private View kanaHeading(String key, boolean words) {
+    boolean isSystem = key.equals("★");
+    LinearLayout line = row();
+    if (!oledBlack) line.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+        new int[] {blend(well, accent, .09f), 0x00000000}));
+    line.setPadding(dp(10), 0, dp(8), 0);
+    TextView title = text(isSystem ? "★  システム" : key, isSystem ? 15 : 17, accent);
+    if (uiTypeface == null)
+      title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+    title.setAccessibilityHeading(true);
+    setExamine(title, v -> { explainKanaIndex(title, key, words); return true; });
+    line.addView(title, new LinearLayout.LayoutParams(0, -1, 1f));
+    body.addView(line, lp(-1, 35));
+    return line;
+  }
+
+  private void explainKanaIndex(View anchor, String key, boolean words) {
+    sound("open");
+    if (key.equals("★")) definition(anchor, "システム", "", "System apps", null);
+    else if (key.equals("その他"))
+      definition(anchor, "その他", "そのほか", words ? "Other saved words" : "Other apps", null);
+    else definition(anchor, key + "行", key + "ぎょう",
+        (words ? "Saved words" : "Apps") + " indexed in the “" + key + "” kana group.", null);
+  }
+
+  // ScrollView eagerly builds every row. Install one shared listener instead of allocating
+  // full Animator graphs for all installed apps, and leave native click/hold handling intact.
+  private final View.OnTouchListener drawerPressMotion = (view, event) -> {
+    int action = event.getActionMasked();
+    if (action == MotionEvent.ACTION_DOWN && motion()) {
+      view.animate().cancel();
+      view.animate().scaleX(.98f).scaleY(.95f).translationY(dp(1)).setDuration(65).start();
+    } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+      view.animate().cancel();
+      if (motion()) {
+        view.animate().scaleX(1f).scaleY(1f).translationY(0f).setDuration(145).start();
+      } else {
+        view.setScaleX(1f);
+        view.setScaleY(1f);
+        view.setTranslationY(0f);
+      }
+    }
+    return false;
+  };
+
+  private final View.OnTouchListener drawerExamineTouch =
+      (view, event) -> examineTouch.onTouch(view, event, drawerPressMotion);
+
+  private void pressDrawerRow(View view, Runnable action, String cue, boolean animate) {
+    view.setFocusable(true);
+    view.setSoundEffectsEnabled(false);
+    view.setHapticFeedbackEnabled(false);
+    view.setOnClickListener(v -> performWithFeedback(cue, action));
+    if (animate) {
+      view.setTag(R.id.examine_touch_custom, true);
+      view.setOnTouchListener(drawerExamineTouch);
+    }
+  }
+
+  private void drawerEntry(LinearLayout rows, AppEntry app, String reading, Set<String> pinned,
+      DrawerRowStyle style, DrawerFacePool<Drawable> iconFaces) {
+    LinearLayout line = row();
+    line.setPadding(dp(6), 0, dp(7), 0);
+    int color = appColor(app);
+    View glyph = iconKey(drawerGlyph(app), color, 25);
+    glyph.setBackground(new SharedDrawerIconFace(iconFaces.get(color)));
+    setAppKeyInk(glyph, appKeyColors(color).ink);
+    glyph.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    line.addView(glyph, lp(39, 39));
+    TextView display = text(style.label(app.label, reading), 16, fg);
+    display.setSingleLine();
+    display.setEllipsize(TextUtils.TruncateAt.END);
+    View title = display;
+    if (style.showReading(app.label, reading)) {
+      LinearLayout name = col();
+      name.setGravity(Gravity.CENTER_VERTICAL);
+      TextView phonetic = readingGuide(reading, 10, muted);
+      phonetic.setSingleLine();
+      phonetic.setEllipsize(TextUtils.TruncateAt.END);
+      if (style.growForText) phonetic.setMinHeight(dp(15));
+      name.addView(phonetic, lp(-1, style.growForText ? -2 : 15));
+      name.addView(display, lp(-1, -2));
+      title = name;
+    }
+    LinearLayout.LayoutParams nameBounds = new LinearLayout.LayoutParams(0,
+        style.growForText ? -2 : -1, 1f);
+    nameBounds.setMarginStart(dp(11));
+    line.addView(title, nameBounds);
+    if (pinned != null) {
+      LinearLayout.LayoutParams pinBounds = lp(71, 48);
+      pinBounds.setMarginStart(dp(6));
+      line.addView(drawerPinButton(app, pinned, style.animate), pinBounds);
+    } else if (editing) {
+      TextView mark = text("›", 20, accent);
+      mark.setGravity(Gravity.CENTER);
+      line.addView(mark, lp(20, -1));
+    }
+    line.setContentDescription(reading.isEmpty() || reading.equals(app.label)
+        ? app.label : app.label + " · " + reading);
+    if (pinned == null) {
+      pressDrawerRow(line, () -> {
+        if (editing) editApp(app);
+        else launch(app);
+      }, "select", style.animate);
+    }
+    setExamine(line, v -> { appTitleHelp(line, app); return true; });
+    line.setAccessibilityDelegate(ENGLISH_APP_NAME_ACTION);
+    line.setTag(app);
+    if (style.growForText) line.setMinimumHeight(dp(52));
+    rows.addView(line, lp(-1, style.growForText ? -2 : 52));
+  }
+
+  private TextView drawerPinButton(AppEntry app, Set<String> pinned, boolean animate) {
+    String id = app.component.flattenToString();
+    TextView button = fitText("", 14, 10, 1, fg);
+    button.setGravity(Gravity.CENTER);
+    button.setPadding(dp(5), 0, dp(5), 0);
+    pressDrawerRow(button, () -> {
+      boolean adding = !pinned.contains(id);
+      setPinned(app, adding);
+      if (adding) pinned.add(id);
+      else pinned.remove(id);
+      updateDrawerPinButton(button, app, adding);
+    }, "", animate);
+    updateDrawerPinButton(button, app, pinned.contains(id));
+    return button;
+  }
+
+  private void updateDrawerPinButton(TextView button, AppEntry app, boolean pinned) {
+    String title = pinned ? "外す" : "追加";
+    String reading = pinned ? "はずす" : "ついか";
+    button.setText((pinned ? "− " : "+ ") + show(title, reading));
+    button.setBackground(utilityPlate(!pinned));
+    button.setSelected(pinned);
+    button.setContentDescription(app.label + (pinned ? " · Remove from Home" : " · Add to Home"));
+    explainLabel(button, title, reading, pinned
+        ? "Remove the shortcut from Home. The app stays installed."
+        : "Add a shortcut to this app on Home.");
+    button.setAccessibilityDelegate(ENGLISH_MEANING_ACTION);
+  }
+
+  private void jumpKanaSection(String key, boolean smooth) {
+    View anchor = kanaAnchors.get(key);
+    if (anchor == null || kanaRail == null || scroll == null) return;
+    kanaRail.highlight(key);
+    int viewport = scroll.getHeight() - scroll.getPaddingTop() - scroll.getPaddingBottom();
+    int content = scroll.getChildCount() == 0 ? 0 : scroll.getChildAt(0).getHeight();
+    int target = KanaJump.clamp(key.equals("★") ? 0 : anchor.getTop() - dp(4), content, viewport);
+    kanaRail.requestedScrollY = target;
+    if (smooth && motion()) scroll.smoothScrollTo(0, target);
+    else scroll.scrollTo(0, target);
+  }
+
+  private final class KanaRail extends LinearLayout {
+    final Map<String, TextView> letters = new LinkedHashMap<>();
+    final boolean words;
+    String selected = "", dragKey = "", holdKey = "";
+    int requestedScrollY = -1;
+    boolean dragging, moved, held;
+    private boolean previewBlocked, previewScrubbed;
+    private ViewGroup previewHost;
+    private KanaScrubBubble preview;
+    float startX, startY;
+    final int touchSlop = ViewConfiguration.get(MainActivity.this).getScaledTouchSlop();
+    final Runnable hold;
+
+    KanaRail(boolean words) {
+      super(MainActivity.this);
+      this.words = words;
+      hold = () -> {
+        TextView anchor = letters.get(holdKey);
+        if (dragging && !moved && anchor != null && isAttachedToWindow()) {
+          held = true;
+          explainKanaIndex(anchor, holdKey, words);
+        }
+      };
+      setOrientation(LinearLayout.VERTICAL);
+      setPadding(dp(3), dp(5), dp(3), dp(5));
+      setBackground(menuOutline(utilityPlate(false), false));
+    }
+
+    void populate() {
+      hidePreview();
+      removeAllViews();
+      letters.clear();
+      selected = "";
+      requestedScrollY = -1;
+      for (String key : words ? SavedWordIndex.SECTIONS : AppDrawerIndex.SECTION_ORDER) {
+        if (key.equals("その他") && !kanaAnchors.containsKey(key)) continue;
+        boolean available = kanaAnchors.containsKey(key);
+        TextView label = text(key.equals("その他") ? "他" : key, key.equals("★") ? 19 : 14, muted);
+        label.setGravity(Gravity.CENTER);
+        label.setSingleLine();
+        label.setEnabled(available);
+        label.setTag(key);
+        label.setContentDescription(key.equals("★") ? "★ システム · System apps index" :
+            key + (words ? " · Saved Words kana index" : " · Kana index"));
+        label.setSoundEffectsEnabled(false);
+        label.setOnClickListener(v -> {
+          sound("navigate");
+          jumpKanaSection(key, true);
+        });
+        label.setOnLongClickListener(v -> { explainKanaIndex(label, key, words); return true; });
+        letters.put(key, label);
+        addView(label, new LinearLayout.LayoutParams(-1, 0, 1));
+      }
+      if (!kanaAnchors.isEmpty()) highlight(kanaAnchors.keySet().iterator().next());
+    }
+
+    void highlight(String key) {
+      if (key.equals(selected)) return;
+      selected = key;
+      for (Map.Entry<String, TextView> item : letters.entrySet()) {
+        TextView label = item.getValue();
+        boolean current = item.getKey().equals(key) && label.isEnabled();
+        label.setSelected(current);
+        label.setTextColor(!label.isEnabled() ? blend(muted, bg, .48f) :
+            current || item.getKey().equals("★") ? accent : fg);
+        label.setBackground(current ? selectedPlate() : null);
+      }
+    }
+
+    @Override public boolean onInterceptTouchEvent(MotionEvent event) {
+      android.view.accessibility.AccessibilityManager manager =
+          getSystemService(android.view.accessibility.AccessibilityManager.class);
+      return manager == null || !manager.isTouchExplorationEnabled();
+    }
+
+    private String nearest(float y, boolean availableOnly) {
+      String key = "";
+      float distance = Float.MAX_VALUE;
+      for (Map.Entry<String, TextView> item : letters.entrySet()) {
+        TextView label = item.getValue();
+        if (availableOnly && !label.isEnabled()) continue;
+        float delta = Math.abs(y - (label.getTop() + label.getBottom()) / 2f);
+        if (delta < distance) {
+          distance = delta;
+          key = item.getKey();
+        }
+      }
+      return key;
+    }
+
+    private void selectRail(float y) {
+      String match = nearest(y, true);
+      if (!match.isEmpty() && !match.equals(dragKey)) {
+        if (dragKey.isEmpty()) sound("navigate");
+        dragKey = match;
+        jumpKanaSection(match, false);
+      }
+    }
+
+    private void showPreview(float y) {
+      if (previewBlocked || !isAttachedToWindow() || !(getParent() instanceof ViewGroup)) return;
+      TextView letter = letters.get(dragKey);
+      if (letter == null) return;
+      ViewGroup host = (ViewGroup) getParent();
+      int width = dp(46), height = dp(44);
+      if (host.getWidth() < width || host.getHeight() < height) return;
+      if (preview == null || host != previewHost) {
+        hidePreview();
+        previewHost = host;
+        Drawable face = menuOutline(actionPlate(!oledBlack, accent), true);
+        preview = new KanaScrubBubble(face, fg, uiTypeface, width, height,
+            Math.min(dp(30), letter.getTextSize() * 1.55f));
+        previewHost.getOverlay().add(preview);
+      }
+      int left = KanaPreviewPosition.left(getLeft(), getRight(), host.getWidth(), width, dp(8), dp(4));
+      int top = KanaPreviewPosition.top(getTop() + Math.round(y), host.getHeight(), height, dp(8), dp(4));
+      preview.place(letter.getText().toString(), left, top);
+    }
+
+    private void hidePreview() {
+      if (previewHost != null && preview != null) previewHost.getOverlay().remove(preview);
+      previewHost = null;
+      preview = null;
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent event) {
+      int action = event.getActionMasked();
+      if (action == MotionEvent.ACTION_DOWN) {
+        removeCallbacks(hold);
+        hidePreview();
+        previewBlocked = previewScrubbed = false;
+        dragging = true;
+        moved = held = false;
+        dragKey = "";
+        startX = event.getX();
+        startY = event.getY();
+        holdKey = nearest(startY, false);
+        getParent().requestDisallowInterceptTouchEvent(true);
+        postDelayed(hold, ExamineHoldTiming.delay(ViewConfiguration.getLongPressTimeout()));
+      } else if (action == MotionEvent.ACTION_MOVE && !held && !previewBlocked) {
+        float dx = event.getX() - startX, dy = event.getY() - startY;
+        if (moved || dx * dx + dy * dy > touchSlop * touchSlop) {
+          moved = true;
+          removeCallbacks(hold);
+          selectRail(event.getY());
+          previewScrubbed |= Math.abs(dy) > touchSlop;
+          if (previewScrubbed && event.getPointerCount() == 1) showPreview(event.getY());
+        }
+      } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+        removeCallbacks(hold);
+        moved = true;
+        previewBlocked = true;
+        hidePreview();
+      } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+        removeCallbacks(hold);
+        hidePreview();
+        if (action == MotionEvent.ACTION_UP && !held && !moved) selectRail(event.getY());
+        dragging = false;
+        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+      }
+      return true;
+    }
+
+    @Override protected void onDetachedFromWindow() {
+      removeCallbacks(hold);
+      hidePreview();
+      super.onDetachedFromWindow();
+    }
+  }
+
+  /** Drawn on the sheet overlay, with no touch handling, layout, or accessibility node. */
+  private static final class KanaScrubBubble extends Drawable {
+    private final Drawable face;
+    private final android.graphics.Paint ink = new android.graphics.Paint(
+        android.graphics.Paint.ANTI_ALIAS_FLAG);
+    private final android.graphics.Rect glyphBounds = new android.graphics.Rect();
+    private final int width, height;
+    private float baseline;
+    private String glyph = "";
+
+    KanaScrubBubble(Drawable face, int color, Typeface typeface, int width, int height, float textPx) {
+      this.face = face;
+      this.width = width;
+      this.height = height;
+      face.setBounds(0, 0, width, height);
+      ink.setColor(color);
+      ink.setTypeface(typeface != null ? typeface : Typeface.DEFAULT_BOLD);
+      ink.setTextLocale(Locale.JAPANESE);
+      ink.setTextSize(textPx);
+      ink.setTextAlign(android.graphics.Paint.Align.CENTER);
+    }
+
+    void place(String next, int x, int y) {
+      boolean changed = !glyph.equals(next);
+      if (changed) {
+        glyph = next;
+        ink.getTextBounds(glyph, 0, glyph.length(), glyphBounds);
+        baseline = (height - glyphBounds.top - glyphBounds.bottom) / 2f;
+      }
+      android.graphics.Rect old = getBounds();
+      if (changed || old.left != x || old.top != y || old.isEmpty()) {
+        setBounds(x, y, x + width, y + height);
+        invalidateSelf();
+      }
+    }
+
+    @Override public void draw(android.graphics.Canvas canvas) {
+      int save = canvas.save();
+      canvas.translate(getBounds().left, getBounds().top);
+      face.draw(canvas);
+      canvas.drawText(glyph, width / 2f, baseline, ink);
+      canvas.restoreToCount(save);
+    }
+
+    @Override public void setAlpha(int alpha) { face.setAlpha(alpha); ink.setAlpha(alpha); }
+    @Override public void setColorFilter(android.graphics.ColorFilter filter) {
+      face.setColorFilter(filter);
+      ink.setColorFilter(filter);
+    }
+    @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+  }
+
+  private void editApp(AppEntry a) {
+    LinearLayout form = col();
+    form.setPadding(dp(16), dp(8), dp(16), dp(8));
+    EditText name = new EditText(this), glyph = new EditText(this), reading = new EditText(this);
+    String originalReading = AppEditDefaults.reading(a.originalName);
+    boolean[] resetName = {false};
+    boolean[] resetReading = {false};
+    AppReadingEdit[] validatedReading = new AppReadingEdit[1];
+    name.setText(a.label);
+    name.setSingleLine();
+    glyph.setText(a.iconOverride);
+    glyph.setHint(a.glyph);
+    reading.setSingleLine();
+    reading.setText(a.customReading);
+    glyph.setSingleLine();
+    form.addView(glossText("名前", "なまえ", "App name", 14, fg));
+    form.addView(name);
+    addOriginalAppField(form, "元の名前", "もとのなまえ", "Original launcher name",
+        a.originalName, a.kana.equals(a.originalName) ? "" : a.kana,
+        "名前を戻す", "なまえをもどす", "Reset only the name when you save.", () -> {
+          resetName[0] = true;
+          name.setText(a.originalName);
+        });
+    gap(form, 8);
+    form.addView(glossText("読み方（カタカナ）", "よみかた（カタカナ）", "Reading in katakana", 14, fg));
+    form.addView(reading);
+    TextView readingError = text("", 13, fg);
+    readingError.setVisibility(View.GONE);
+    readingError.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    readingError.setAccessibilityDelegate(ENGLISH_MEANING_ACTION);
+    form.addView(readingError, lp(-1, -2));
+    reading.addTextChangedListener(new TextWatcher() {
+      @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+      @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+        readingError.setVisibility(View.GONE);
+      }
+      @Override public void afterTextChanged(Editable e) {}
+    });
+    addOriginalAppField(form, "元の読み方", "もとのよみかた", "Original launcher reading",
+        originalReading.isEmpty() ? "登録なし" : originalReading,
+        originalReading.isEmpty() ? "No established reading." : "",
+        "読み方を戻す", "よみかたをもどす", "Clear only the custom reading when you save.",
+        () -> {
+          resetReading[0] = true;
+          reading.setText("");
+          readingError.setVisibility(View.GONE);
+        });
+    gap(form, 8);
+    form.addView(glossText("ホームのアイコン（空欄なら自動）", "ホームのアイコン（くうらんならじどう）", "Home icon. Leave blank to choose automatically.", 14, fg));
+    form.addView(glyph);
+    CheckBox favorite = new CheckBox(this);
+    favorite.setText("ホームに表示");
+    explainLabel(favorite, "ホームに表示", "ホームにひょうじ", "Show on Home");
+    favorite.setChecked(favorites().contains(a.component.flattenToString()));
+    form.addView(favorite);
+    ScrollView editor = new ScrollView(this);
+    editor.addView(form);
+    editor.setFocusableInTouchMode(true);
+    editor.requestFocus();
+    showConsole(dialogBuilder()
+        .setView(editor)
+        .setNegativeButton("戻る", null)
+        .validatePositiveButton(() -> {
+          AppReadingEdit result = AppReadingEdit.evaluate(
+              a.customReading, reading.getText().toString(), resetReading[0]);
+          if (result.decision == AppReadingEdit.Decision.INVALID) {
+            showAppReadingError(reading, readingError, "読み方はかなで入力してください。",
+                "よみかたはかなでにゅうりょくしてください。",
+                "Use kana for the entire reading. Letters, digits, and misplaced marks are not allowed.");
+            return false;
+          }
+          if (result.decision == AppReadingEdit.Decision.RESET_REQUIRED) {
+            showAppReadingError(reading, readingError, "空にするには「読み方を戻す」を押してください。",
+                "からにするには「よみかたをもどす」をおしてください。",
+                "To clear the saved reading, tap Reset reading and then Save.");
+            return false;
+          }
+          validatedReading[0] = result;
+          return true;
+        })
+        .setPositiveButton(
+            "保存",
+            (d, w) -> {
+              String id = a.component.flattenToString();
+              String n = name.getText().toString().trim(), g = glyph.getText().toString().trim();
+              SharedPreferences.Editor edits = prefs.edit();
+              if (AppEditDefaults.shouldWriteName(a.label, n, resetName[0])) {
+                String override = AppEditDefaults.nameOverride(a.originalName, n);
+                if (override == null) edits.remove("name:" + id);
+                else edits.putString("name:" + id, override);
+              }
+              if (g.isEmpty()) edits.remove("glyph:" + id);
+              else edits.putString("glyph:" + id, g.substring(0, g.offsetByCodePoints(0, 1)));
+              AppReadingEdit result = validatedReading[0];
+              if (result.decision == AppReadingEdit.Decision.CLEAR) edits.remove("reading:" + id);
+              else if (result.decision == AppReadingEdit.Decision.SET)
+                edits.putString("reading:" + id, result.reading);
+              Set<String> fs = favorites();
+              if (fs.contains(id) != favorite.isChecked()) {
+                String title = n.isEmpty() ? a.label : n;
+                handleShortcutPinChange(id, title, fs.contains(id), favorite.isChecked());
+                saveCurrentShortcutSlots(edits, id, title);
+              }
+              if (favorite.isChecked()) fs.add(id);
+              else fs.remove(id);
+              edits.putStringSet("favorites", fs).apply();
+              reloadApps(false);
+              if (!page.equals("apps") || expanding) render();
+              sound("complete");
+            }), "編集");
+  }
+
+  private void showAppReadingError(EditText field, TextView error, String japanese,
+      String reading, String english) {
+    error.setText(show(japanese, reading));
+    explainLabel(error, japanese, reading, english);
+    error.setVisibility(View.VISIBLE);
+    field.requestFocus();
+    error.post(() -> {
+      if (error.isShown())
+        error.requestRectangleOnScreen(new android.graphics.Rect(0, 0, error.getWidth(), error.getHeight()));
+    });
+  }
+
+  private void addOriginalAppField(LinearLayout form, String title, String titleReading,
+      String meaning, String value, String valueMeaning, String reset, String resetReading,
+      String resetMeaning, Runnable action) {
+    LinearLayout controls = row();
+    LinearLayout reference = col();
+    reference.setGravity(Gravity.CENTER_VERTICAL);
+    reference.addView(glossText(title, titleReading, meaning, 12, muted), lp(-1, -2));
+    TextView current = valueMeaning.isEmpty() ? text(value, 14, fg)
+        : glossText(value, value.equals("登録なし") ? "とうろくなし" : "", valueMeaning, 14, fg);
+    if (!valueMeaning.isEmpty()) current.setAccessibilityDelegate(ENGLISH_MEANING_ACTION);
+    reference.addView(current, lp(-1, -2));
+    controls.addView(reference, new LinearLayout.LayoutParams(0, -2, 1));
+    gap(controls, 8);
+    controls.addView(inspectableMenuButton(reset, resetReading, resetMeaning, action), lp(-2, -2));
+    form.addView(controls, lp(-1, -2));
+  }
+
+  private void buildDock() {
+    dock = col();
+    if (oledBlack) {
+      android.graphics.drawable.LayerDrawable divider = new android.graphics.drawable.LayerDrawable(
+          new Drawable[] {new android.graphics.drawable.ColorDrawable(Color.BLACK),
+              new android.graphics.drawable.ColorDrawable(NightPalette.oledDivider(edge))});
+      divider.setLayerGravity(1, Gravity.TOP | Gravity.FILL_HORIZONTAL);
+      divider.setLayerHeight(1, dp(1));
+      dock.setBackground(divider);
+    } else dock.setBackground(surface(true, 0));
+    dock.setPadding(dp(12), dp(6), dp(12), dp(8));
+    root.addView(dock, lp(-1, -2));
+    LinearLayout media = mediaBar = row();
+    media.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    media.setOnClickListener(v -> openPlayingApp());
+    media.setSoundEffectsEnabled(false);
+    FrameLayout album = mediaAlbum = new FrameLayout(this);
+    album.setBackground(ConsoleShellDrawable.bowed(dp(11), dp(1), well, bg, edge));
+    album.setClipToOutline(true);
+    mediaGlyph = text("音", 24, accent);
+    mediaGlyph.setGravity(Gravity.CENTER);
+    album.addView(mediaGlyph, new FrameLayout.LayoutParams(-1, -1));
+    mediaArt = new ImageView(this);
+    mediaArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
+    album.addView(mediaArt, new FrameLayout.LayoutParams(-1, -1));
+    int artworkSize = contentWidth() < 345 ? 38 : 44;
+    media.addView(album, lp(artworkSize, 48));
+    press(album, this::openPlayingApp, "", null, null, null);
+    gap(media, 9);
+    mediaText = col();
+    mediaTitle = text(MediaDockStatus.CHECKING.japanese, 13, fg);
+    mediaTitle.setSingleLine();
+    mediaTitle.setEllipsize(TextUtils.TruncateAt.END);
+    mediaSub = text("音楽・ポッドキャスト", 11, readableSecondary(muted, hi, lo));
+    mediaSub.setSingleLine();
+    mediaSub.setEllipsize(TextUtils.TruncateAt.END);
+    LinearLayout titleRow = row();
+    titleRow.addView(mediaTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+    mediaEqualizer = new MiniEqualizer(this, accent, pixelStyle());
+    LinearLayout.LayoutParams meterSize = lp(14, 12);
+    meterSize.setMarginStart(dp(4));
+    titleRow.addView(mediaEqualizer, meterSize);
+    mediaText.addView(titleRow, lp(-1, -2));
+    gap(mediaText, 4);
+    mediaText.addView(mediaSub, lp(-1, -2));
+    media.addView(mediaText, new LinearLayout.LayoutParams(0, -2, 1));
+    press(mediaText, this::openPlayingApp, "", null, null, null);
+    prevButton = transport(R.drawable.ic_media_previous, () -> command(0));
+    prevButton.setContentDescription("前へ · Previous track");
+    explainLabel(prevButton, "前へ", "まえへ", "Previous track");
+    media.addView(prevButton, lp(48, 48));
+    playButton = transport(R.drawable.ic_media_play, () -> command(1));
+    playButton.setBackground(transportSurface(true));
+    media.addView(playButton, lp(48, 48));
+    nextButton = transport(R.drawable.ic_media_next, () -> command(2));
+    nextButton.setContentDescription("次へ · Next track");
+    explainLabel(nextButton, "次へ", "つぎへ", "Next track");
+    media.addView(nextButton, lp(48, 48));
+    dock.addView(media, lp(-1, -2));
+    seek = new WaveSeekBar(this, accent, pixelStyle());
+    seek.setPadding(dp(3), 0, dp(3), 0);
+    seek.setMax(MediaTimeline.SCALE);
+    seek.setKeyProgressIncrement(MediaTimeline.SCALE / 20);
+    seek.setFocusable(true);
+    seek.setHapticFeedbackEnabled(false);
+    seek.setProgressTintList(android.content.res.ColorStateList.valueOf(accent));
+    seek.setThumbTintList(android.content.res.ColorStateList.valueOf(accent));
+    seek.setOnSeekBarChangeListener(
+        new SeekBar.OnSeekBarChangeListener() {
+          private MediaController dragController;
+          private MediaMetadata dragMetadata;
+
+          public void onStartTrackingTouch(SeekBar s) {
+            dragController = controller;
+            dragMetadata = mediaMetadata;
+            seeking = true;
+            ((WaveSeekBar) s).setInteractionActive(true);
+          }
+
+          public void onProgressChanged(SeekBar s, int p, boolean user) {
+            // D-pad and accessibility range changes do not start or stop touch tracking.
+            if (user && !seeking && s == seek) sendMediaSeek(p);
+          }
+
+          public void onStopTrackingTouch(SeekBar s) {
+            WaveSeekBar wave = (WaveSeekBar) s;
+            wave.setInteractionActive(false);
+            if (s == seek) {
+              boolean valid = seeking && !wave.cancelledTouch()
+                  && controller == dragController && mediaMetadata == dragMetadata;
+              seeking = false;
+              if (!valid || !sendMediaSeek(s.getProgress())) updateProgress();
+            }
+            dragController = null;
+            dragMetadata = null;
+          }
+        });
+    seek.setContentDescription("再生位置なし · Playback position unavailable");
+    boolean compact = getResources().getConfiguration().screenHeightDp < 635;
+    dock.addView(seek, lp(-1, compact ? 24 : 32));
+    navigation = row();
+    navigation.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+    String[] pages = MainPageSwipe.orderedPages(),
+        glyphs = {"語", "家", "覧"},
+        names = {"ことば", "ホーム", "アプリ"},
+        meanings = {"Saved words", "Home", "Apps"};
+    for (int i = 0; i < pages.length; i++) {
+      final String p = pages[i];
+      TextView n = text(glyphs[i] + "  " + names[i], 14, fg);
+      n.setContentDescription(names[i] + " · " + meanings[i]);
+      n.setSingleLine();
+      n.setSelected(page.equals(p) && !expanding);
+      n.setAutoSizeTextTypeUniformWithConfiguration(
+          10, 15, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+      n.setGravity(Gravity.CENTER);
+      n.setBackground(controlSurface(page.equals(p) && !expanding ? selectedPlate() : utilityPlate(true)));
+      press(
+          n,
+          () -> {
+            if (!page.equals(p) || expanding) {
+              go(p, "navigate");
+            }
+          },
+          "",
+          glyphs[i],
+          new String[] {"ご", "いえ", "らん"}[i],
+          meanings[i]);
+      LinearLayout.LayoutParams a = new LinearLayout.LayoutParams(0, dp(48), 1);
+      a.setMargins(dp(2), 0, dp(2), 0);
+      navigation.addView(n, a);
+    }
+    dock.addView(navigation, lp(-1, -2));
+  }
+
+  private void updateDockSelection() {
+    int selected = MainPageSwipe.orderOf(page);
+    for (int i = 0; i < navigation.getChildCount(); i++) {
+      View label = navigation.getChildAt(i);
+      boolean current = i == selected;
+      if (label.isSelected() != current) {
+        label.setSelected(current);
+        label.setBackground(controlSurface(current ? selectedPlate() : utilityPlate(true)));
+      }
+    }
+  }
+
+  private ImageButton transport(int icon, Runnable r) {
+    // Fixed vector artwork is centered independently of text baselines, fallback fonts or
+    // OEM emoji metrics; the 48 dp targets and the surrounding layout are unchanged.
+    ImageButton v = new ImageButton(this, null, 0);
+    v.setPadding(0, 0, 0, 0);
+    v.setScaleType(ImageView.ScaleType.CENTER);
+    v.setBackground(transportSurface(false));
+    setTransportIcon(v, icon);
+    v.setImageTintList(android.content.res.ColorStateList.valueOf(fg));
+    press(v, r, "", null, null, null);
+    return v;
+  }
+
+  private Drawable transportSurface(boolean primary) {
+    // A visible gutter between plates without making the actual 48dp targets smaller.
+    return new android.graphics.drawable.InsetDrawable(
+        controlSurface(utilityPlate(primary)), dp(2), dp(3), dp(2), dp(3));
+  }
+
+  private void updateTransportAvailability(ImageButton button, boolean enabled, boolean primary) {
+    if (button.isEnabled() == enabled) return;
+    button.setEnabled(enabled);
+    if (enabled) {
+      button.setBackground(transportSurface(primary));
+      button.setImageTintList(android.content.res.ColorStateList.valueOf(fg));
+    } else {
+      // Recede via the plate and ink colors, not whole-button alpha which washes out the icon.
+      Drawable recessed = ConsoleShellDrawable.bowedRecess(dp(10), dp(1), well, bg, insetRim());
+      button.setBackground(new android.graphics.drawable.InsetDrawable(
+          recessed, dp(2), dp(3), dp(2), dp(3)));
+      button.setImageTintList(android.content.res.ColorStateList.valueOf(
+          readableSecondary(muted, well, bg)));
+    }
+  }
+
+  private void setTransportIcon(ImageButton button, int icon) {
+    if (pixelStyle()) {
+      if (icon == R.drawable.ic_media_previous) icon = R.drawable.ic_media_previous_pixel;
+      else if (icon == R.drawable.ic_media_play) icon = R.drawable.ic_media_play_pixel;
+      else if (icon == R.drawable.ic_media_pause) icon = R.drawable.ic_media_pause_pixel;
+      else if (icon == R.drawable.ic_media_next) icon = R.drawable.ic_media_next_pixel;
+    }
+    if (Integer.valueOf(icon).equals(button.getTag())) return;
+    button.setImageResource(icon);
+    button.setTag(icon);
+  }
+
+  private ComponentName mediaComponent() {
+    return new ComponentName(this, MediaAccess.class);
+  }
+
+  private void refreshMediaConnection() {
+    if (!active || isFinishing() || isDestroyed() || degraded) return;
+    try {
+      mediaAccessGranted = null;
+      mediaAccessGranted = notificationAccess();
+      if (!mediaAccessGranted) {
+        cancelMediaConnectionRetry();
+        stopMediaListening();
+        changeController(null);
+        updateMedia();
+        return;
+      }
+      mediaManager = getSystemService(MediaSessionManager.class);
+      startMediaListening();
+      connectMedia();
+    } catch (RuntimeException unavailable) {
+      mediaConnectionUnavailable(unavailable);
+    }
+  }
+
+  private void cancelMediaConnectionRetry() {
+    handler.removeCallbacks(refreshMediaSession);
+    mediaRetryAttempt = 0;
+  }
+
+  private void scheduleMediaConnectionRetry() {
+    if (!active || isFinishing() || isDestroyed() || degraded
+        || !Boolean.TRUE.equals(mediaAccessGranted)
+        || handler.hasCallbacks(refreshMediaSession)
+        || mediaRetryAttempt >= MEDIA_RETRY_DELAYS_MS.length) return;
+    handler.postDelayed(refreshMediaSession, MEDIA_RETRY_DELAYS_MS[mediaRetryAttempt++]);
+  }
+
+  private void mediaConnectionUnavailable(RuntimeException failure) {
+    if (failure != null) android.util.Log.d(LOG_TAG, "Playback status unavailable", failure);
+    changeController(null);
+    mediaSessionSnapshot = false;
+    mediaSessionUnavailable = true;
+    updateMedia();
+    scheduleMediaConnectionRetry();
+  }
+
+  private void startMediaListening() {
+    if (mediaManager == null || listeningToMedia) return;
+    try {
+      mediaManager.addOnActiveSessionsChangedListener(sessionsListener, mediaComponent(), handler);
+      listeningToMedia = true;
+    } catch (SecurityException stillBinding) {
+      // The grant can be visible before Android lets the listener register. Still try a
+      // snapshot; selectMediaSession keeps a retry pending if registration did not succeed.
+      android.util.Log.d(LOG_TAG, "Playback listener not registered yet", stillBinding);
+    }
+  }
+
+  private void stopMediaListening() {
+    if (listeningToMedia && mediaManager != null)
+      optionalStartup("Stop media listener",
+          () -> mediaManager.removeOnActiveSessionsChangedListener(sessionsListener));
+    listeningToMedia = false;
+  }
+
+  private void connectMedia() {
+    if (mediaManager == null) {
+      mediaConnectionUnavailable(null);
+      return;
+    }
+    try {
+      useSessions(mediaManager.getActiveSessions(mediaComponent()));
+    } catch (SecurityException denied) {
+      // A granted listener may still be binding; only say access is off if Android says so.
+      try {
+        mediaAccessGranted = notificationAccess();
+      } catch (RuntimeException unknown) {
+        mediaAccessGranted = null;
+      }
+      mediaConnectionUnavailable(denied);
+    } catch (RuntimeException unavailable) {
+      mediaConnectionUnavailable(unavailable);
+    }
+  }
+
+  private void useSessions(List<MediaController> sessions) {
+    if (!active || !Boolean.TRUE.equals(mediaAccessGranted)) return;
+    try {
+      selectMediaSession(sessions);
+    } catch (RuntimeException unavailable) {
+      mediaConnectionUnavailable(unavailable);
+    }
+  }
+
+  private void selectMediaSession(List<MediaController> sessions) {
+    MediaController next = null;
+    if (sessions != null && !sessions.isEmpty()) {
+      next = sessions.get(0);
+      boolean foundUsable = mediaState(next.getPlaybackState());
+      for (MediaController c : sessions) {
+        PlaybackState state = c.getPlaybackState();
+        if (playing(state)) {
+          next = c;
+          break;
+        }
+        if (!foundUsable && mediaState(state)) {
+          next = c;
+          foundUsable = true;
+        }
+      }
+    }
+    changeController(next);
+    mediaSessionSnapshot = true;
+    mediaSessionUnavailable = false;
+    if (listeningToMedia) cancelMediaConnectionRetry();
+    else scheduleMediaConnectionRetry();
+    updateMedia();
+  }
+
+  private void changeController(MediaController next) {
+    if (controller == next
+        || (controller != null
+            && next != null
+            && controller.getSessionToken().equals(next.getSessionToken()))) return;
+    if (controller != null && mediaCallback != null)
+      optionalStartup("Unregister player callback", () -> controller.unregisterCallback(mediaCallback));
+    controller = next;
+    mediaCallback = null;
+    mediaMetadata = null;
+    playbackState = null;
+    if (next == null) return;
+
+    // Fetch an initial snapshot once. Navigation and progress ticks use callback state instead
+    // of issuing repeated synchronous calls to the remote media session while drawing.
+    mediaCallback = new MediaController.Callback() {
+      @Override public void onMetadataChanged(MediaMetadata metadata) {
+        if (!active || mediaCallback != this) return;
+        mediaMetadata = metadata;
+        queueMediaDockUpdate();
+      }
+
+      @Override public void onPlaybackStateChanged(PlaybackState state) {
+        if (!active || mediaCallback != this) return;
+        PlaybackState prior = playbackState;
+        playbackState = state;
+        if (MediaDockStatus.redrawControls(prior != null,
+            prior == null ? 0 : prior.getState(), prior == null ? 0L : prior.getActions(),
+            state != null, state == null ? 0 : state.getState(), state == null ? 0L : state.getActions())) {
+          queueMediaDockUpdate();
+        } else if (state != null) {
+          queueMediaPositionUpdate();
+        }
+      }
+
+      @Override public void onSessionDestroyed() {
+        if (!active || mediaCallback != this) return;
+        changeController(null);
+        connectMedia();
+      }
+    };
+    next.registerCallback(mediaCallback, handler);
+    mediaMetadata = next.getMetadata();
+    playbackState = next.getPlaybackState();
+  }
+
+  private static boolean playing(PlaybackState state) {
+    return state != null && state.getState() == PlaybackState.STATE_PLAYING;
+  }
+
+  private static boolean paused(PlaybackState state) {
+    return state != null && state.getState() == PlaybackState.STATE_PAUSED;
+  }
+
+  private boolean allows(long action) {
+    return playbackState != null && (playbackState.getActions() & action) != 0;
+  }
+
+  private long duration() {
+    return mediaMetadata == null ? 0 : mediaMetadata.getLong(MediaMetadata.METADATA_KEY_DURATION);
+  }
+
+  private boolean sendMediaSeek(int progress) {
+    long length = duration();
+    if (!active || controller == null || length <= 0 || !allows(PlaybackState.ACTION_SEEK_TO))
+      return false;
+    try {
+      controller.getTransportControls().seekTo(MediaTimeline.target(length, progress));
+      queueHaptic("seek");
+      return true;
+    } catch (RuntimeException unavailable) {
+      android.util.Log.d(LOG_TAG, "Seek unavailable for the media session", unavailable);
+      return false;
+    }
+  }
+
+  private void art(ImageView art, TextView placeholder, Bitmap bitmap, boolean pixelated) {
+    if (art == null) return;
+    if (bitmap == null) {
+      if (art.getDrawable() != null) art.setImageDrawable(null);
+    } else {
+      Drawable current = art.getDrawable();
+      if (!(current instanceof BitmapDrawable)
+          || ((BitmapDrawable) current).getBitmap() != bitmap
+          || ((BitmapDrawable) current).isFilterBitmap() != !pixelated) {
+        BitmapDrawable cover = new BitmapDrawable(getResources(), bitmap);
+        cover.setFilterBitmap(!pixelated);
+        art.setImageDrawable(cover);
+      }
+    }
+    art.setVisibility(bitmap == null ? View.GONE : View.VISIBLE);
+    placeholder.setVisibility(bitmap == null ? View.VISIBLE : View.GONE);
+  }
+
+  private boolean pixelCoversEnabled() {
+    return pixelStyle() && flag(MEDIA_PIXEL_ART, false);
+  }
+
+  private int resetPixelCover(Bitmap source) {
+    if (coverJob != null) {
+      coverJob.cancel(false);
+      if (coverJob instanceof Runnable) coverIo.remove((Runnable) coverJob);
+    }
+    coverJob = null;
+    pixelSource = source;
+    pixelCover = null;
+    return ++coverGeneration;
+  }
+
+  private void releaseMediaArtwork() {
+    resetPixelCover(null);
+    art(mediaArt, mediaGlyph, null, false);
+    art(expandedArt, expandedGlyph, null, false);
+  }
+
+  private void updateMediaArtwork() {
+    MediaMetadata metadata = mediaMetadata;
+    Bitmap original = metadata == null ? null : metadata.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
+    if (original == null && metadata != null) original = metadata.getBitmap(MediaMetadata.METADATA_KEY_ART);
+    boolean pixelate = original != null && pixelCoversEnabled();
+    Bitmap target = pixelate ? original : null;
+    if (target != pixelSource) {
+      int generation = resetPixelCover(target);
+      if (target != null && !coverIo.isShutdown()) {
+        coverJob = coverIo.submit(() -> {
+          Bitmap scaled = null;
+          try {
+            int w = target.getWidth(), h = target.getHeight();
+            scaled = Bitmap.createScaledBitmap(target,
+                PixelCoverSize.width(w, h), PixelCoverSize.height(w, h), true);
+            if (scaled.getConfig() == Bitmap.Config.HARDWARE)
+              scaled = scaled.copy(Bitmap.Config.ARGB_8888, false);
+          } catch (RuntimeException failure) {
+            android.util.Log.d(LOG_TAG, "Cannot pixelate this cover; retaining original", failure);
+          }
+          Bitmap result = scaled;
+          handler.post(() -> {
+            if (isDestroyed() || generation != coverGeneration || !pixelCoversEnabled()) return;
+            coverJob = null;
+            pixelCover = result;
+            updateMediaArtwork();
+          });
+        });
+      }
+    }
+    boolean ready = pixelate && pixelCover != null;
+    Bitmap shown = ready ? pixelCover : original;
+    art(mediaArt, mediaGlyph, shown, ready);
+    art(expandedArt, expandedGlyph, shown, ready);
+  }
+
+  private void updateMedia() {
+    if (mediaTitle == null) return;
+    handler.removeCallbacks(refreshMediaDock);
+    MediaMetadata m = mediaMetadata;
+    PlaybackState state = playbackState;
+    boolean playing = playing(state);
+    MediaDockStatus status = MediaDockStatus.resolve(mediaAccessGranted, mediaSessionSnapshot,
+        mediaSessionUnavailable, controller != null, observedMediaStatus(state));
+    updateMediaVisualizer();
+    String livePlayer = mediaPackage(controller);
+    if (!livePlayer.isEmpty() && mediaState(state) && !livePlayer.equals(get(LAST_MEDIA_PACKAGE, "")))
+      put(LAST_MEDIA_PACKAGE, livePlayer);
+    String target = mediaTarget();
+    boolean canOpenPlayer = !target.isEmpty();
+    int artworkInk = controller == null && !canOpenPlayer
+        ? readableSecondary(muted, well, bg) : accent;
+    if (mediaGlyph != null && mediaGlyph.getCurrentTextColor() != artworkInk)
+      mediaGlyph.setTextColor(artworkInk);
+    String title = m == null ? "" : MediaTimeline.firstLabel(
+        m.getString(MediaMetadata.METADATA_KEY_TITLE), m.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE));
+    String artist = m == null ? "" : MediaTimeline.firstLabel(
+        m.getString(MediaMetadata.METADATA_KEY_ARTIST), m.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE));
+    boolean hasTitle = !TextUtils.isEmpty(title);
+    boolean hasArtist = !TextUtils.isEmpty(artist);
+    String statusText = show(status.japanese, status.reading);
+    String titleText = hasTitle ? title : statusText;
+    String statusDescription = status.japanese + " · " + status.english;
+    MediaDockStatus.Hint hint = status.hint(canOpenPlayer);
+    String detail;
+    if (hasTitle) detail = statusText + (hasArtist ? " · " + artist : "");
+    else if (hasArtist) detail = artist;
+    else detail = show(hint.japanese, hint.reading);
+    mediaTitle.setText(titleText);
+    mediaSub.setText(detail);
+    setMediaLink(mediaBar, canOpenPlayer);
+    setMediaLink(mediaAlbum, canOpenPlayer);
+    setMediaLink(mediaText, canOpenPlayer);
+    String appAction = target.equals(livePlayer) ? "プレーヤーを開く · Open player app"
+        : "最後のプレーヤーを開く · Open last player app";
+    mediaAlbum.setContentDescription(canOpenPlayer ? appAction : null);
+    mediaAlbum.setImportantForAccessibility(canOpenPlayer
+        ? View.IMPORTANT_FOR_ACCESSIBILITY_YES : View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+    mediaText.setContentDescription((hasTitle ? title + " · " : "") + statusDescription
+        + (hasArtist ? " · " + artist : "")
+        + (canOpenPlayer ? " · " + appAction : ""));
+    mediaGloss(mediaTitle, !hasTitle, canOpenPlayer, status.japanese, status.reading, status.english);
+    String hintJapanese = hasTitle ? status.japanese : hint.japanese;
+    String hintReading = hasTitle ? status.reading : hint.reading;
+    String hintEnglish = hasTitle ? status.english : hint.english;
+    mediaGloss(mediaSub, hasTitle || !hasArtist, canOpenPlayer, hintJapanese, hintReading, hintEnglish);
+    if (expandedTitle != null) {
+      expandedTitle.setText(titleText);
+      mediaGloss(expandedTitle, !hasTitle, false, status.japanese, status.reading, status.english);
+    }
+    if (expandedArtist != null) {
+      expandedArtist.setText(detail);
+      mediaGloss(expandedArtist, hasTitle || !hasArtist, false, hintJapanese, hintReading, hintEnglish);
+    }
+    updateMediaArtwork();
+    setTransportIcon(playButton, playing ? R.drawable.ic_media_pause : R.drawable.ic_media_play);
+    explainLabel(playButton, playing ? "一時停止" : "再生",
+        playing ? "いちじていし" : "さいせい", playing ? "Pause playback." : "Resume playback.");
+    playButton.setContentDescription(
+        playing ? "一時停止 · Pause"
+            : controller == null ? "再生する項目なし · Nothing to play" : "再生 · Play");
+    boolean prev = allows(PlaybackState.ACTION_SKIP_TO_PREVIOUS),
+        next = allows(PlaybackState.ACTION_SKIP_TO_NEXT);
+    updateTransportAvailability(prevButton, prev, false);
+    updateTransportAvailability(nextButton, next, false);
+    long playAction = playing ? PlaybackState.ACTION_PAUSE : PlaybackState.ACTION_PLAY;
+    boolean canPlay = allows(playAction | PlaybackState.ACTION_PLAY_PAUSE);
+    updateTransportAvailability(playButton, canPlay, true);
+    boolean canSeek = duration() > 0 && allows(PlaybackState.ACTION_SEEK_TO);
+    seek.setEnabled(canSeek);
+    seek.setContentDescription(canSeek ? "再生位置 · Playback position"
+        : duration() > 0 ? "位置を変更できません · Seeking unavailable"
+        : "再生位置なし · Playback position unavailable");
+    updateMediaWave();
+    updateProgress();
+    syncDisplayRefresh();
+  }
+
+  private static MediaDockStatus observedMediaStatus(PlaybackState state) {
+    if (state == null) return MediaDockStatus.UNKNOWN;
+    switch (state.getState()) {
+      case PlaybackState.STATE_PLAYING: return MediaDockStatus.PLAYING;
+      case PlaybackState.STATE_PAUSED: return MediaDockStatus.PAUSED;
+      case PlaybackState.STATE_BUFFERING: return MediaDockStatus.BUFFERING;
+      case PlaybackState.STATE_CONNECTING: return MediaDockStatus.CONNECTING;
+      case PlaybackState.STATE_STOPPED: return MediaDockStatus.STOPPED;
+      case PlaybackState.STATE_FAST_FORWARDING:
+      case PlaybackState.STATE_REWINDING:
+      case PlaybackState.STATE_SKIPPING_TO_PREVIOUS:
+      case PlaybackState.STATE_SKIPPING_TO_NEXT:
+      case PlaybackState.STATE_SKIPPING_TO_QUEUE_ITEM:
+        return MediaDockStatus.SEEKING;
+      case PlaybackState.STATE_ERROR: return MediaDockStatus.ERROR;
+      default: return MediaDockStatus.UNKNOWN;
+    }
+  }
+
+  private void updateMediaVisualizer() {
+    if (mediaEqualizer == null) return;
+    boolean playing = playing(playbackState);
+    boolean show = flag(MEDIA_VISUALIZER, true) && (playing || paused(playbackState));
+    mediaEqualizer.setPlayback(show, playing, show && active && screenInteractive && motion());
+  }
+
+  private void updateMediaWave() {
+    if (seek == null) return;
+    boolean showingTrack = playing(playbackState) || paused(playbackState);
+    boolean enabled = flag(MEDIA_WAVE, false) && duration() > 0 && (seek.isEnabled() || showingTrack);
+    // A paused track still has visuals. The native seek target and progress clock are separate.
+    seek.setWaveState(enabled, enabled && active && screenInteractive && showingTrack && motion());
+    seek.setInteractionActive(seeking);
+  }
+
+  private void setMediaLink(View view, boolean playing) {
+    view.setEnabled(playing);
+    view.setClickable(playing);
+    view.setFocusable(playing);
+  }
+
+  private void mediaGloss(TextView label, boolean builtIn, boolean canOpenPlayer,
+      String japanese, String reading, String english) {
+    if (builtIn) {
+      label.setOnClickListener(canOpenPlayer ? v -> openPlayingApp() : null);
+      setExamine(label, v -> {
+        sound("open");
+        definition(v, japanese, reading, english, null);
+        return true;
+      });
+    } else {
+      label.setOnClickListener(null);
+      label.setOnLongClickListener(null);
+      label.setLongClickable(false);
+    }
+    label.setSoundEffectsEnabled(false);
+    label.setClickable(builtIn && canOpenPlayer);
+  }
+
+  private static boolean mediaState(PlaybackState state) {
+    if (state == null) return false;
+    return playing(state) || state.getState() == PlaybackState.STATE_PAUSED
+        || state.getState() == PlaybackState.STATE_BUFFERING;
+  }
+
+  private boolean validMediaPackage(String pkg) {
+    return !TextUtils.isEmpty(pkg) && !getPackageName().equals(pkg)
+        && !"com.android.settings".equals(pkg) && !"com.android.systemui".equals(pkg);
+  }
+
+  private String mediaPackage(MediaController current) {
+    if (current == null) return "";
+    try {
+      String pkg = current.getPackageName();
+      return validMediaPackage(pkg) ? pkg : "";
+    } catch (RuntimeException deadSession) {
+      return "";
+    }
+  }
+
+  private String mediaTarget() {
+    String current = mediaPackage(controller);
+    String last = get(LAST_MEDIA_PACKAGE, "");
+    if (!current.isEmpty() && (mediaState(playbackState) || !validMediaPackage(last)))
+      return current;
+    return validMediaPackage(last) ? last : "";
+  }
+
+  private void openPlayingApp() {
+    MediaController current = controller;
+    String livePackage = mediaPackage(current);
+    String pkg = mediaTarget();
+    if (pkg.isEmpty()) return; // Never guess a player or open settings from an idle dock.
+    try {
+      Intent launch = getPackageManager().getLaunchIntentForPackage(pkg);
+      if (launch == null) launch = new Intent(Intent.ACTION_MAIN)
+          .addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg);
+      launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+      startActivity(launch);
+      sound("open");
+      return;
+    } catch (RuntimeException noLauncher) {
+      android.util.Log.d(LOG_TAG, "No normal launch entry for observed media app", noLauncher);
+    }
+    if (pkg.equals(livePackage) && current != null) {
+      try {
+        PendingIntent activity = current.getSessionActivity();
+        if (activity != null && pkg.equals(activity.getCreatorPackage())
+            && (Build.VERSION.SDK_INT < 31 || activity.isActivity())) {
+          if (Build.VERSION.SDK_INT >= 34) {
+            ActivityOptions options = ActivityOptions.makeBasic();
+            options.setPendingIntentBackgroundActivityStartMode(
+                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+            activity.send(this, 0, null, null, null, null, options.toBundle());
+          } else activity.send();
+          sound("open");
+          return;
+        }
+      } catch (PendingIntent.CanceledException | RuntimeException unavailable) {
+        android.util.Log.d(LOG_TAG, "Media session screen unavailable", unavailable);
+      }
+    } else {
+      prefs.edit().remove(LAST_MEDIA_PACKAGE).apply();
+      updateMedia();
+    }
+    toast("プレーヤーを開けません");
+  }
+
+  private void updateProgress() {
+    handler.removeCallbacks(mediaProgress);
+    if (seek == null) return;
+    PlaybackState state = playbackState;
+    long len = duration();
+    boolean playing = playing(state);
+    int progress = state == null ? 0 : MediaTimeline.progress(len, state.getPosition(),
+        playing ? state.getLastPositionUpdateTime() : 0, state.getPlaybackSpeed(),
+        SystemClock.elapsedRealtime());
+    if (!seeking && seek.getProgress() != progress) seek.setProgress(progress);
+    if (active && screenInteractive && playing && len > 0 && state.getPosition() >= 0)
+      handler.postDelayed(mediaProgress, 1000);
+  }
+
+  private void command(int type) {
+    if (controller == null) return;
+    MediaController.TransportControls controls = controller.getTransportControls();
+    boolean playing = playing(playbackState);
+    if (type == 0 && allows(PlaybackState.ACTION_SKIP_TO_PREVIOUS)) controls.skipToPrevious();
+    else if (type == 2 && allows(PlaybackState.ACTION_SKIP_TO_NEXT)) controls.skipToNext();
+    else if (type == 1
+        && allows(
+            (playing ? PlaybackState.ACTION_PAUSE : PlaybackState.ACTION_PLAY)
+                | PlaybackState.ACTION_PLAY_PAUSE)) {
+      if (playing) controls.pause();
+      else controls.play();
+    }
+    sound("select");
+  }
+
+  private void expanded() {
+    heading("再生", "さいせい", "Playback");
+    FrameLayout artwork = new FrameLayout(this);
+    artwork.setBackground(surface(false, 17));
+    artwork.setClipToOutline(true);
+    expandedGlyph = text("音", 76, accent);
+    expandedGlyph.setGravity(Gravity.CENTER);
+    artwork.addView(expandedGlyph, new FrameLayout.LayoutParams(-1, -1));
+    expandedArt = new ImageView(this);
+    expandedArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
+    artwork.addView(expandedArt, new FrameLayout.LayoutParams(-1, -1));
+    body.addView(
+        artwork, lp(-1, getResources().getConfiguration().screenHeightDp < 480 ? 112 : 175));
+    gap(body, 14);
+    expandedTitle = text("", 23, fg);
+    body.addView(expandedTitle, lp(-1, -2));
+    expandedArtist = text("", 15, muted);
+    body.addView(expandedArtist, lp(-1, -2));
+    gap(body, 10);
+    actionRow(
+        body,
+        "音",
+        "アプリを開く",
+        "アプリをひらく",
+        "Open the currently playing app",
+        this::openPlayingApp);
+    actionRow(
+        body,
+        "戻",
+        "戻る",
+        "もどる",
+        "Close player",
+        () -> {
+          expanding = false;
+          render();
+        });
+  }
+
+  private void mediaSettings() {
+    try {
+      startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+    } catch (ActivityNotFoundException unsupported) {
+      toast("通知へのアクセス設定を開けません");
+    }
+  }
+
+  private void playbackSettings() {
+    if (page.equals("settings")) lastHomePermissionState = permissionState();
+    if (settingsTopic != 5) section("再生", "さいせい");
+    LinearLayout card = col();
+    card.setBackground(menuSurface(14));
+    card.setPadding(dp(12), dp(5), dp(12), dp(8));
+    permissionRow(card, "通", "通知へのアクセス", "つうちへのアクセス",
+        "Optional notification access for the playback dock. Open Android settings to change it.",
+        notificationAccess() ? "許可済み" : "未許可・任意", this::mediaSettings)
+        .setTag(SettingsSearchTarget.PLAYBACK_ACCESS.tag());
+    body.addView(card, lp(-1, -2));
+    gap(body, 12);
+    toggle(body, "波打つ再生バー", "なみうつさいせいバー",
+        "Show a glowing wave on the played portion, including while paused if animations are enabled.",
+        MEDIA_WAVE, false, this::updateAmbientMotion);
+    toggle(body, "ミニビジュアライザー", "",
+        "Show the tiny animated bars beside the track title. This does not affect the progress wave.",
+        MEDIA_VISUALIZER, true, this::updateAmbientMotion);
+    if (pixelStyle()) {
+      toggle(body, "ジャケットをドット絵に", "ジャケットをドットえに",
+          "Show album covers in pixel art while using the 16 × 16 typeface.",
+          MEDIA_PIXEL_ART, false, this::updateMediaArtwork);
+    } else {
+      gap(body, 10);
+      settingsLabel("ドットの書体で使えます", "ドットのしょたいでつかえます",
+          "The album-cover pixel effect is available with the 16 × 16 typeface.");
+    }
+  }
+
+  private void releaseUiSounds() {
+    handler.removeCallbacks(releaseIdleSounds);
+    UiSounds retired = uiSounds;
+    uiSounds = null;
+    soundInitialized = false;
+    if (retired != null) optionalStartup("Close sounds", retired::close);
+  }
+
+  private void ensureUiSounds() {
+    if (soundInitialized || isDestroyed()) return;
+    soundInitialized = true;
+    optionalStartup("Sound effects", () -> uiSounds = new UiSounds(this));
+  }
+
+  private void cancelLauncherHaptics() {
+    handler.removeCallbacks(flushHaptic);
+    pendingHaptic = null;
+    if (launcherHaptics != null) launcherHaptics.cancel();
+  }
+
+  // Some commits run inside a generic button action. Keep the strongest cue in that turn.
+  private void queueHaptic(String cue) {
+    if (pressFeedback.captureHaptic(cue)) return;
+    int priority = LauncherHaptics.priority(cue);
+    if (!active || degraded || priority == 0 || !flag(LAUNCHER_HAPTICS, false)) return;
+    if (pendingHaptic == null) handler.post(flushHaptic);
+    else if (priority < LauncherHaptics.priority(pendingHaptic)) return;
+    pendingHaptic = cue;
+  }
+
+  private void sound(String name) {
+    if (pressFeedback.captureSound(name)) return;
+    queueHaptic(name); // Independent preference; a muted sound does not mute the matching haptic.
+    playUiSound(name);
+  }
+
+  private void performWithFeedback(String fallback, Runnable action) {
+    pressFeedback.begin(fallback);
+    try {
+      action.run();
+    } finally {
+      ActionFeedback.Cues cues = pressFeedback.finish();
+      if (cues != null) {
+        queueHaptic(cues.haptic);
+        playUiSound(cues.sound);
+      }
+    }
+  }
+
+  private void playUiSound(String name) {
+    if (name == null || name.isEmpty() || !flag("sounds", true)) return;
+    int volume = Math.max(0, Math.min(100, integer("volume", 65)));
+    if (volume == 0) return;
+    ensureUiSounds();
+    if (uiSounds != null)
+      optionalStartup("Play cue", () -> uiSounds.play(name, volume / 100f));
+  }
+
+  private int dialogueTop() {
+    return blend(well, hi, .25f);
+  }
+
+  private void scheduleReleaseNotes() {
+    scheduleSearchGestureTip();
+    if (!active || degraded || releaseNotesChecked) return;
+    handler.removeCallbacks(releaseNotesCheck);
+    handler.post(releaseNotesCheck);
+  }
+
+  private void scheduleSearchGestureTip() {
+    handler.removeCallbacks(searchGestureTipCheck);
+    if (active && !degraded && page.equals("home") && !expanding
+        && !flag(SearchGestureTip.HANDLED, false))
+      handler.postDelayed(searchGestureTipCheck, SearchGestureTip.QUIET_MS);
+  }
+
+  private void markSearchGestureTipHandled() {
+    handler.removeCallbacks(searchGestureTipCheck);
+    if (!flag(SearchGestureTip.HANDLED, false)) put(SearchGestureTip.HANDLED, true);
+  }
+
+  private void showSearchGestureTip() {
+    // Wait until patch notes and other prompts are finished, and never take over mid-interaction.
+    boolean homeReady = active && !degraded && releaseNotesChecked && page.equals("home")
+        && !editing && !expanding && !touchInProgress && !isFinishing() && !isDestroyed()
+        && root != null && root.isAttachedToWindow() && hasWindowFocus()
+        && !(getCurrentFocus() instanceof EditText) && !LauncherDialog.isShowing(this);
+    android.view.accessibility.AccessibilityManager manager =
+        getSystemService(android.view.accessibility.AccessibilityManager.class);
+    if (!SearchGestureTip.shouldOffer(flag(SearchGestureTip.HANDLED, false),
+        homeReady, manager != null && manager.isTouchExplorationEnabled())) return;
+    optionalStartup("Search gesture tip", () -> {
+      LauncherDialog tip = showConsole(dialogBuilder().setMessage(SearchGestureTip.GESTURES)
+          .inspectActions(null).inspectHeading(null).setPositiveButton("Got it", null), "検索 · Search");
+      if (tip.isPresented()) markSearchGestureTipHandled();
+    });
+  }
+
+  private void showReleaseNotesIfNeeded() {
+    if (!active || degraded || releaseNotesChecked || isFinishing() || isDestroyed()
+        || root == null || !root.isAttachedToWindow() || !hasWindowFocus() || touchInProgress
+        || getCurrentFocus() instanceof EditText || LauncherDialog.isShowing(this)) return;
+    try {
+      PackageInfo installed = getPackageManager().getPackageInfo(getPackageName(), 0);
+      long versionCode = installed.getLongVersionCode();
+      SharedPreferences local = getSharedPreferences(ReleaseNotes.PREFS, MODE_PRIVATE);
+      if (!ReleaseNotes.shouldShow(versionCode, local.getLong(ReleaseNotes.HANDLED_VERSION, 0L),
+          local.getBoolean(ReleaseNotes.SHOW_AUTOMATICALLY, true))) {
+        releaseNotesChecked = true;
+        return;
+      }
+      String notes;
+      try (java.io.Reader asset = new java.io.InputStreamReader(
+          getAssets().open(ReleaseNotes.ASSET), java.nio.charset.StandardCharsets.UTF_8)) {
+        notes = ReleaseNotes.read(asset, installed.versionName);
+      }
+      if (notes.isEmpty()) {
+        releaseNotesChecked = true;
+        return;
+      }
+      CheckBox hideFuture = new CheckBox(this);
+      hideFuture.setText("Don't show patch notes after future updates");
+      hideFuture.setMinHeight(dp(48));
+      hideFuture.setOnCheckedChangeListener((view, checked) ->
+          local.edit().putBoolean(ReleaseNotes.SHOW_AUTOMATICALLY, !checked).apply());
+      LauncherDialog popup = showConsole(dialogBuilder().setMessage(notes).setView(hideFuture).pinActions()
+          .inspectActions(null).inspectHeading(null).setPositiveButton("Got it", null),
+          "What's New in Hikoboshi " + installed.versionName);
+      if (popup.isPresented()) {
+        releaseNotesChecked = true;
+        local.edit().putLong(ReleaseNotes.HANDLED_VERSION, versionCode).apply();
+      }
+    } catch (java.io.IOException | PackageManager.NameNotFoundException | RuntimeException failure) {
+      releaseNotesChecked = true;
+      android.util.Log.w(LOG_TAG, "Release notes unavailable", failure);
+    }
+  }
+
+  private LauncherDialog.Builder dialogBuilder() {
+    return new LauncherDialog.Builder(this, root, () -> handler.post(() -> {
+      renderAppCatalogIfNeeded();
+      scheduleReleaseNotes();
+    }))
+        .setTypeface(uiTypeface).setNeonOutline(!lightNavigation).setActionFeedback(this::queueHaptic)
+        .inspectActions(this::inspectMenuAction).inspectHeading(this::inspectDialogHeading);
+  }
+
+  private void inspectDialogHeading(View heading, CharSequence label) {
+    switch (label.toString()) {
+      case "編集": explainLabel(heading, "編集", "へんしゅう", "Edit this app’s name, reading, or shortcut."); break;
+      case "アプリの名前": explainLabel(heading, "アプリの名前", "アプリのなまえ", "App name"); break;
+      case "辞書": explainLabel(heading, "辞書", "じしょ", "Dictionary"); break;
+      case "学ぶ": explainLabel(heading, "学ぶ", "まなぶ", "Study apps"); break;
+      case "読む": explainLabel(heading, "読む", "よむ", "Reading apps"); break;
+      case "アンキへ書き出す":
+        explainLabel(heading, "アンキへ書き出す", "アンキへかきだす", "Export to Anki"); break;
+      case "バックアップを復元":
+        explainLabel(heading, "バックアップを復元", "バックアップをふくげん", "Restore a backup"); break;
+      case "ご挨拶 · Greeting":
+        explainLabel(heading, "ご挨拶", "ごあいさつ", "Greeting"); break;
+      case "彦星 · 使い方":
+        explainLabel(heading, "使い方", "つかいかた", "How to use Hikoboshi"); break;
+      default: break;
+    }
+  }
+
+  private void inspectMenuAction(View option, CharSequence label) {
+    MenuOptionGlossary.Entry help = MenuOptionGlossary.lookup(label);
+    if (help != null) inspectSetting(option, label.toString(), help.reading, help.english);
+  }
+
+  private TextView inspectableMenuButton(String japanese, String reading, String english, Runnable tap) {
+    return explainLabel(button(japanese, reading, english, tap), japanese, reading, english);
+  }
+
+  private LauncherDialog showConsole(LauncherDialog.Builder builder, String title) {
+    return builder.setTitle(title).create().show(dialogueTop(), well, edge, fg, accent, motion());
+  }
+
+  private void definition(View anchor, String k, String r, String m) {
+    if (k == null || k.isEmpty()) return;
+    if (r == null) r = "";
+    Lexicon.Word word = Lexicon.get(k);
+    if (m != null && !m.isEmpty() && !m.equals(k)) {
+      if (!r.isEmpty() && word == null) word = new Lexicon.Word(k, r, m, "");
+    } else if (word != null) {
+      m = word.meaning;
+    }
+    definition(anchor, k, r, m, word);
+  }
+
+  private void definition(View anchor, Lexicon.Word w) {
+    definition(anchor, w, null);
+  }
+
+  private void definition(View anchor, Lexicon.Word w, Runnable savedStateChanged) {
+    definition(anchor, w.kanji, w.kana, w.meaning, w, savedStateChanged, true);
+  }
+
+  private void definition(View anchor, String k, String r, String m, Lexicon.Word word) {
+    definition(anchor, k, r, m, word, null, false);
+  }
+
+  private void definition(View anchor, String k, String r, String m, Lexicon.Word word,
+      Runnable savedStateChanged, boolean copyWord) {
+    definition(anchor, k, r, m, word, savedStateChanged, copyWord, false);
+  }
+
+  private void definition(View anchor, String k, String r, String m, Lexicon.Word word,
+      Runnable savedStateChanged, boolean copyWord, boolean quickReview) {
+    if (anchor == null || !anchor.isAttachedToWindow() || k == null) return;
+    if (r == null) r = "";
+    LinearLayout panel = col();
+    panel.setPadding(dp(23), dp(6), dp(23), dp(12));
+    if (!r.isEmpty() && !r.equals(k)) panel.addView(text(r, 15, accent));
+    panel.addView(text(k, 26, fg));
+    boolean already = word != null && savedWords.isSaved(word);
+    if (already) {
+      gap(panel, 6);
+      TextView saved;
+      if (copyWord && !quickReview) {
+        saved = button("保存済み", "ほぞんずみ", "Find this word in Saved Words",
+            () -> jumpToSavedWord(word));
+        saved.setText("✓ " + show("保存済み", "ほぞんずみ") + " ›");
+        saved.setContentDescription("保存済み · Find this exact word in Saved Words");
+        inspectSetting(saved, "保存済み", "ほぞんずみ", "Already saved. Tap to find this word in Saved Words.");
+      } else {
+        saved = glossText("✓ 保存済み", "ほぞんずみ", "Already in Saved Words.", 13, accent);
+        saved.setContentDescription("保存済み · Already in Saved Words");
+      }
+      panel.addView(saved, lp(-1, -2));
+    }
+    gap(panel, 8);
+    if (m != null) panel.addView(text(m, 16, fg));
+    if (word != null && !word.example.isEmpty()) {
+      gap(panel, 9);
+      panel.addView(text(annotate(word.example), 16, muted));
+    }
+    if (copyWord) addWordCopyActions(panel, k, r);
+    ScrollView box = new ScrollView(this);
+    box.setFillViewport(true);
+    box.addView(panel);
+    LauncherDialog.Builder dialog = dialogBuilder().returnFocusTo(anchor).allowNested().setView(box)
+        .setNegativeButton("閉じる", null);
+    // The Close button in a meaning-only sheet only closes, so help never recurses into itself.
+    if (word == null) dialog.inspectActions(null).inspectHeading(null);
+    if (word != null) {
+      if (!quickReview) dialog.setPositiveButton(already ? "保存を解除" : "保存", (d, which) -> {
+        if (savedWords.set(word, !already)) {
+          sound("complete");
+          toast(already ? "保存を解除しました" : "保存しました");
+        }
+        if (page.equals("vocab")) render();
+        else if (savedStateChanged != null) savedStateChanged.run();
+      });
+      String key = word.kanji + "|" + word.kana;
+      boolean familiar = known(key);
+      dialog.setNeutralButton(familiar ? "読みを表示" : "読める", (d, which) -> {
+        Set<String> keys = new HashSet<>(stringSet("known", Collections.emptySet()));
+        if (familiar) keys.remove(key);
+        else keys.add(key);
+        prefs.edit().putStringSet("known", keys).apply();
+        sound("complete");
+        if (!quickReview) render();
+      });
+    }
+    showConsole(dialog, word == null ? "ことばの案内" : "辞書");
+  }
+
+  private void addWordCopyActions(LinearLayout panel, String spelling, String reading) {
+    gap(panel, 12);
+    boolean separateReading = !reading.isEmpty() && !reading.equals(spelling);
+    boolean sideBySide = separateReading && contentWidth() >= 320
+        && getResources().getConfiguration().fontScale < 1.25f;
+    LinearLayout actions = sideBySide ? row() : col();
+    actions.addView(wordCopyButton("単語をコピー", "たんごをコピー", "Copy Japanese word", spelling),
+        sideBySide ? new LinearLayout.LayoutParams(0, -2, 1f) : lp(-1, -2));
+    if (separateReading) {
+      gap(actions, 6);
+      actions.addView(wordCopyButton("読みをコピー", "よみをコピー", "Copy Japanese reading", reading),
+          sideBySide ? new LinearLayout.LayoutParams(0, -2, 1f) : lp(-1, -2));
+    }
+    panel.addView(actions, lp(-1, -2));
+  }
+
+  private TextView wordCopyButton(String title, String reading, String english, String value) {
+    TextView copy = button(title, reading, english, () -> copyWordText(english, value));
+    copy.setContentDescription(title + " · " + english);
+    return inspectSetting(copy, title, reading, english + " to the clipboard.");
+  }
+
+  private void copyWordText(String label, String value) {
+    try {
+      android.content.ClipboardManager clipboard = getSystemService(android.content.ClipboardManager.class);
+      if (clipboard != null) {
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, value));
+        sound("complete");
+        // Android 13 and later already display a system preview on clipboard writes.
+        if (Build.VERSION.SDK_INT < 33) toast("コピーしました · Copied");
+        return;
+      }
+    } catch (SecurityException | IllegalStateException unavailable) {
+      // A device policy or a lost window may make the clipboard unavailable.
+    }
+    toast("コピーできませんでした · Couldn't copy");
+  }
+
+  private boolean known(String key) {
+    return stringSet("known", Collections.emptySet()).contains(key);
+  }
+
+  private void toast(String text) {
+    Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+  }
+
+  private void wordRow(LinearLayout parent, Lexicon.Word w, boolean initial) {
+    wordRow(parent, w, initial, null, null);
+  }
+
+  private View wordRow(LinearLayout parent, Lexicon.Word w, boolean initial, Set<String> stars,
+      java.util.function.Consumer<Boolean> onStarChanged) {
+    LinearLayout line = row();
+    line.setGravity(Gravity.CENTER_VERTICAL);
+    LinearLayout info = label(w.kanji, w.kana, 19);
+    TextView meaning = text(w.meaning, 13, muted);
+    meaning.setMaxLines(2);
+    meaning.setEllipsize(TextUtils.TruncateAt.END);
+    info.addView(meaning, lp(-1, -2));
+    line.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
+    if (stars != null) {
+      // On Saved Words, membership is already implied. Leave room for the word and its star.
+      String description = w.kanji + (w.kana.isEmpty() || w.kana.equals(w.kanji) ? "" : " · " + w.kana)
+          + (w.meaning.isEmpty() ? "" : " · " + w.meaning);
+      String state = "保存済み · Saved word";
+      if (Build.VERSION.SDK_INT >= 30) {
+        info.setContentDescription(description);
+        info.setStateDescription(state);
+      } else info.setContentDescription(description + " · " + state);
+      TextView star = fitText("", 20, 14, 1, fg);
+      star.setGravity(Gravity.CENTER);
+      String identity = SavedWordIndex.starIdentity(w);
+      press(star, () -> {
+        boolean select = !stars.contains(identity);
+        if (!savedWords.setStarred(w, select)) return;
+        sound("complete");
+        if (select) stars.add(identity);
+        else stars.remove(identity);
+        if (reviewStarredOnly && !select) render();
+        else {
+          updateWordStar(star, w, select);
+          if (onStarChanged != null) onStarChanged.accept(select);
+        }
+      }, "", null, null, null);
+      updateWordStar(star, w, stars.contains(identity));
+      LinearLayout.LayoutParams starBounds = lp(48, 48);
+      starBounds.setMarginStart(dp(6));
+      line.addView(star, starBounds);
+    }
+    TextView save = stars == null ? createWordSaveControl(w, initial) : null;
+    if (save != null) {
+      LinearLayout.LayoutParams saveBounds = lp(48, 48);
+      saveBounds.setMarginStart(dp(6));
+      line.addView(save, saveBounds);
+    }
+    line.setPadding(0, dp(8), 0, dp(8));
+    Runnable showWord = () -> definition(info, w, () -> {
+      if (save != null && save.isAttachedToWindow())
+        updateWordSaveControl(save, w, savedWords.isSaved(w));
+    });
+    press(info, showWord, "open", null, null, null);
+    setExamine(info,
+        v -> {
+          showWord.run();
+          return true;
+        });
+    parent.addView(line, lp(-1, -2));
+    separator(parent);
+    return info;
+  }
+
+  private void updateWordStar(TextView star, Lexicon.Word word, boolean selected) {
+    String japanese = selected ? "復習から外す" : "復習に追加";
+    String reading = selected ? "ふくしゅうからはずす" : "ふくしゅうについか";
+    String english = selected ? "Starred for review. Remove star." : "Star for review";
+    star.setText(selected ? "★" : "☆");
+    star.setSelected(selected);
+    star.setTextColor(selected ? accent : muted);
+    star.setBackground(selected ? selectedPlate() : utilityPlate(false));
+    star.setContentDescription(word.kanji + " · " + japanese + " · " + english);
+    inspectSetting(star, japanese, reading, english);
+  }
+
+  private TextView createWordSaveControl(Lexicon.Word word, boolean saved) {
+    TextView save = fitText("", 13, 10, 1, fg);
+    save.setGravity(Gravity.CENTER);
+    press(save, () -> {}, "", null, null, null);
+    updateWordSaveControl(save, word, saved);
+    return save;
+  }
+
+  private void updateWordSaveControl(TextView save, Lexicon.Word word, boolean saved) {
+    String japanese = saved ? "保存済み" : "保存";
+    String reading = saved ? "ほぞんずみ" : "ほぞん";
+    String english = saved ? "Already saved. Open the word's definition to remove it." : "Save word";
+    save.setText(saved ? "✓" : show("保存", "ほぞん"));
+    // A check is a status, not a hidden remove control.
+    save.setOnClickListener(saved ? null : v -> {
+      if (savedWords.set(word, true)) sound("complete");
+      updateWordSaveControl(save, word, savedWords.isSaved(word));
+    });
+    save.setClickable(!saved);
+    save.setBackground(saved ? null : utilityPlate(true));
+    save.setTextColor(saved ? accent : fg);
+    save.setContentDescription(word.kanji + " · " + japanese + " · " + english);
+    inspectSetting(save, japanese, reading, english);
+  }
+
+  private void openQuickReview(View opener, List<Lexicon.Word> stars) {
+    List<Lexicon.Word> shuffled = new ArrayList<>(stars);
+    Collections.shuffle(shuffled);
+    SavedWordIndex.QuickReview session = new SavedWordIndex.QuickReview(shuffled);
+    if (session.total == 0) return;
+    sound("open");
+    LinearLayout panel = col(), card = col();
+    TextView progress = text("", 14, muted);
+    progress.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    panel.addView(progress, lp(-1, -2));
+    gap(panel, 9);
+    panel.addView(card, lp(-1, -2));
+    drawQuickReviewCard(card, progress, session);
+    showConsole(dialogBuilder().returnFocusTo(opener).setView(panel)
+        .setNegativeButton("閉じる", null), "1分復習 · Quick review");
+  }
+
+  private void drawQuickReviewCard(LinearLayout card, TextView progress, SavedWordIndex.QuickReview session) {
+    card.removeAllViews();
+    Lexicon.Word word = session.current();
+    progress.setText(session.completed() + " / " + session.total + " 語 完了");
+    progress.setContentDescription(session.completed() + " of " + session.total + " words complete");
+    if (word == null) {
+      TextView summary = text("覚えた " + session.gotIt() + " 語\n要復習 " + session.needsPractice() + " 語", 20, fg);
+      summary.setContentDescription("Review complete. Got it: " + session.gotIt()
+          + ". Still to review: " + session.needsPractice() + ".");
+      card.addView(summary, lp(-1, -2));
+      return;
+    }
+    TextView prompt = text(word.kanji, 27, fg);
+    prompt.setAccessibilityHeading(true);
+    card.addView(prompt, lp(-1, -2));
+    gap(card, 8);
+    if (!session.revealed()) {
+      card.addView(settingsButton("答えを見る", "こたえをみる", "Reveal the reading and meaning", () -> {
+        if (session.reveal()) drawQuickReviewCard(card, progress, session);
+      }), lp(-1, -2));
+    } else {
+      for (String answer : SavedWordIndex.reviewAnswer(word, true))
+        card.addView(text(answer, 16, fg), lp(-1, -2));
+      gap(card, 10);
+      card.addView(settingsButton("もう一度", "もういちど", "Again. See this word once more in the session.",
+          () -> rateQuickReview(card, progress, session, false)), lp(-1, -2));
+      gap(card, 6);
+      card.addView(settingsButton("覚えた", "おぼえた", "Got it. Finish this word for this session.",
+          () -> rateQuickReview(card, progress, session, true)), lp(-1, -2));
+    }
+    gap(card, 6);
+    TextView details = settingsButton("詳細", "しょうさい", "Open the full definition and answer", () -> {});
+    details.setOnClickListener(v -> {
+      sound("open");
+      definition(v, word.kanji, word.kana, word.meaning, word, null, true, true);
+    });
+    card.addView(details, lp(-1, -2));
+  }
+
+  private void rateQuickReview(LinearLayout card, TextView progress, SavedWordIndex.QuickReview session,
+      boolean remembered) {
+    if (!session.rate(remembered)) return;
+    drawQuickReviewCard(card, progress, session);
+    ViewParent ancestor = card.getParent();
+    while (ancestor instanceof View && !(ancestor instanceof ScrollView)) ancestor = ancestor.getParent();
+    if (ancestor instanceof ScrollView) ((ScrollView) ancestor).scrollTo(0, 0);
+  }
+
+  private boolean reviewStarredOnly;
+  private String savedWordsQuery = "";
+  private static final String SAVED_WORD_SEARCH_FIELD = "savedWordsSearch";
+  private final Set<String> revealedReviewWords = new HashSet<>();
+  private String pendingSavedWordJump;
+  private FrameLayout reviewStarUndoHost;
+  private View reviewStarUndoNotice;
+  private ReviewStarUndo pendingReviewStarUndo;
+  private final Runnable expireReviewStarUndo = this::clearReviewStarUndo;
+
+  private static final class ReviewStarUndo {
+    final Lexicon.Word word;
+    final long expiresAt;
+    final boolean revealed;
+    boolean announce = true;
+    ReviewStarUndo(Lexicon.Word word, long expiresAt, boolean revealed) {
+      this.word = word;
+      this.expiresAt = expiresAt;
+      this.revealed = revealed;
+    }
+  }
+
+  private void offerReviewStarUndo(Lexicon.Word word, boolean revealed) {
+    clearReviewStarUndo();
+    android.view.accessibility.AccessibilityManager manager =
+        getSystemService(android.view.accessibility.AccessibilityManager.class);
+    int duration = manager == null ? 5500 : manager.getRecommendedTimeoutMillis(5500,
+        android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT
+            | android.view.accessibility.AccessibilityManager.FLAG_CONTENT_CONTROLS);
+    pendingReviewStarUndo = new ReviewStarUndo(word, SystemClock.uptimeMillis() + duration, revealed);
+    handler.postDelayed(expireReviewStarUndo, duration);
+  }
+
+  private void clearReviewStarUndo() {
+    handler.removeCallbacks(expireReviewStarUndo);
+    if (reviewStarUndoNotice != null && reviewStarUndoNotice.getParent() instanceof ViewGroup)
+      ((ViewGroup) reviewStarUndoNotice.getParent()).removeView(reviewStarUndoNotice);
+    reviewStarUndoNotice = null;
+    pendingReviewStarUndo = null;
+  }
+
+  private void restoreReviewStar(ReviewStarUndo undo) {
+    if (pendingReviewStarUndo != undo || SystemClock.uptimeMillis() >= undo.expiresAt) return;
+    clearReviewStarUndo();
+    // setStarred checks the live saved collection by exact spelling and reading. It never saves.
+    if (savedWords.setStarred(undo.word, true)) {
+      if (undo.revealed) revealedReviewWords.add(SavedWordIndex.starIdentity(undo.word));
+      sound("complete");
+      render(); // Normal same-page scroll retention, without jumping the user's viewport.
+    } else if (!savedWords.isSaved(undo.word)) {
+      toast("その言葉は保存されていません · This word is no longer saved");
+    }
+  }
+
+  private void showReviewStarUndo() {
+    ReviewStarUndo undo = pendingReviewStarUndo;
+    if (undo == null || reviewStarUndoHost == null) return;
+    if (!reviewStarredOnly || SystemClock.uptimeMillis() >= undo.expiresAt) {
+      clearReviewStarUndo();
+      return;
+    }
+    LinearLayout notice = row();
+    notice.setGravity(Gravity.CENTER_VERTICAL);
+    notice.setClickable(true); // Do not also tap a review item behind the notice.
+    notice.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    notice.setPadding(dp(12), dp(4), dp(4), dp(4));
+    notice.setBackground(menuSurface(12));
+    notice.setElevation(dp(3));
+    TextView message = fitText("", 14, 10, 2, fg);
+    notice.addView(message, new LinearLayout.LayoutParams(0, -1, 1f));
+    gap(notice, 6);
+    TextView action = fitText(show("元に戻す", "もとにもどす"), 14, 10, 1, fg);
+    action.setGravity(Gravity.CENTER);
+    action.setBackground(controlSurface(utilityPlate(true)));
+    action.setContentDescription("元に戻す · Undo removing the review star for " + undo.word.kanji);
+    press(action, () -> restoreReviewStar(undo), "", null, null, null);
+    inspectSetting(action, "元に戻す", "もとにもどす", "Restore this word's review star.");
+    notice.addView(action, lp(82, 48));
+    FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(
+        dp(contentWidth() - 2 * gutter()), dp(56), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+    position.bottomMargin = dp(6);
+    reviewStarUndoHost.addView(notice, position);
+    reviewStarUndoNotice = notice;
+    String caption = undo.word.kanji + " · " + show("復習から外しました", "ふくしゅうからはずしました");
+    if (!undo.announce) message.setText(caption);
+    else message.post(() -> {
+      if (pendingReviewStarUndo != undo || reviewStarUndoNotice != notice || !message.isAttachedToWindow())
+        return;
+      message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+      message.setText(caption);
+      undo.announce = false;
+    });
+  }
+
+  private View reviewWordRow(LinearLayout parent, Lexicon.Word word, Set<String> stars) {
+    String identity = SavedWordIndex.starIdentity(word);
+    LinearLayout card = col();
+    card.setPadding(0, dp(7), 0, dp(7));
+    LinearLayout header = row();
+    header.setGravity(Gravity.CENTER_VERTICAL);
+    TextView prompt = fitText(word.kanji, 20, 12, 2, fg);
+    prompt.setMinHeight(dp(48));
+    prompt.setGravity(Gravity.CENTER_VERTICAL);
+    LinearLayout answers = col();
+    answers.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    Runnable update = () -> {
+      boolean revealed = revealedReviewWords.contains(identity);
+      prompt.setSelected(revealed);
+      String state = revealed ? "答えを表示中 · Answer shown" : "答えは非表示 · Answer hidden";
+      String action = revealed ? "答えを隠す · Hide answer" : "答えを見る · Reveal answer";
+      prompt.setContentDescription(word.kanji + " · " + action
+          + (Build.VERSION.SDK_INT < 30 ? " · " + state : ""));
+      if (Build.VERSION.SDK_INT >= 30) prompt.setStateDescription(state);
+      answers.removeAllViews();
+      for (String answer : SavedWordIndex.reviewAnswer(word, revealed))
+        answers.addView(text(answer, 15, fg), lp(-1, -2));
+      answers.setVisibility(revealed ? View.VISIBLE : View.GONE);
+    };
+    press(prompt, () -> {
+      if (!revealedReviewWords.add(identity)) revealedReviewWords.remove(identity);
+      update.run();
+    }, "select", null, null, null);
+    header.addView(prompt, new LinearLayout.LayoutParams(0, -2, 1f));
+    TextView details = fitText(show("詳細", "しょうさい"), 13, 10, 1, fg);
+    details.setGravity(Gravity.CENTER);
+    details.setBackground(utilityPlate(true));
+    details.setContentDescription(word.kanji + " · 詳細 · Open full definition");
+    press(details, () -> definition(details, word), "open", null, null, null);
+    inspectSetting(details, "詳細", "しょうさい", "Open the full definition, including the answer.");
+    gap(header, 6);
+    header.addView(details, lp(52, 48));
+    TextView star = fitText("", 20, 14, 1, fg);
+    star.setGravity(Gravity.CENTER);
+    press(star, () -> {
+      if (!savedWords.setStarred(word, false)) return;
+      stars.remove(identity);
+      offerReviewStarUndo(word, revealedReviewWords.remove(identity));
+      sound("complete");
+      render();
+    }, "", null, null, null);
+    updateWordStar(star, word, true);
+    gap(header, 6);
+    header.addView(star, lp(48, 48));
+    card.addView(header, lp(-1, -2));
+    card.addView(answers, lp(-1, -2));
+    update.run();
+    parent.addView(card, lp(-1, -2));
+    separator(parent);
+    return prompt;
+  }
+
+  private void jumpToSavedWord(Lexicon.Word word) {
+    if (!savedWords.isSaved(word)) {
+      toast("見つかりませんでした · This word is no longer saved");
+      return;
+    }
+    reviewStarredOnly = SavedWordIndex.keepReviewFilterForJump(reviewStarredOnly, savedWords.stars(), word);
+    if (!SavedWordIndex.matchesSearch(word, savedWordsQuery)) savedWordsQuery = "";
+    pendingSavedWordJump = SavedWordIndex.identity(word);
+    // Same-page navigation would otherwise be a no-op; rendering dismisses the in-app sheet.
+    if (page.equals("vocab") && !expanding) render();
+    else go("vocab", "navigate");
+    pendingSavedWordJump = null;
+  }
+
+  private void revealSavedWordLocation(View target) {
+    ScrollView viewport = scroll;
+    View group = body;
+    View container = target;
+    while (container.getParent() != group && container.getParent() instanceof View)
+      container = (View) container.getParent();
+    View row = container;
+    if (viewport == null || row.getParent() != group) return;
+    ViewTreeObserver observer = viewport.getViewTreeObserver();
+    observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+      @Override public boolean onPreDraw() {
+        viewport.getViewTreeObserver().removeOnPreDrawListener(this);
+        if (viewport != scroll || !row.isAttachedToWindow() || !page.equals("vocab")
+            || LauncherDialog.isShowing(MainActivity.this)) return true;
+        int height = viewport.getHeight() - viewport.getPaddingTop() - viewport.getPaddingBottom();
+        int desired = row.getTop() - Math.max(dp(6), (height - row.getHeight()) / 2);
+        viewport.scrollTo(0, KanaJump.clamp(desired, group.getHeight(), height));
+        Drawable original = row.getBackground();
+        GradientDrawable outline = flat(Color.TRANSPARENT, 10);
+        outline.setStroke(dp(2), accent);
+        row.setBackground(outline);
+        row.postDelayed(() -> {
+          if (row.getBackground() == outline) row.setBackground(original);
+        }, 1400L);
+        android.view.accessibility.AccessibilityManager manager =
+            getSystemService(android.view.accessibility.AccessibilityManager.class);
+        if (manager != null && manager.isTouchExplorationEnabled())
+          target.performAccessibilityAction(
+              android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+        return true;
+      }
+    });
+  }
+
+  private void openStory() {
+    storyEnglishVisible = false;
+    go("story", "open");
+  }
+
+  private void storyPage() {
+    int index = SerialStory.bookmarked(get(SerialStory.BOOKMARK, ""));
+    SerialStory.Episode episode = SerialStory.episode(index);
+    boolean readings = flag(SerialStory.READINGS, false);
+    body.addView(button("ホームに戻る", "ホームにもどる", "Back to Home",
+        () -> go("home", "back")), lp(-1, -2));
+    gap(body, 12);
+    heading(SerialStory.TITLE, SerialStory.READING, SerialStory.ENGLISH);
+    TextView bookmark = glossText("しおり · " + (index + 1) + " / " + SerialStory.count(), "",
+        "Bookmark: episode " + (index + 1) + " of " + SerialStory.count()
+            + ". Your place is saved on this device.", 13, muted);
+    body.addView(bookmark, lp(-1, -2));
+    gap(body, 8);
+    heading(episode.title, episode.reading, episode.englishTitle);
+    ArrayList<View> kanaLines = new ArrayList<>(episode.size());
+    ArrayList<View> englishLines = new ArrayList<>(episode.size() + 1);
+    LinearLayout aids = readingPlate();
+    settingsSwitch(aids, "読み方を表示", "よみかたをひょうじ",
+        "Show kana readings beneath the Japanese lines.", readings, enabled -> {
+          put(SerialStory.READINGS, enabled);
+          setReadingAidVisibility(kanaLines, enabled);
+        });
+    separator(aids);
+    settingsSwitch(aids, "英訳を表示", "えいやくをひょうじ",
+        "Show each line’s English translation and the chapter’s study note.",
+        storyEnglishVisible, enabled -> {
+          storyEnglishVisible = enabled;
+          setReadingAidVisibility(englishLines, enabled);
+        });
+    body.addView(aids, lp(-1, -2));
+    gap(body, 10);
+    body.addView(glossText("単語をタップして調べる", "たんごをタップしてしらべる",
+        "Tap a word to look it up, or select it and choose Dictionary.", 13, muted), lp(-1, -2));
+    gap(body, 9);
+    LinearLayout prose = readingPlate();
+    for (int i = 0; i < episode.size(); i++) {
+      SerialStory.Line line = episode.line(i);
+      if (i > 0) {
+        gap(prose, 10);
+        separator(prose);
+        gap(prose, 10);
+      }
+      ReaderPassage original = new ReaderPassage();
+      original.setText(line.japanese);
+      TextView status = text("", 13, muted);
+      status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+      status.setVisibility(View.GONE);
+      bindPassageExamine(original, status, line.japanese, Collections.emptyList());
+      prose.addView(original, lp(-1, -2));
+      prose.addView(status, lp(-1, -2));
+      TextView kana = text(line.kana, 14, muted);
+      kana.setTextLocale(Locale.JAPANESE);
+      kana.setPadding(0, dp(5), 0, 0);
+      kanaLines.add(kana);
+      prose.addView(kana, lp(-1, -2));
+      TextView translation = text(line.english, 15, fg);
+      translation.setTextLocale(Locale.ENGLISH);
+      translation.setPadding(0, dp(7), 0, 0);
+      englishLines.add(translation);
+      prose.addView(translation, lp(-1, -2));
+    }
+    body.addView(prose, lp(-1, -2));
+    LinearLayout notePlate = readingPlate();
+    LinearLayout noteLabel = explainLabel(label("学習メモ", "がくしゅうメモ", 16),
+        "学習メモ", "がくしゅうメモ", "Study note");
+    noteLabel.setAccessibilityHeading(true);
+    notePlate.addView(noteLabel, lp(-1, -2));
+    gap(notePlate, 6);
+    TextView note = text(episode.note, 14, muted);
+    note.setTextLocale(Locale.ENGLISH);
+    notePlate.addView(note, lp(-1, -2));
+    LinearLayout noteGroup = col();
+    gap(noteGroup, 10);
+    noteGroup.addView(notePlate, lp(-1, -2));
+    englishLines.add(noteGroup);
+    body.addView(noteGroup, lp(-1, -2));
+    setReadingAidVisibility(kanaLines, readings);
+    setReadingAidVisibility(englishLines, storyEnglishVisible);
+
+    gap(body, 14);
+    LinearLayout chapters = row();
+    if (index > 0) chapters.addView(button("前の話", "まえのはなし", "Previous episode",
+        () -> turnStory(index - 1)), new LinearLayout.LayoutParams(0, -2, 1));
+    if (index + 1 < SerialStory.count()) {
+      if (index > 0) gap(chapters, 8);
+      chapters.addView(button("次の話", "つぎのはなし", "Next episode",
+          () -> turnStory(index + 1)), new LinearLayout.LayoutParams(0, -2, 1));
+    } else {
+      TextView continuation = glossText("つづく。", "つづく", "To be continued.", 15, accent);
+      continuation.setGravity(Gravity.CENTER);
+      chapters.addView(continuation, new LinearLayout.LayoutParams(0, -2, 1));
+    }
+    body.addView(chapters, lp(-1, -2));
+    gap(body, 14);
+    addReadingAppsAction();
+  }
+
+  private void setReadingAidVisibility(List<View> aids, boolean visible) {
+    for (View aid : aids) aid.setVisibility(visible ? View.VISIBLE : View.GONE);
+  }
+
+  private void turnStory(int index) {
+    if (index < 0 || index >= SerialStory.count()) return;
+    put(SerialStory.BOOKMARK, SerialStory.episode(index).id);
+    storyEnglishVisible = false;
+    if (scroll != null) scroll.scrollTo(0, 0);
+    render();
+  }
+
+  private void vocabPage(List<Lexicon.Word> allWords, List<Lexicon.Word> words, Set<String> stars) {
+    String jump = pendingSavedWordJump;
+    heading("ことば", "", "Words");
+    TextView toolsHeading = glossText("学習ツール", "がくしゅうつーる", "Study tools", 14, accent);
+    toolsHeading.setAccessibilityHeading(true);
+    toolsHeading.setContentDescription("学習ツール · Study tools");
+    body.addView(toolsHeading, lp(-1, -2));
+    gap(body, 7);
+
+    LinearLayout tools = col();
+    tools.setBackground(menuSurface(14));
+    tools.setPadding(dp(9), dp(8), dp(9), dp(8));
+    LinearLayout toolsTop = kotobaPairRow(), toolsBottom = kotobaPairRow();
+    TextView dictionary = kotobaControl("辞書", "じしょ", "Look up Japanese words offline",
+        () -> openWordTool("dictionary"));
+    TextView reader = kotobaControl("文章を読む", "ぶんしょうをよむ",
+        "Type or paste text into the offline Reader", () -> openWordTool("reader"));
+    TextView quick = kotobaControl("1分復習", "いっぷんふくしゅう",
+        "Review up to five starred words", () -> {});
+    quick.setOnClickListener(v -> {
+      List<Lexicon.Word> review = SavedWordIndex.starredWords(allWords, stars);
+      if (review.isEmpty()) {
+        sound("open");
+        showConsole(dialogBuilder().returnFocusTo(quick)
+            .setMessage("保存した言葉の☆を押すと、ここで復習できます。\n\nStar a saved word to practice it here.")
+            .setPositiveButton("閉じる", null), "1分復習 · Quick review");
+      } else openQuickReview(quick, review);
+    });
+    TextView export = kotobaControl("アンキへ書き出す", "アンキへかきだす",
+        "Export all saved words to Anki or TSV, regardless of the visible filter", this::exportWords);
+    // Keep the grid caption short; Examine and the sheet still identify Anki and TSV.
+    export.setText(show("書き出す", "かきだす"));
+    export.setEnabled(!allWords.isEmpty());
+    addKotobaPair(toolsTop, dictionary, reader);
+    addKotobaPair(toolsBottom, quick, export);
+    tools.addView(toolsTop, lp(-1, -2));
+    gap(tools, 6);
+    tools.addView(toolsBottom, lp(-1, -2));
+    body.addView(tools, lp(-1, -2));
+    gap(body, 15);
+
+    LinearLayout titleRow = row();
+    titleRow.setGravity(Gravity.CENTER_VERTICAL);
+    LinearLayout collection = explainLabel(label("保存した言葉", "ほぞんしたことば", 22),
+        "保存した言葉", "ほぞんしたことば", "Saved words");
+    collection.setAccessibilityHeading(true);
+    titleRow.addView(collection, new LinearLayout.LayoutParams(0, -2, 1f));
+    String totalMeaning = allWords.size() == 1 ? "1 saved word" : allWords.size() + " saved words";
+    TextView total = glossText(allWords.size() + "語", allWords.size() + "ご", totalMeaning, 14, accent);
+    total.setContentDescription(totalMeaning);
+    titleRow.addView(total, lp(-2, -2));
+    body.addView(titleRow, lp(-1, -2));
+    gap(body, 8);
+    if (allWords.isEmpty()) {
+      kotobaEmpty(body, "保存した言葉はまだありません。", "ほぞんしたことばはまだありません。",
+          "No saved words yet.", "辞書や文章で、言葉の意味を開いて「保存」を押してください。",
+          "じしょやぶんしょうで、ことばのいみをひらいて「ほぞん」をおしてください。",
+          "Open a word’s definition in Dictionary or Reader, then tap Save.");
+      return;
+    }
+
+    LinearLayout filters = kotobaPairRow();
+    TextView all = wordReviewFilter("すべて", "", "Show all saved words", false);
+    TextView starred = wordReviewFilter("復習", "ふくしゅう", "Show saved words starred for review", true);
+    addKotobaPair(filters, all, starred);
+    body.addView(filters, lp(-1, -2));
+    // Only the first display needs to reconcile counts with storage. The row callback refreshes
+    // the visible tab label using the single changed value, without rebuilding or moving the list.
+    int[] reviewCount = {reviewStarredOnly ? words.size() : SavedWordIndex.starredWords(allWords, stars).size()};
+    setWordFilterCount(all, false, allWords.size());
+    setWordFilterCount(starred, true, reviewCount[0]);
+    java.util.function.Consumer<Boolean> onStarChanged = isStarred -> {
+      reviewCount[0] += isStarred ? 1 : -1;
+      setWordFilterCount(starred, true, reviewCount[0]);
+    };
+    gap(body, 8);
+    if (words.isEmpty()) {
+      kotobaEmpty(body, "復習する言葉はまだありません。", "ふくしゅうすることばはまだありません。",
+          "No starred words yet.", "「すべて」で復習したい言葉の☆を押してください。",
+          "「すべて」でふくしゅうしたいことばのほしをおしてください。",
+          "In All, tap the star next to a word to practice it here.");
+      return;
+    }
+
+    LinearLayout searchRow = row();
+    searchRow.setGravity(Gravity.CENTER_VERTICAL);
+    EditText find = input("保存語を検索");
+    find.setTag(SAVED_WORD_SEARCH_FIELD);
+    find.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
+    find.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+    find.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+      @Override public void onInitializeAccessibilityNodeInfo(View host,
+          android.view.accessibility.AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfo(host, info);
+        info.setHintText("保存した言葉を検索 · Search saved words");
+      }
+    });
+    find.setText(savedWordsQuery);
+    find.setSelection(find.length());
+    searchRow.addView(find, new LinearLayout.LayoutParams(0, -2, 1f));
+    gap(searchRow, 6);
+    TextView clear = kotobaControl("×", "", "Clear saved-word search", () -> find.setText(""));
+    clear.setContentDescription("検索を消去 · Clear saved-word search");
+    searchRow.addView(clear, lp(48, 48));
+    body.addView(searchRow, lp(-1, -2));
+    gap(body, 6);
+
+    LinearLayout resultBar = row();
+    resultBar.setGravity(Gravity.CENTER_VERTICAL);
+    TextView count = text("", 13, muted);
+    count.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    resultBar.addView(count, new LinearLayout.LayoutParams(0, -2, 1f));
+    TextView order = kotobaControl("かな順", "かなじゅん", "Change saved-word sort order", () -> {});
+    order.setPadding(dp(10), dp(5), dp(10), dp(5));
+    resultBar.addView(order, lp(-2, -2));
+    body.addView(resultBar, lp(-1, -2));
+    gap(body, 4);
+    bindSavedWordSearch(find, clear, count, order, words, stars, onStarChanged, jump);
+  }
+
+  private TextView kotobaControl(String title, String reading, String meaning, Runnable tap) {
+    TextView control = settingsButton(title, reading, meaning, tap);
+    control.setTextSize(15f);
+    control.setMaxLines(2);
+    control.setContentDescription(title + " · " + meaning);
+    return control;
+  }
+
+  private LinearLayout kotobaPairRow() {
+    LinearLayout pair = new LinearLayout(this) {
+      @Override protected void onMeasure(int widthSpec, int heightSpec) {
+        // Measure weighted WRAP_CONTENT buttons normally, including their minimum touch
+        // size and wrapped text. Stretch only the shorter button after the row is sized.
+        super.onMeasure(widthSpec, heightSpec);
+        int height = getMeasuredHeight() - getPaddingTop() - getPaddingBottom();
+        for (int i = 0; i < getChildCount(); i++) {
+          View cell = getChildAt(i);
+          if (cell instanceof TextView && cell.getMeasuredHeight() < height) {
+            cell.measure(View.MeasureSpec.makeMeasureSpec(cell.getMeasuredWidth(), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+          }
+        }
+      }
+    };
+    pair.setOrientation(LinearLayout.HORIZONTAL);
+    pair.setGravity(Gravity.CENTER_VERTICAL);
+    pair.setBaselineAligned(false);
+    return pair;
+  }
+
+  private void addKotobaPair(LinearLayout row, View left, View right) {
+    row.addView(left, new LinearLayout.LayoutParams(0, -2, 1f));
+    gap(row, 7);
+    row.addView(right, new LinearLayout.LayoutParams(0, -2, 1f));
+  }
+
+  private void kotobaEmpty(LinearLayout parent, String title, String reading, String meaning,
+      String hint, String hintReading, String hintMeaning) {
+    LinearLayout panel = col();
+    panel.setBackground(menuSurface(12));
+    panel.setPadding(dp(12), dp(10), dp(12), dp(11));
+    TextView headline = glossText(title, reading, meaning, 16, fg);
+    headline.setAccessibilityHeading(true);
+    headline.setContentDescription(title + " · " + meaning);
+    panel.addView(headline, lp(-1, -2));
+    gap(panel, 4);
+    TextView help = glossText(hint, hintReading, hintMeaning, 14, muted);
+    help.setContentDescription(hint + " · " + hintMeaning);
+    panel.addView(help, lp(-1, -2));
+    parent.addView(panel, lp(-1, -2));
+  }
+
+  private boolean savedWordsNewestFirst;
+
+  private void bindSavedWordSearch(EditText field, TextView clear, TextView count, TextView order,
+      List<Lexicon.Word> words, Set<String> stars, java.util.function.Consumer<Boolean> onStarChanged,
+      String jump) {
+    final LinearLayout owner = body;
+    final int start = owner.getChildCount();
+    final boolean review = reviewStarredOnly;
+    final SavedWordIndex.Search index = new SavedWordIndex.Search(words);
+    Runnable update = new Runnable() {
+      private String previous;
+      private boolean previousNewest;
+      private String jumpOnce = jump;
+
+      @Override public void run() {
+        if (body != owner || !page.equals("vocab")) return;
+        boolean newest = savedWordsNewestFirst;
+        String query = SavedWordIndex.foldSearch(field.getText().toString());
+        clear.setEnabled(field.length() != 0);
+        clear.setAlpha(clear.isEnabled() ? 1f : .48f);
+        if (query.equals(previous) && newest == previousNewest) return;
+        previous = query;
+        previousNewest = newest;
+        if (owner.getChildCount() > start) owner.removeViews(start, owner.getChildCount() - start);
+        kanaAnchors.clear();
+        View jumpTarget = null;
+        int matches = 0;
+        Iterable<Map.Entry<String, List<Lexicon.Word>>> groups = newest
+            ? Collections.singletonMap("", index.newestFirst(query)).entrySet()
+            : index.filter(query).entrySet();
+        for (Map.Entry<String, List<Lexicon.Word>> group : groups) {
+          if (group.getValue().isEmpty()) continue;
+          if (!newest) kanaAnchors.put(group.getKey(), kanaHeading(group.getKey(), true));
+          for (Lexicon.Word word : group.getValue()) {
+            View target = review ? reviewWordRow(owner, word, stars)
+                : wordRow(owner, word, true, stars, onStarChanged);
+            if (jumpOnce != null && jumpOnce.equals(SavedWordIndex.identity(word))) jumpTarget = target;
+            matches++;
+          }
+          gap(owner, 8);
+        }
+        jumpOnce = null;
+        String countLabel = matches + "語" + (query.isEmpty() ? "" : " 一致");
+        String countMeaning = query.isEmpty() ? matches + (matches == 1 ? " word shown" : " words shown")
+            : matches + (matches == 1 ? " matching word" : " matching words");
+        count.setText(countLabel);
+        count.setContentDescription(countMeaning);
+        inspectSetting(count, countLabel, matches + "ご" + (query.isEmpty() ? "" : " いっち"), countMeaning);
+        if (matches == 0) {
+          kotobaEmpty(owner, "一致する言葉はありません。", "いっちすることばはありません。",
+              "No saved words match this search.",
+              "表記・読み・英語で検索できます。× で検索を消去できます。",
+              "ひょうき・よみ・えいごでけんさくできます。× でけんさくをしょうきょできます。",
+              "Search by spelling, reading, or English meaning. Tap × to clear.");
+        }
+        if (kanaRail != null) {
+          boolean showRail = !kanaAnchors.isEmpty();
+          kanaRail.setVisibility(showRail ? View.VISIBLE : View.GONE);
+          // Reclaim both the rail and its narrow gutters when there is no index.
+          boolean right = isDrawerRailOnRight();
+          owner.setPadding(dp(showRail && !right ? 7 : gutter()), owner.getPaddingTop(),
+              dp(showRail && right ? 7 : gutter()), owner.getPaddingBottom());
+          if (showRail) bindKanaRail();
+        }
+        if (jumpTarget != null) revealSavedWordLocation(jumpTarget);
+      }
+    };
+    Runnable updateOrder = () -> {
+      String title = savedWordsNewestFirst ? "新しい順" : "かな順";
+      String reading = savedWordsNewestFirst ? "あたらしいじゅん" : "かなじゅん";
+      String meaning = savedWordsNewestFirst ? "Newest saved first. Tap for kana order."
+          : "Kana order. Tap for newest saved first.";
+      order.setText(show(title, reading) + "  ⇅");
+      order.setContentDescription(title + " · " + meaning);
+      inspectSetting(order, title, reading, meaning);
+    };
+    order.setOnClickListener(v -> {
+      savedWordsNewestFirst = !savedWordsNewestFirst;
+      sound("select");
+      updateOrder.run();
+      handler.removeCallbacks(update);
+      update.run();
+    });
+    field.setOnEditorActionListener((view, action, event) -> {
+      if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return false;
+      handler.removeCallbacks(update);
+      update.run();
+      android.view.inputmethod.InputMethodManager keyboard =
+          getSystemService(android.view.inputmethod.InputMethodManager.class);
+      if (keyboard != null) keyboard.hideSoftInputFromWindow(view.getWindowToken(), 0);
+      return true;
+    });
+    field.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+      @Override public void onViewAttachedToWindow(View view) {}
+      @Override public void onViewDetachedFromWindow(View view) { handler.removeCallbacks(update); }
+    });
+    field.addTextChangedListener(new TextWatcher() {
+      @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+      @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+        savedWordsQuery = text.toString();
+        clear.setEnabled(text.length() != 0);
+        clear.setAlpha(clear.isEnabled() ? 1f : .48f);
+        handler.removeCallbacks(update);
+        handler.postDelayed(update, 150L);
+      }
+      @Override public void afterTextChanged(Editable editable) {}
+    });
+    updateOrder.run();
+    update.run();
+  }
+
+  private TextView wordReviewFilter(String title, String reading, String meaning, boolean starred) {
+    boolean checked = reviewStarredOnly == starred;
+    TextView filter = kotobaControl(title, reading, meaning, () -> {
+      if (reviewStarredOnly == starred) return;
+      EditText priorField = body.findViewWithTag(SAVED_WORD_SEARCH_FIELD);
+      int selectionStart = priorField != null && priorField.hasFocus() ? priorField.getSelectionStart() : -1;
+      int selectionEnd = selectionStart < 0 ? -1 : priorField.getSelectionEnd();
+      clearReviewStarUndo();
+      reviewStarredOnly = starred;
+      revealedReviewWords.clear();
+      if (scroll != null) scroll.scrollTo(0, 0);
+      render();
+      EditText nextField = body.findViewWithTag(SAVED_WORD_SEARCH_FIELD);
+      if (selectionStart >= 0 && nextField != null && nextField.requestFocus())
+        nextField.setSelection(Math.min(selectionStart, nextField.length()),
+            Math.min(Math.max(0, selectionEnd), nextField.length()));
+    });
+    filter.setSelected(checked);
+    filter.setBackground(controlSurface(checked ? selectedPlate() : utilityPlate(true)));
+    return filter;
+  }
+
+  private void setWordFilterCount(TextView filter, boolean starred, int count) {
+    String title = starred ? "復習" : "すべて";
+    String reading = starred ? "ふくしゅう" : "";
+    String meaning = (starred ? "Starred for review: " : "All saved words: ") + count;
+    filter.setText((starred ? "★ " : "") + show(title, reading) + "  " + count);
+    filter.setContentDescription(title + " · " + meaning + (filter.isSelected() ? " · 選択中 · Selected" : ""));
+    inspectSetting(filter, title, reading, meaning);
+  }
+
+  private void exportWords() {
+    List<Lexicon.Word> words = new ArrayList<>(savedWords.get().values());
+    if (words.isEmpty()) return;
+    LinearLayout options = col();
+    options.setPadding(dp(16), dp(10), dp(16), dp(12));
+    int wordCount = words.size();
+    String countLabel = "保存した " + wordCount + " 語";
+    TextView summary = text(countLabel + "\nExport saved words to your own Anki deck.", 16, fg);
+    explainLabel(summary, countLabel, "", wordCount == 1 ? "1 saved word" : wordCount + " saved words");
+    options.addView(summary);
+    gap(options, 10);
+    LauncherDialog d =
+        dialogBuilder()
+            .setTitle("アンキへ書き出す")
+            .setView(options)
+            .setNegativeButton("戻る", null)
+            .create();
+    if (AnkiExport.available(this)) {
+      options.addView(
+          inspectableMenuButton(
+              "AnkiDroid に追加",
+              "アンキドロイドについか",
+              "Add to the Kotoba deck",
+              () -> {
+                d.dismiss();
+                startAnki(words);
+              }),
+          lp(-1, -2));
+      gap(options, 8);
+    }
+    options.addView(
+        inspectableMenuButton(
+            "TSV を保存",
+            "ティーエスブイをほぞん",
+            "Save a tab-separated file",
+            () -> {
+              d.dismiss();
+              pendingExport = AnkiExport.tsv(words);
+              Intent create =
+                  new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                      .addCategory(Intent.CATEGORY_OPENABLE)
+                      .setType("text/tab-separated-values")
+                      .putExtra(Intent.EXTRA_TITLE, "kotoba-words.tsv");
+              try {
+                startActivityForResult(create, REQUEST_TSV);
+              } catch (ActivityNotFoundException e) {
+                toast("TSV を保存できません");
+              }
+            }),
+        lp(-1, -2));
+    gap(options, 8);
+    options.addView(
+        inspectableMenuButton(
+            "コピー",
+            "",
+            "Copy tab-separated text",
+            () -> {
+              ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE))
+                  .setPrimaryClip(ClipData.newPlainText("Hikoboshi", AnkiExport.tsv(words)));
+              d.dismiss();
+              sound("complete");
+            }),
+        lp(-1, -2));
+    d.show(dialogueTop(), well, edge, fg, accent, motion());
+  }
+
+  private static final int REQUEST_ANKI = 12,
+      REQUEST_TSV = 13,
+      REQUEST_BACKUP = 14,
+      REQUEST_RESTORE = 15,
+      REQUEST_BACKUP_BEFORE_RESTORE = 16;
+  private String pendingExport;
+  private Uri backupBeforeRestoreSource;
+  private LauncherDialog backupRestoreDialog;
+
+  private void startAnki(List<Lexicon.Word> words) {
+    if (checkSelfPermission(AnkiExport.permission(this)) != PackageManager.PERMISSION_GRANTED) {
+      requestPermissions(new String[] {AnkiExport.permission(this)}, REQUEST_ANKI);
+    } else {
+      sendToAnki(words);
+    }
+  }
+
+  private void sendToAnki(List<Lexicon.Word> words) {
+    io.execute(
+        () -> {
+          String result;
+          try {
+            AnkiExport.Result r = AnkiExport.add(this, words);
+            result = "AnkiDroid: " + r.added + " 語を追加 · " + r.skipped + " 語は追加済み";
+            if (r.failed > 0) result += " · " + r.failed + " 語は追加できませんでした";
+          } catch (RuntimeException e) {
+            result = "AnkiDroid に追加できません。TSV をお試しください。";
+          }
+          String message = result;
+          handler.post(
+              () -> {
+                if (!isFinishing()) toast(message);
+              });
+        });
+  }
+
+  @Override
+  public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+    super.onRequestPermissionsResult(code, permissions, results);
+    if (code == REQUEST_ANKI) {
+      if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED)
+        sendToAnki(new ArrayList<>(savedWords.get().values()));
+      else toast("許可されませんでした。TSV は利用できます。");
+    }
+  }
+
+  @Override
+  protected void onActivityResult(int code, int result, Intent data) {
+    super.onActivityResult(code, result, data);
+    if (code == REQUEST_BACKUP_BEFORE_RESTORE) {
+      Uri source = backupBeforeRestoreSource;
+      if (source == null) return;
+      Uri target = result == RESULT_OK && data != null ? data.getData() : null;
+      Runnable resumePreview = () -> {
+        backupBeforeRestoreSource = null;
+        // A normal provider visit leaves the validated dialog in place. After recreation
+        // reopen the source and revalidate without falling through to a restore.
+        if (backupRestoreDialog == null || !backupRestoreDialog.isPresented()) previewRestore(source);
+      };
+      if (target == null) resumePreview.run();
+      else if (source.equals(target)) {
+        toast("復元元とは別のファイルを選んでください。");
+        resumePreview.run();
+      } else writeBackup(target, resumePreview);
+      return;
+    }
+    if ((code == REQUEST_BACKUP || code == REQUEST_RESTORE)
+        && result == RESULT_OK
+        && data != null
+        && data.getData() != null) {
+      android.net.Uri uri = data.getData();
+      if (code == REQUEST_BACKUP) writeBackup(uri, null);
+      else previewRestore(uri);
+      return;
+    }
+    if (code == REQUEST_TSV && result == RESULT_OK && data != null && data.getData() != null) {
+      String payload =
+          pendingExport == null
+              ? AnkiExport.tsv(new ArrayList<>(savedWords.get().values()))
+              : pendingExport;
+      pendingExport = null;
+      android.net.Uri uri = data.getData();
+      io.execute(
+          () -> {
+            String message;
+            try (java.io.OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+              if (out == null) throw new java.io.IOException();
+              out.write(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+              message = "TSV を保存しました";
+            } catch (java.io.IOException | RuntimeException e) {
+              message = "TSV を保存できませんでした";
+            }
+            String reply = message;
+            handler.post(
+                () -> {
+                  if (!isFinishing()) toast(reply);
+                });
+          });
+    }
+  }
+
+  private void writeBackup(Uri uri, Runnable completion) {
+    io.execute(() -> {
+      String message;
+      try {
+        // Validate before opening the destination in truncate mode.
+        byte[] payload = LocalBackup.encodeUtf8(prefs);
+        try (java.io.OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+          if (out == null) throw new java.io.IOException();
+          out.write(payload);
+        }
+        message = "バックアップを保存しました";
+      } catch (org.json.JSONException invalid) {
+        message = "バックアップを保存できません。データ量または形式を確認してください。";
+      } catch (Exception unavailable) {
+        message = "バックアップを保存できませんでした";
+      }
+      String result = message;
+      handler.post(() -> {
+        if (isFinishing() || isDestroyed()) return;
+        toast(result);
+        if (completion != null) completion.run();
+      });
+    });
+  }
+
+  private void previewRestore(Uri uri) {
+    io.execute(() -> {
+      try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+        if (in == null) throw new java.io.IOException();
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        for (int count; (count = in.read(buffer)) != -1; ) {
+          LocalBackup.requireSize(bytes.size() + count);
+          bytes.write(buffer, 0, count);
+        }
+        LocalBackup.Preview validated = LocalBackup.previewUtf8(bytes.toByteArray());
+        handler.post(() -> {
+          if (!isFinishing() && !isDestroyed() && !degraded) confirmRestore(uri, validated);
+        });
+      } catch (Exception invalidOrUnreadable) {
+        handler.post(() -> {
+          if (!isFinishing() && !isDestroyed())
+            toast("バックアップを読み込めません。設定やデータは変更されていません。");
+        });
+      }
+    });
+  }
+
+  private void backupPreviewLine(LinearLayout parent, String japanese, String reading, String english) {
+    TextView line = glossText(japanese, reading, english, 15, fg);
+    line.setContentDescription(japanese + " · " + english);
+    parent.addView(line, lp(-1, -2));
+    gap(parent, 6);
+  }
+
+  private void confirmRestore(Uri source, LocalBackup.Preview preview) {
+    LinearLayout details = col();
+    details.setPadding(dp(12), dp(5), dp(12), dp(6));
+    String date = preview.createdAt == null ? null : preview.createdAt.toString().split("T", 2)[0];
+    backupPreviewLine(details, "保存日：" + (date == null ? "不明" : date + " (UTC)"),
+        "ほぞんび：" + (date == null ? "ふめい" : date),
+        "Backup date: " + (date == null ? "unknown" : date + " (UTC)"));
+    backupPreviewLine(details, "保存した言葉：" + preview.savedWordCount + " 語",
+        "ほぞんしたことば：" + preview.savedWordCount + " ご",
+        "Saved word count: " + preview.savedWordCount);
+    backupPreviewLine(details, "星を付けた言葉：" + preview.starCount + " 語",
+        "ほしをつけたことば：" + preview.starCount + " ご",
+        "Starred word count: " + preview.starCount);
+    backupPreviewLine(details, "ホームの固定アプリ：" + preview.homePinCount + " 件",
+        "ホームのこていアプリ：" + preview.homePinCount + " けん",
+        "Pinned Home shortcut count: " + preview.homePinCount);
+    backupPreviewLine(details, preview.hasNote ? "メモ：あり" : "メモ：なし",
+        preview.hasNote ? "メモ：あり" : "メモ：なし", preview.hasNote ? "Contains a note." : "No note.");
+    gap(details, 6);
+    backupPreviewLine(details,
+        "復元すると、現在の彦星の設定・保存した言葉・メモが置き換わります。Android の権限や標準のホームアプリは変わりません。",
+        "ふくげんすると、げんざいのひこぼしのせってい・ほぞんしたことば・メモがおきかわります。アンドロイドのけんげんやひょうじゅんのホームアプリはかわりません。",
+        "Restoring replaces Hikoboshi preferences, saved words, and notes. Android permissions and the default Home app do not change.");
+    TextView save = inspectableMenuButton("先に現在のデータを保存", "さきにげんざいのデータをほぞん",
+        "Save a backup of your current data first", () -> {
+          if (backupBeforeRestoreSource != null) return;
+          backupBeforeRestoreSource = source;
+          if (!openBackupDocument(false, REQUEST_BACKUP_BEFORE_RESTORE)) backupBeforeRestoreSource = null;
+        });
+    save.setContentDescription("先に現在のデータを保存 · Save a backup of current data first");
+    details.addView(save, lp(-1, -2));
+    backupRestoreDialog = showConsole(dialogBuilder().allowNested().setView(details)
+        .setNegativeButton("戻る", null)
+        .validatePositiveButton(() -> backupBeforeRestoreSource == null)
+        .setPositiveButton("復元", (dialog, which) -> {
+          backupRestoreDialog = null;
+          io.execute(() -> {
+            try {
+              boolean savedToDisk = LocalBackup.restore(prefs, preview);
+              handler.post(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                  reloadApps(false);
+                  render();
+                  // Android updates in-memory preferences first; false does not prove rollback.
+                  // Retrying or restoring a snapshot could overwrite unrelated edits.
+                  toast(savedToDisk ? "復元しました"
+                      : "復元したデータを端末に保存できたか確認できません。元のバックアップを残してください。");
+                }
+              });
+            } catch (Exception failure) {
+              handler.post(() -> {
+                if (!isFinishing() && !isDestroyed()) toast("バックアップを復元できませんでした");
+              });
+            }
+          });
+        }), "バックアップを復元");
+  }
+
+  private void backupFile(boolean restore) {
+    openBackupDocument(restore, restore ? REQUEST_RESTORE : REQUEST_BACKUP);
+  }
+
+  private boolean openBackupDocument(boolean restore, int request) {
+    Intent intent =
+        new Intent(restore ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("application/json");
+    if (!restore) intent.putExtra(Intent.EXTRA_TITLE,
+        request == REQUEST_BACKUP_BEFORE_RESTORE ? "kotoba-before-restore.json" : "kotoba-backup.json");
+    try {
+      startActivityForResult(intent, request);
+      return true;
+    } catch (ActivityNotFoundException | SecurityException failure) {
+      toast("ファイルを開けません");
+      return false;
+    }
+  }
+
+  private EditText input(String hint) {
+    EditText e = new EditText(this);
+    e.setTextColor(fg);
+    e.setHintTextColor(muted);
+    e.setTextSize(17);
+    applyUiTypeface(e);
+    e.setHint(hint);
+    e.setSingleLine(true);
+    e.setPadding(dp(13), dp(10), dp(13), dp(10));
+    e.setBackground(surface(false, 8));
+    e.setMinHeight(dp(52));
+    return e;
+  }
+
+  private void searchPage() {
+    heading("検索", "けんさく", "Search");
+    searchUI(false);
+  }
+
+  private void dictionaryPage() {
+    if (wordToolReturn != null && wordToolReturn.matches(page)) {
+      body.addView(button("言葉に戻る", "ことばにもどる", "Back to Words",
+          this::returnToWordsFromTool), lp(-1, -2));
+      gap(body, 12);
+    }
+    heading("辞書", "じしょ", "Dictionary");
+    searchUI(true);
+  }
+
+  private int cancelPendingSearch() {
+    if (pendingSearch != null) handler.removeCallbacks(pendingSearch);
+    pendingSearch = null;
+    if (dictionarySearch != null) dictionarySearch.cancel();
+    dictionarySearch = null;
+    return ++searchGeneration;
+  }
+
+  private Runnable refreshVisibleAppSearch;
+
+  private static boolean exactAppSearchMatch(AppEntry app, String labelKey) {
+    return labelKey.equals(app.exactLabel) || labelKey.equals(app.exactEnglish);
+  }
+
+  private static boolean appNameOrGlyphSearchMatch(AppEntry app, String raw, String lower) {
+    return app.searchableLabel.contains(lower) || app.searchableEnglish.contains(lower)
+        || app.glyph.contains(raw);
+  }
+
+  private boolean submitAppSearch(TextView input, int actionId, KeyEvent event) {
+    if (event == null) {
+      if (actionId != EditorInfo.IME_ACTION_GO) return false;
+    } else {
+      if ((event.getKeyCode() != KeyEvent.KEYCODE_ENTER
+              && event.getKeyCode() != KeyEvent.KEYCODE_NUMPAD_ENTER)
+          || !event.hasNoModifiers()) return false;
+      // Hardware Enter may dispatch both DOWN and UP; launch only on an uncanceled UP.
+      if (event.getAction() != KeyEvent.ACTION_UP || event.isCanceled()) return true;
+    }
+    InputMethodManager keyboard = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+    if (keyboard != null) keyboard.hideSoftInputFromWindow(input.getWindowToken(), 0);
+    if (appsLoaded) {
+      String exact = AppSearchOrder.labelKey(input.getText().toString());
+      AppEntry match = exactApps.singleExact(exact);
+      if (match != null && launch(match)) sound("open");
+    }
+    return true;
+  }
+
+  private void refreshAppSearchResults(LinearLayout results, String query) {
+    String lower = OfflineDictionary.normalize(query);
+    String exact = AppSearchOrder.labelKey(query);
+    String reading = AppSearchOrder.readingKey(exact);
+    List<AppEntry> matching = Collections.emptyList();
+    int readingMask = 0;
+    if (!exact.isEmpty()) {
+      matching = exactApps.matches(apps, exact,
+          app -> exactAppSearchMatch(app, exact),
+          app -> appNameOrGlyphSearchMatch(app, query, lower)
+              || AppSearchOrder.readingOnly(false, app.searchableReading, reading), 12);
+      for (int i = 0; i < matching.size(); i++) {
+        AppEntry app = matching.get(i);
+        boolean nameMatch = exactAppSearchMatch(app, exact) || appNameOrGlyphSearchMatch(app, query, lower);
+        if (AppSearchOrder.readingOnly(nameMatch, app.searchableReading, reading))
+          readingMask |= 1 << i;
+      }
+    }
+    List<SettingsSearchTarget> targets = SettingsSearchTarget.matchesReadingKey(reading);
+    boolean settings = query.isEmpty()
+        || (targets.isEmpty() && "設定 せってい settings".contains(lower));
+    boolean notes = query.isEmpty() || "メモ notes".contains(lower);
+    boolean dictionary = query.isEmpty() || "辞書 じしょ dictionary".contains(lower);
+    int shortcutMask = (settings ? 1 : 0) | (notes ? 2 : 0) | (dictionary ? 4 : 0);
+    boolean noApps = !query.isEmpty() && matching.isEmpty()
+        && targets.isEmpty() && shortcutMask == 0;
+    int status = !noApps ? 0 : !appsLoaded ? 1 : 2;
+    AppSearchOrder.Projection<AppEntry, SettingsSearchTarget> shown =
+        new AppSearchOrder.Projection<>(matching, targets, readingMask, shortcutMask, status);
+    // Query edits can leave every visible match unchanged. Keep the live rows and their focus.
+    if (shown.sameContent(results.getTag())) return;
+    results.setTag(shown);
+    results.removeAllViews();
+    if (!matching.isEmpty())
+      addSearchHeading(results, "アプリ", "", "Installed apps");
+    for (int i = 0; i < matching.size(); i++)
+      appSearchRow(results, matching.get(i), (readingMask & (1 << i)) != 0);
+    if (!targets.isEmpty() || shortcutMask != 0) {
+      if (!matching.isEmpty()) gap(results, 10);
+      if (query.isEmpty())
+        addSearchHeading(results, "クイックアクセス", "", "Quick access");
+      else
+        addSearchHeading(results, "設定・機能", "せってい・きのう", "Settings and tools");
+    }
+    for (SettingsSearchTarget target : targets)
+      actionRow(results, "設", target.title, target.reading, target.english,
+          () -> openSettingSearchTarget(target));
+    if (noApps) {
+      if (!appsLoaded) {
+        addSearchStatus(results, "アプリを読み込んでいます…", "アプリをよみこんでいます",
+            "Loading installed apps…");
+      } else {
+        addSearchStatus(results, "アプリ・設定に一致なし", "アプリ・せっていにいっちなし",
+            "No matching apps or settings.");
+      }
+      gap(results, 8);
+    }
+    if (settings)
+      actionRow(results, "設", "設定", "せってい", "Settings", () -> go("settings", "open"));
+    if (notes)
+      actionRow(results, "記", "メモ", "", "Notes", () -> go("notes", "open"));
+    if (dictionary)
+      actionRow(results, "辞", "辞書", "じしょ", "Dictionary", () -> go("dictionary", "open"));
+  }
+
+  private void addSearchHeading(LinearLayout section, String japanese, String reading,
+      String english) {
+    TextView heading = examineSearchCopy(japanese, reading, english, 15, accent);
+    heading.setAccessibilityHeading(true);
+    heading.setPadding(dp(6), dp(3), dp(6), dp(4));
+    section.addView(heading, lp(-1, -2));
+  }
+
+  private void addSearchStatus(LinearLayout section, String japanese, String reading, String english) {
+    TextView status = examineSearchCopy(japanese, reading, english, 14, muted);
+    status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    status.setPadding(dp(6), dp(4), dp(6), dp(4));
+    section.addView(status, lp(-1, -2));
+  }
+
+  private TextView examineSearchCopy(String japanese, String reading, String english,
+      int size, int color) {
+    return explainLabel(text(show(japanese, reading), size, color), japanese, reading, english);
+  }
+
+  private void searchUI(boolean dictionaryPage) {
+    final SettingsSearchReturn returning = dictionaryPage ? null : restoringSettingsSearch;
+    String prompt = dictionaryPage ? "日本語・かな・英語" : "アプリ・言葉・設定";
+    body.addView(glossText(prompt, dictionaryPage ? "にほんご・かな・えいご" : "アプリ・ことば・せってい",
+        dictionaryPage ? "Search in Japanese, kana, or English." : "Find apps, words, and settings.",
+        13, muted), lp(-1, -2));
+    gap(body, 7);
+    EditText e = input(dictionaryPage ? "日本語・かな・English" : "アプリ・言葉・設定");
+    if (!dictionaryPage) {
+      e.setTag("searchInput");
+      e.setImeOptions(EditorInfo.IME_ACTION_GO);
+      e.setOnEditorActionListener(this::submitAppSearch);
+    }
+    e.setText(query);
+    if (returning == null) e.setSelection(e.length());
+    else {
+      e.setSelection(Math.min(e.length(), Math.max(0, returning.selectionStart)),
+          Math.min(e.length(), Math.max(0, returning.selectionEnd)));
+    }
+    LinearLayout searchField = row();
+    GradientDrawable unfocusedSearch = surface(false, 8);
+    GradientDrawable focusedSearch = surface(false, 8);
+    focusedSearch.setStroke(dp(2), accent);
+    searchField.setBackground(unfocusedSearch);
+    searchField.setMinimumHeight(dp(52));
+    e.setBackground(null);
+    e.setOnFocusChangeListener((view, hasFocus) ->
+        searchField.setBackground(hasFocus ? focusedSearch : unfocusedSearch));
+    searchField.addView(e, new LinearLayout.LayoutParams(0, -2, 1f));
+    TextView clearSearch = miniButton("×", "", "消去 · Clear search", () -> {
+      e.requestFocus();
+      e.setText("");
+    });
+    explainLabel(clearSearch, "消去", "しょうきょ", "Clear the search query");
+    LinearLayout.LayoutParams clearBounds = lp(48, 48);
+    clearBounds.setMarginStart(dp(2));
+    clearBounds.setMarginEnd(dp(4));
+    searchField.addView(clearSearch, clearBounds);
+    clearSearch.setVisibility(e.length() == 0 ? View.INVISIBLE : View.VISIBLE);
+    body.addView(searchField, lp(-1, -2));
+    gap(body, 10);
+    LinearLayout appResults = col(), wordResults = col();
+    body.addView(appResults, lp(-1, -2));
+    body.addView(wordResults, lp(-1, -2));
+    final ScrollView searchViewport = scroll;
+    final long initialTouch = searchRestoreTouch;
+    Runnable restorePosition = () -> {
+      if (returning != null && searchViewport != null && searchViewport == scroll
+          && page.equals("search") && e.isAttachedToWindow() && searchRestoreTouch == initialTouch
+          && e.getText().toString().equals(returning.text))
+        searchViewport.scrollTo(0, returning.scrollY);
+    };
+    Runnable refreshApps = () -> refreshAppSearchResults(appResults, e.getText().toString().trim());
+    if (!dictionaryPage) {
+      // Refresh the app subsection in place; replacing its parent would reset the IME,
+      // selected text, or a dictionary request already running for the live query.
+      appResults.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+        @Override public void onViewAttachedToWindow(View view) {
+          refreshVisibleAppSearch = refreshApps;
+          if (appCatalogUiDirty) handler.post(MainActivity.this::renderAppCatalogIfNeeded);
+        }
+
+        @Override public void onViewDetachedFromWindow(View view) {
+          if (refreshVisibleAppSearch == refreshApps) refreshVisibleAppSearch = null;
+        }
+      });
+    }
+    Runnable refresh =
+        () -> {
+          int generation = cancelPendingSearch();
+          wordResults.removeAllViews();
+          String q = e.getText().toString().trim();
+          if (!dictionaryPage) refreshApps.run();
+          if (q.isEmpty()) {
+            if (dictionaryPage) {
+              wordResults.addView(glossText("オフライン辞書 · 日本語 ↔ 英語", "オフラインじしょ・にほんご・えいご", "Offline Japanese–English dictionary.", 15, muted));
+              gap(wordResults, 8);
+              addSearchHeading(wordResults, "例：よく使う言葉", "れい：よくつかうことば", "Examples: common words");
+              Set<String> savedIds = SavedWordIndex.identities(savedWords.get().values());
+              for (int i = 0; i < Math.min(8, Lexicon.WORDS.length); i++) {
+                Lexicon.Word word = Lexicon.WORDS[i];
+                wordRow(wordResults, word, savedIds.contains(SavedWordIndex.identity(word)));
+              }
+            }
+            return;
+          }
+          addSearchStatus(wordResults, "辞書を検索中…", "じしょをけんさくちゅう",
+              "Searching the dictionary…");
+          pendingSearch = () -> {
+            pendingSearch = null;
+            if (io.isShutdown()) return;
+            CancellationSignal signal = new CancellationSignal();
+            dictionarySearch = signal;
+            dictionaryWarm = true;
+            keepDictionaryWarmFor(active ? 30_000L : 5_000L);
+            io.execute(
+              () -> {
+                if (generation != searchGeneration) return;
+                List<Lexicon.Word> hits;
+                boolean hasError = false;
+                try {
+                  hits = dictionary.search(q, signal);
+                } catch (OperationCanceledException abandoned) {
+                  return;
+                } catch (java.io.IOException | RuntimeException ex) {
+                  if (signal.isCanceled()) return;
+                  hits = Lexicon.search(q);
+                  hasError = true;
+                  android.util.Log.w("Kotoba", "Dictionary unavailable", ex);
+                }
+                final List<Lexicon.Word> result = hits;
+                final boolean fallback = hasError;
+                handler.post(
+                    () -> {
+                      if (dictionarySearch == signal) dictionarySearch = null;
+                      if (isFinishing() || isDestroyed()
+                          || generation != searchGeneration
+                          || !wordResults.isAttachedToWindow()
+                          || !e.getText().toString().trim().equals(q)) return;
+                      wordResults.removeAllViews();
+                      if (fallback)
+                        wordResults.addView(glossText("オフライン辞書を読み込めませんでした。", "オフラインじしょをよみこめませんでした。", "The offline dictionary couldn’t be loaded.", 14, muted));
+                      if (result.isEmpty() && !fallback) {
+                        addSearchStatus(wordResults, "辞書に一致する言葉はありません。",
+                            "じしょにいっちすることばはありません。", "No matching dictionary entries.");
+                        if (dictionaryPage)
+                          addSearchStatus(wordResults, "別の表記や、かな・英語で検索してください。",
+                              "べつのひょうきや、かな・えいごでけんさくしてください。",
+                              "Try another spelling, kana, or English.");
+                      }
+                      if (!result.isEmpty() && !dictionaryPage) {
+                        gap(wordResults, 12);
+                      }
+                      if (!result.isEmpty())
+                        addSearchHeading(wordResults, "辞書の結果", "じしょのけっか", "Dictionary results");
+                      Set<String> shown = new HashSet<>();
+                      Set<String> savedIds = SavedWordIndex.identities(savedWords.get().values());
+                      for (Lexicon.Word w : result) {
+                        if (shown.size() == 24) break;
+                        String identity = SavedWordIndex.identity(w);
+                        if (shown.add(identity)) wordRow(wordResults, w, savedIds.contains(identity));
+                      }
+                      if (returning != null && searchViewport != null
+                          && searchViewport.getScrollY() < returning.scrollY)
+                        searchViewport.post(restorePosition);
+                    });
+              });
+          };
+          handler.postDelayed(pendingSearch, 220);
+        };
+    e.addTextChangedListener(
+        new TextWatcher() {
+          public void beforeTextChanged(CharSequence s, int st, int c, int a) {}
+
+          public void onTextChanged(CharSequence s, int st, int before, int count) {
+            query = s.toString();
+            clearSearch.setVisibility(s.length() == 0 ? View.INVISIBLE : View.VISIBLE);
+            refresh.run();
+          }
+
+          public void afterTextChanged(Editable x) {}
+        });
+    refresh.run();
+    if (returning != null && searchViewport != null) searchViewport.post(restorePosition);
+  }
+
+  private void notesPage() {
+    heading("メモ", "", "Notes");
+    body.addView(glossText("ノートを書く", "ノートをかく", "Write a note.", 14, muted), lp(-1, -2));
+    gap(body, 7);
+    EditText e = input("ここに書く");
+    e.setSingleLine(false);
+    e.setIncludeFontPadding(true);
+    e.setFallbackLineSpacing(true);
+    e.setLineSpacing(dp(3), 1f);
+    e.setGravity(Gravity.TOP);
+    e.setMinLines(6);
+    e.setText(get("note", ""));
+    e.addTextChangedListener(
+        new TextWatcher() {
+          public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+          public void onTextChanged(CharSequence s, int start, int before, int count) {
+            put("note", s.toString());
+          }
+
+          public void afterTextChanged(Editable e) {}
+        });
+    body.addView(e, lp(-1, -2));
+    gap(body, 12);
+    body.addView(
+        button(
+            "保存",
+            "ほぞん",
+            "Save note",
+            () -> {
+              put("note", e.getText().toString());
+              sound("complete");
+              ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                  .hideSoftInputFromWindow(e.getWindowToken(), 0);
+              Toast.makeText(this, "保存しました · Note saved", Toast.LENGTH_SHORT).show();
+            }),
+        lp(-1, 48));
+  }
+
+  private int settingsTopic = -1;
+  private SettingsSearchTarget pendingSettingsSearchTarget;
+  private SettingsSearchReturn settingsSearchReturn, restoringSettingsSearch;
+  private long searchRestoreTouch;
+
+  private static final class SettingsSearchReturn {
+    final String text, previousPage;
+    final int selectionStart, selectionEnd, scrollY, topic;
+
+    SettingsSearchReturn(EditText input, String previousPage, int scrollY, int topic) {
+      text = input.getText().toString();
+      this.previousPage = previousPage;
+      selectionStart = input.getSelectionStart();
+      selectionEnd = input.getSelectionEnd();
+      this.scrollY = scrollY;
+      this.topic = topic;
+    }
+  }
+
+  private void openSettingSearchTarget(SettingsSearchTarget target) {
+    EditText input = page.equals("search") ? body.findViewWithTag("searchInput") : null;
+    settingsSearchReturn = input == null ? null
+        : new SettingsSearchReturn(input, previous, scroll == null ? 0 : scroll.getScrollY(), target.topic);
+    pendingSettingsSearchTarget = target;
+    try {
+      settingsOverviewScroll = 0;
+      go("settings", "open");
+    } finally {
+      pendingSettingsSearchTarget = null;
+    }
+  }
+
+  private void revealSettingSearchTarget(SettingsSearchTarget match) {
+    if (match == null || scroll == null) return;
+    View row = body.findViewWithTag(match.tag());
+    if (row == null) return;
+    ScrollView viewport = scroll;
+    View expectedBody = body;
+    ViewTreeObserver observer = viewport.getViewTreeObserver();
+    observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+      @Override public boolean onPreDraw() {
+        if (observer.isAlive()) observer.removeOnPreDrawListener(this);
+        if (scroll != viewport || body != expectedBody || !row.isAttachedToWindow()
+            || !page.equals("settings") || settingsTopic != match.topic) return true;
+        android.graphics.Rect bounds = new android.graphics.Rect(0, 0, row.getWidth(), row.getHeight());
+        viewport.offsetDescendantRectToMyCoords(row, bounds);
+        viewport.scrollTo(0, Math.max(0, bounds.top - dp(12)));
+        if (!row.isInTouchMode()) row.requestFocus();
+        android.view.accessibility.AccessibilityManager accessibility =
+            getSystemService(android.view.accessibility.AccessibilityManager.class);
+        if (accessibility != null && accessibility.isTouchExplorationEnabled())
+          row.performAccessibilityAction(
+              android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+        GradientDrawable outline = new GradientDrawable();
+        outline.setColor(android.graphics.Color.TRANSPARENT);
+        outline.setStroke(dp(2), accent);
+        outline.setCornerRadius(dp(9));
+        outline.setBounds(0, 0, row.getWidth(), row.getHeight());
+        row.getOverlay().add(outline);
+        handler.postDelayed(() -> row.getOverlay().remove(outline), 2000L);
+        return true;
+      }
+    });
+  }
+  private int settingsOverviewScroll;
+  private static final String[][] SETTING_TOPICS = {
+      {"家", "画面配置", "がめんはいち", "Home layout", "ホーム画面・スライダーの位置"},
+      {"色", "外観", "がいかん", "Appearance", "テーマ・表示モード・書体"},
+      {"字", "言語設定", "げんごせってい", "Language", "読み方・あいさつ・名前"},
+      {"音", "音と操作", "おととそうさ", "Sound and interaction", "操作音・振動・動き"},
+      {"鍵", "権限と連携", "けんげんとれんけい", "Permissions and integrations", "既定のホーム・AnkiDroid"},
+      {"再", "再生", "さいせい", "Playback", "再生バー・表示効果・通知アクセス"},
+      {"保", "データ", "", "Data and backups", "バックアップ・使い方"}
+  };
+  private static final String[] SETTING_TOPIC_DETAILS = {
+      "Home shortcuts, weather, battery display, and the kana slider.",
+      "Color palette, light and dark modes, CRT, and typeface.",
+      "Japanese readings, greetings, and your name.",
+      "Sound effects, haptics, volume, and motion.",
+      "Manage the default Home app and optional Android access.",
+      "Playback controls, visual effects, and optional notification access.",
+      "Backup, restore, patch notes, and help."
+  };
+
+  private void settingsPage() {
+    if (settingsTopic >= 0 && settingsTopic < SETTING_TOPICS.length) {
+      String[] topic = SETTING_TOPICS[settingsTopic];
+      boolean fromSearch = settingsSearchReturn != null && settingsSearchReturn.topic == settingsTopic;
+      String backTitle = fromSearch ? "検索に戻る" : "設定に戻る";
+      String backReading = fromSearch ? "けんさくにもどる" : "せっていにもどる";
+      String backEnglish = fromSearch ? "Back to Search" : "Back to Settings";
+      TextView back = button("‹  " + backTitle, backReading, backEnglish, this::closeSettingsTopic);
+      inspectSetting(back, backTitle, backReading, backEnglish);
+      back.setContentDescription(backTitle + " · " + backEnglish);
+      body.addView(back, lp(-1, -2));
+      gap(body, 16);
+      LinearLayout title = inspectSetting(label(topic[1], topic[2], 26), topic[1], topic[2], topic[3]);
+      title.setAccessibilityHeading(true);
+      body.addView(title, lp(-1, -2));
+      gap(body, 12);
+      switch (settingsTopic) {
+        case 0:
+          settingsGroupTitle("ホーム画面", "ホームがめん", "Home screen");
+          homeLayouts();
+          gap(body, 18);
+          drawerRailSettings();
+          break;
+        case 1: appearanceSettings(); break;
+        case 2: languageSettings(); break;
+        case 3: audioSettings(); break;
+        case 4: permissionsCard(); break;
+        case 5: playbackSettings(); break;
+        case 6: backupSettings(); break;
+      }
+      revealSettingSearchTarget(pendingSettingsSearchTarget);
+      return;
+    }
+    LinearLayout title = inspectSetting(label("設定", "せってい", 29), "設定", "せってい", "Settings");
+    title.setAccessibilityHeading(true);
+    body.addView(title, lp(-1, -2));
+    gap(body, 14);
+    settingsTopicGroup("画面と言葉", "がめんとことば", "Screen and language", 0, 1, 2);
+    settingsTopicGroup("音と再生", "おととさいせい", "Sound and playback", 3, 5);
+    settingsTopicGroup("権限とデータ", "けんげんとデータ", "Permissions and data", 4, 6);
+    try {
+      String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+      body.addView(inspectSetting(text("彦星  " + version, 12, muted),
+          "彦星", "ひこぼし", "Hikoboshi, version " + version + "."));
+    } catch (PackageManager.NameNotFoundException ignored) {}
+  }
+
+  private void settingsGroupTitle(String japanese, String reading, String english) {
+    LinearLayout title = inspectSetting(label(japanese, reading, 16, accent, muted),
+        japanese, reading, english);
+    title.setAccessibilityHeading(true);
+    body.addView(title, lp(-1, -2));
+    gap(body, 6);
+  }
+
+  private void settingsTopicGroup(String japanese, String reading, String english, int... topics) {
+    settingsGroupTitle(japanese, reading, english);
+    LinearLayout panel = col();
+    panel.setBackground(menuSurface(14));
+    panel.setPaddingRelative(dp(11), dp(2), dp(11), dp(2));
+    for (int target : topics) {
+      String[] topic = SETTING_TOPICS[target];
+      String detail = SETTING_TOPIC_DETAILS[target];
+      LinearLayout item = settingsActionRow(panel, topic[0], topic[1], topic[2], topic[3],
+          () -> openSettingsTopic(target));
+      inspectSetting(item, topic[1], topic[2], topic[3] + ". " + detail);
+      item.setMinimumHeight(dp(72));
+      item.setPaddingRelative(dp(3), dp(8), dp(3), dp(8));
+      item.setBackground(controlSurface(utilityPlate(false)));
+      item.setContentDescription(topic[1] + " · " + topic[3] + ". " + detail);
+      LinearLayout words = (LinearLayout) item.getChildAt(2);
+      gap(words, 3);
+      TextView caption = settingsCaption(topic[4], detail, 13, muted);
+      caption.setOnClickListener(v -> item.performClick());
+      caption.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+      words.addView(caption, lp(-1, -2));
+    }
+    // Rows are divided inside one panel rather than boxed on top of separate lines.
+    panel.removeViewAt(panel.getChildCount() - 1);
+    body.addView(panel, lp(-1, -2));
+    gap(body, 20);
+  }
+
+  private <V extends View> V inspectSetting(V view, String japanese, String reading, String english) {
+    explainLabel(view, japanese, reading, english);
+    view.setAccessibilityDelegate(ENGLISH_MEANING_ACTION);
+    return view;
+  }
+
+  private TextView settingsButton(String label, String reading, String english, Runnable tap) {
+    return inspectSetting(button(label, reading, english, tap), label, reading, english);
+  }
+
+  private TextView settingsCaption(String japanese, String english, int size, int color) {
+    List<SettingsCaption.Part> parts = SettingsCaption.parts(japanese);
+    String reading = SettingsCaption.reading(parts);
+    String language = get("language", "ruby");
+    CharSequence visible = japanese;
+    if (language.equals("kana")) {
+      visible = reading;
+    } else if (language.equals("ruby")) {
+      SpannableStringBuilder rubyText = new SpannableStringBuilder();
+      for (SettingsCaption.Part part : parts) {
+        int start = rubyText.length();
+        rubyText.append(part.text);
+        if (!part.reading.isEmpty() && !known(part.text + "|" + part.reading)) {
+          rubyText.setSpan(new RubySpan(part.reading, color), start, rubyText.length(),
+              Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+      }
+      visible = rubyText;
+    }
+    TextView caption = text(visible, size, color);
+    if (english != null) inspectSetting(caption, japanese, reading, english);
+    return caption;
+  }
+
+  private void openSettingsTopic(int topic) {
+    settingsSearchReturn = null;
+    if (settingsTopic < 0) settingsOverviewScroll = scroll == null ? 0 : scroll.getScrollY();
+    settingsTopic = topic;
+    if (scroll != null) scroll.scrollTo(0, 0);
+    render();
+  }
+
+  private boolean closeSettingsTopic() {
+    if (settingsTopic < 0 || expanding) return false;
+    SettingsSearchReturn target = settingsSearchReturn;
+    settingsSearchReturn = null;
+    if (target != null && target.topic == settingsTopic) {
+      settingsTopic = -1;
+      page = "search";
+      previous = target.previousPage;
+      query = target.text;
+      focusSearch = false;
+      restoringSettingsSearch = target;
+      try {
+        render();
+      } finally {
+        restoringSettingsSearch = null;
+      }
+      sound("back");
+      return true;
+    }
+    settingsTopic = -1;
+    if (scroll != null) scroll.scrollTo(0, 0);
+    render();
+    ScrollView view = scroll;
+    int y = settingsOverviewScroll;
+    if (view != null && y > 0) view.post(() -> view.scrollTo(0, y));
+    sound("back");
+    return true;
+  }
+
+  private void drawerRailSettings() {
+    LinearLayout panel = col();
+    panel.setBackground(menuSurface(14));
+    panel.setPadding(dp(14), dp(12), dp(14), dp(12));
+    LinearLayout heading = label("スライダーの位置", "スライダーのいち", 17);
+    heading.setContentDescription("スライダーの位置 · Slider position");
+    inspectSetting(heading, "スライダーの位置", "スライダーのいち",
+        "Choose which side shows the kana slider in Apps and Saved Words.");
+    panel.addView(heading, lp(-1, -2));
+    gap(panel, 4);
+    panel.addView(settingsCaption("アプリと言葉で使いやすい側を選べます。", "Pick the side that’s easier to reach in Apps and Saved Words.", 13, muted), lp(-1, -2));
+    gap(panel, 10);
+    LinearLayout sides = row();
+    boolean right = isDrawerRailOnRight();
+    for (int i = 0; i < 2; i++) {
+      boolean value = i == 1;
+      String title = value ? "右" : "左";
+      String reading = value ? "みぎ" : "ひだり";
+      String english = value ? "Right" : "Left";
+      boolean selected = right == value;
+      if (value) gap(sides, 8);
+      TextView pick = button(title, reading, english, () -> {
+        if (isDrawerRailOnRight() == value) return;
+        setDrawerRailOnRight(value);
+        render();
+      });
+      inspectSetting(pick, title, reading, value
+          ? "Put the kana slider on the right." : "Put the kana slider on the left.");
+      pick.setText((selected ? "●  " : "○  ") + show(title, reading));
+      pick.setSelected(selected);
+      pick.setBackground(controlSurface(selected ? selectedPlate() : utilityPlate(true)));
+      pick.setContentDescription(title + " · " + english);
+      pick.setMinHeight(dp(54));
+      sides.addView(pick, new LinearLayout.LayoutParams(0, -2, 1));
+    }
+    panel.addView(sides, lp(-1, -2));
+    body.addView(panel, lp(-1, -2));
+  }
+
+  private static final String[] APPEARANCE_THEME_NAMES =
+      {"Blue gray", "Ink black", "Forest green", "Sand"};
+
+  private void appearanceSettings() {
+    settingsGroupTitle("配色", "はいしょく", "Color palette");
+    LinearLayout choices = col();
+    int selectedTheme = Math.max(0, Math.min(themes.length - 1, integer("theme", 0)));
+    for (int i = 0; i < themes.length; i++) {
+      int target = i;
+      boolean selected = selectedTheme == target;
+      ThemePalette.Preview preview = ThemePalette.preview(target, lightNavigation, oledBlack);
+      int rim = selected ? preview.accent : blend(preview.edge, preview.accent, .48f);
+      ConsoleShellDrawable plate = ConsoleShellDrawable.bowed(dp(10), dp(selected ? 2f : 1.25f),
+          preview.top, preview.bottom, rim);
+      if (!lightNavigation) plate.neonOutline(preview.accent, selected ? .68f : .43f);
+      LinearLayout color = choiceRow(choices, themes[i], themeRead[i], APPEARANCE_THEME_NAMES[i], selected, () -> {
+        prefs.edit().putInt("theme", target).apply();
+        render();
+      }, plate, preview.ink, preview.reading, preview.marker);
+      if (selected) color.setTag(SettingsSearchTarget.THEME.tag());
+    }
+    body.addView(choices);
+    gap(body, 10);
+    settingsGroupTitle("表示モード", "ひょうじモード", "Display mode. Your color palette still sets accents.");
+    choice(
+        body,
+        "ダーク",
+        "",
+        "Dark mode",
+        get("mode", AppearanceMode.DEFAULT).equals("dark"),
+        () -> {
+          put("mode", "dark");
+          render();
+        });
+    choice(
+        body,
+        "ライト",
+        "",
+        "Light mode",
+        get("mode", AppearanceMode.DEFAULT).equals("light"),
+        () -> {
+          put("mode", "light");
+          render();
+        });
+    choice(
+        body,
+        "システム",
+        "",
+        "Follow Android appearance",
+        get("mode", AppearanceMode.DEFAULT).equals("system"),
+        () -> {
+          put("mode", "system");
+          render();
+        });
+    choice(
+        body,
+        "時刻に合わせる",
+        "じこくにあわせる",
+        "Follow the Atlanta or Tokyo clock: Light from 5:00 AM and Dark from 6:00 PM.",
+        AppearanceMode.DAY_NIGHT.equals(get("mode", AppearanceMode.DEFAULT)),
+        () -> {
+          put("mode", AppearanceMode.DAY_NIGHT);
+          render();
+        });
+    toggle(body, "OLEDブラック", "オーレッドブラック",
+        "Use pure black whenever the display mode is dark, including at night in time-based mode. Light stays unchanged.",
+        AppearanceMode.OLED_PREF, false, this::render);
+    toggle(body, "季節の色", "きせつのいろ", "Glow in a different color for each season", "seasonColor", true);
+    gap(body, 8);
+    LinearLayout sample = col();
+    sample.setPadding(dp(14), dp(12), dp(14), dp(12));
+    sample.setBackground(menuOutline(utilityPlate(true), false));
+    TextView sampleHeading = text(show("外観の見本", "がいかんのみほん"), 13, accent);
+    TextView sampleType = text(show("彦星", "ひこぼし") + "　" + show("東京", "とうきょう") + "　ABC 123", 21, fg);
+    TextView sampleStatus = text("", 13, fg);
+    sampleStatus.setPadding(0, dp(4), 0, 0);
+    for (TextView part : new TextView[] {sampleHeading, sampleType, sampleStatus}) {
+      part.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+      sample.addView(part, lp(-1, -2));
+    }
+    sample.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+    updateAppearanceSample(sample, sampleStatus);
+    body.addView(sample, lp(-1, -2));
+    gap(body, 6);
+    toggle(body, "CRTフィルター", "", "Static CRT scanlines and slightly darker corners.",
+        "crtFilter", CrtFilterStyle.DEFAULT_ENABLED, () -> {
+          // The activity-wide foreground already applies the effect to this sample.
+          applyCrtFilter();
+          updateAppearanceSample(sample, sampleStatus);
+        });
+    typefaceSettings();
+  }
+
+  private void updateAppearanceSample(LinearLayout sample, TextView status) {
+    int theme = Math.max(0, Math.min(themes.length - 1, integer("theme", 0)));
+    boolean byClock = AppearanceMode.DAY_NIGHT.equals(get("mode", AppearanceMode.DEFAULT));
+    boolean tokyo = flag("tokyo", false);
+    String display = oledBlack ? "OLEDブラック" : lightNavigation ? "ライト" : "ダーク";
+    String mode = byClock ? (tokyo ? "東京" : "アトランタ") + "・" + display : display;
+    String face = pixelStyle() ? "ドット" : show("標準", "ひょうじゅん");
+    boolean crt = flag("crtFilter", CrtFilterStyle.DEFAULT_ENABLED);
+    String line = show(themes[theme], themeRead[theme]) + "・" + mode + "\n"
+        + face + "・CRT " + (crt ? "オン" : "オフ");
+    status.setText(line);
+    sample.setContentDescription("外観の見本 · 彦星、東京、ABC 123 · " + line);
+    String activeDisplay = oledBlack ? "OLED black" : lightNavigation ? "Light" : "Dark";
+    inspectSetting(sample, "外観の見本", "がいかんのみほん",
+        "Appearance sample. " + APPEARANCE_THEME_NAMES[theme] + " palette. " + activeDisplay
+        + (byClock ? " according to the " + (tokyo ? "Tokyo" : "Atlanta") + " clock." : ".")
+        + (pixelStyle() ? " Pixel typeface." : " Standard typeface.")
+        + (crt ? " CRT filter on." : " CRT filter off.")
+        + " The Japanese sample reads Hikoboshi and Tokyo.");
+  }
+
+  private void typefaceSettings() {
+    gap(body, 17);
+    settingsGroupTitle("文字の書体", "もじのしょたい",
+        "Typeface. English and Japanese interface text follow your selection. Tiny Japanese reading guides stay in the standard font.");
+    LinearLayout standard = choice(body, "標準", "ひょうじゅん", "Standard system typeface and smooth playback controls.", !pixelStyle(), () -> {
+      put(PIXEL_TYPEFACE, false);
+      render();
+    });
+    standard.setTag(SettingsSearchTarget.FONT.tag());
+    if (pixelTypeface() != null) {
+      LinearLayout pixel = choice(body, "ドット（16×16）", "", "Japanese pixel typeface with matching pixel-style playback controls.",
+          pixelStyle(), () -> {
+            put(PIXEL_TYPEFACE, true);
+            render();
+          });
+      pixel.setTag(SettingsSearchTarget.PIXEL_FONT.tag());
+    } else {
+      String unavailable = "ドット書体を使えません";
+      TextView unavailableLabel = inspectSetting(text(unavailable, 13, muted), unavailable,
+          "ドットしょたいをつかえません", "The Japanese pixel typeface is unavailable in this build.");
+      unavailableLabel.setTag(SettingsSearchTarget.PIXEL_FONT.tag());
+      body.addView(unavailableLabel, lp(-1, -2));
+    }
+  }
+
+  private void languageSettings() {
+    settingsGroupTitle("日本語の表示", "にほんごのひょうじ", "Japanese text style");
+    choice(
+        body,
+        "ひらがな",
+        "",
+        "Show Japanese readings in kana",
+        get("language", "ruby").equals("kana"),
+        () -> {
+          put("language", "kana");
+          render();
+        });
+    choice(
+        body,
+        "振り仮名",
+        "ふりがな",
+        "Show readings above kanji",
+        get("language", "ruby").equals("ruby"),
+        () -> {
+          put("language", "ruby");
+          render();
+        });
+    choice(
+        body,
+        "漢字",
+        "かんじ",
+        "Show kanji without readings",
+        get("language", "ruby").equals("kanji"),
+        () -> {
+          put("language", "kanji");
+          render();
+        });
+    gap(body, 18);
+    settingsGroupTitle("あいさつ", "", "Greetings");
+    toggle(body, "やさしいあいさつ", "", "Use simpler Japanese for greetings", "simpleGreeting", false);
+    gap(body, 8);
+    settingsLabel("名前", "なまえ", "Name used in greetings. Enter it in katakana.");
+    EditText n = input("カタカナ");
+    n.setContentDescription("あいさつに使う名前 · Name used in greetings");
+    n.setText(get("name", ""));
+    n.setSingleLine(true);
+    n.setMinHeight(dp(52));
+    body.addView(n, lp(-1, -2));
+    gap(body, 8);
+    body.addView(
+        settingsButton(
+            "保存",
+            "ほぞん",
+            "Save your name in katakana",
+            () -> {
+              put("name", n.getText().toString().trim());
+              sound("complete");
+              InputMethodManager keyboard = getSystemService(InputMethodManager.class);
+              if (keyboard != null) keyboard.hideSoftInputFromWindow(n.getWindowToken(), 0);
+              toast(n.getText().toString().trim().isEmpty()
+                  ? "名前を消しました。 · Greeting name cleared."
+                  : "名前を保存しました。 · Greeting name saved.");
+            }),
+        lp(-1, -2));
+  }
+
+  private void audioSettings() {
+    settingsGroupTitle("操作音と振動", "そうさおんとしんどう", "Sound effects and haptics");
+    toggle(body, "操作音", "そうさおん", "Play short sounds when you interact", "sounds", true,
+        () -> { if (!flag("sounds", true)) releaseUiSounds(); });
+    toggle(body, "操作時の振動", "そうさじのしんどう",
+        "Hikoboshi’s own tactile feedback for navigation, Examine, and confirmations. "
+            + "Independent of its sound switch; Android may still limit vibration.",
+        LAUNCHER_HAPTICS, false, () -> {
+          if (!flag(LAUNCHER_HAPTICS, false)) cancelLauncherHaptics();
+          else queueHaptic("complete");
+        });
+    addHapticStrengthChoices();
+    body.addView(inspectSetting(button("振動を試す", "しんどうをためす", "Try haptics", () -> {
+      if (!flag(LAUNCHER_HAPTICS, false)) {
+        toast("操作時の振動をオンにしてください。Turn on haptics first.");
+      } else queueHaptic("preview");
+    }), "振動を試す", "しんどうをためす", "Try Hikoboshi’s confirmation pulse."), lp(-1, -2));
+    gap(body, 16);
+    settingsGroupTitle("動き", "うごき", "Motion");
+    toggle(body, "アニメーション", "", "Animate buttons, page changes, and playback effects.",
+        "motion", true, this::render);
+    gap(body, 12);
+    settingsGroupTitle("音量", "おんりょう", "Hikoboshi effects volume. Uses Android media volume.");
+    TextView volumeValue = text("", 14, accent);
+    volumeValue.setGravity(Gravity.END);
+    volumeValue.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    SeekBar vol = new SeekBar(this);
+    vol.setMax(100);
+    vol.setContentDescription("操作音の音量 · Sound effect volume");
+    vol.setProgress(integer("volume", 65));
+    volumeValue.setText(vol.getProgress() + "%");
+    body.addView(volumeValue, lp(-1, -2));
+    vol.setOnSeekBarChangeListener(
+        new SeekBar.OnSeekBarChangeListener() {
+          public void onStartTrackingTouch(SeekBar v) {}
+
+          public void onProgressChanged(SeekBar v, int x, boolean user) {
+            volumeValue.setText(x + "%");
+            if (user) prefs.edit().putInt("volume", x).apply();
+          }
+
+          public void onStopTrackingTouch(SeekBar v) {
+            sound("select");
+          }
+        });
+    body.addView(vol, lp(-1, 48));
+    body.addView(settingsButton("試聴", "しちょう", "Play a test sound", () -> {
+      AudioManager audio = getSystemService(AudioManager.class);
+      if (!flag("sounds", true)) toast("操作音をオンにしてください。Turn on sound effects first.");
+      else if (integer("volume", 65) == 0)
+        toast("彦星の音量を上げてください。Raise Hikoboshi’s sound volume.");
+      else if (audio != null && audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0)
+        toast("端末のメディア音量を上げてください。Raise Android media volume.");
+      else {
+        pressFeedback.audioHandledDirectly();
+        ensureUiSounds();
+        if (uiSounds == null || !uiSounds.play("complete",
+            Math.max(0, Math.min(100, integer("volume", 65))) / 100f))
+          toast("試聴できませんでした。Could not play the test sound.");
+      }
+    }), lp(-1, -2));
+  }
+
+  private void addHapticStrengthChoices() {
+    settingsLabel("振動の強さ", "しんどうのつよさ",
+        "Hikoboshi haptic strength. Uses amplitude where the motor supports it, and pulse length otherwise.");
+    gap(body, 5);
+    boolean stacked = getResources().getConfiguration().fontScale >= 1.25f
+        || getResources().getConfiguration().screenWidthDp < 320;
+    LinearLayout choices = stacked ? col() : row();
+    int current = Math.max(0, Math.min(2, integer(HAPTIC_STRENGTH, 1)));
+    String[] names = {"弱め", "標準", "強め"};
+    String[] readings = {"よわめ", "ひょうじゅん", "つよめ"};
+    String[] descriptions = {"Soft haptics", "Balanced haptics", "Strong haptics"};
+    for (int i = 0; i < names.length; i++) {
+      int strength = i;
+      boolean selected = i == current;
+      TextView choice = settingsButton(names[i], readings[i], descriptions[i], () -> {
+        if (strength != current) prefs.edit().putInt(HAPTIC_STRENGTH, strength).apply();
+        queueHaptic("preview");
+        if (strength != current) render();
+      });
+      choice.setText((selected ? "● " : "○ ") + show(names[i], readings[i]));
+      choice.setSelected(selected);
+      choice.setBackground(controlSurface(selected ? selectedPlate() : utilityPlate(true)));
+      choice.setContentDescription(names[i] + " · " + descriptions[i] + (selected ? " · 選択中" : ""));
+      if (i > 0) gap(choices, 6);
+      choices.addView(choice, stacked ? lp(-1, -2) : new LinearLayout.LayoutParams(0, -2, 1f));
+    }
+    body.addView(choices);
+    gap(body, 6);
+  }
+
+  private void backupSettings() {
+    LinearLayout save = settingsActionRow(
+        body,
+        "保",
+        "バックアップを保存",
+        "バックアップをほぞん",
+        "Save a local Hikoboshi backup",
+        () -> backupFile(false));
+    inspectSetting(save, "バックアップを保存", "バックアップをほぞん", "Save a local Hikoboshi backup.");
+    LinearLayout restore = settingsActionRow(
+        body,
+        "復",
+        "バックアップを復元",
+        "バックアップをふくげん",
+        "Restore a local Hikoboshi backup",
+        () -> backupFile(true));
+    inspectSetting(restore, "バックアップを復元", "バックアップをふくげん",
+        "Choose a local Hikoboshi backup to restore. You will be asked to confirm.");
+    SharedPreferences releasePrefs = getSharedPreferences(ReleaseNotes.PREFS, MODE_PRIVATE);
+    settingsSwitch(body, "更新内容の自動表示", "こうしんないようのじどうひょうじ",
+        "Automatically show What's New after future updates.",
+        releasePrefs.getBoolean(ReleaseNotes.SHOW_AUTOMATICALLY, true), enabled -> {
+          SharedPreferences.Editor edit = releasePrefs.edit()
+              .putBoolean(ReleaseNotes.SHOW_AUTOMATICALLY, enabled);
+          if (enabled) {
+            // Re-enabling applies to future versions, not the current notes the user skipped.
+            try {
+              long installedCode = getPackageManager().getPackageInfo(getPackageName(), 0)
+                  .getLongVersionCode();
+              edit.putLong(ReleaseNotes.HANDLED_VERSION, ReleaseNotes.handledThrough(
+                  installedCode, releasePrefs.getLong(ReleaseNotes.HANDLED_VERSION, 0L)));
+            } catch (PackageManager.NameNotFoundException ignored) {
+              // Keep the preference even if Android cannot supply a package version.
+            }
+          }
+          edit.apply();
+        });
+    body.addView(settingsButton("使い方と出典", "つかいかたとしゅってん", "Help and credits", this::showHelp), lp(-1, -2));
+  }
+
+  private void homeLayouts() {
+    String[] ids = {"list", "mixed", "grid"}, names = {"リスト", "ミックス", "グリッド"};
+    String[] descriptions = {"Show shortcuts in a list", "Use a grid when there is room",
+        "Show shortcuts in a grid"};
+    for (int i = 0; i < ids.length; i++) {
+      final String key = ids[i];
+      choice(body, names[i], "", descriptions[i], get("layout", "mixed").equals(key), () -> {
+        put("layout", key);
+        render();
+      });
+    }
+    toggle(body, "天気を表示", "てんきをひょうじ",
+        "Show Atlanta and Tokyo weather from Open-Meteo. No device location is used.",
+        "homeWeather", true, this::updateHomeWeather);
+    if (page.equals("settings")) {
+      toggle(body, "80％を満充電として表示", "はちじゅっぱーせんとをまんじゅうでんとしてひょうじ",
+          "Scale Hikoboshi’s battery display: 80% actual reads 100%, and 40% reads 50%. This does not change charging.",
+          BatteryDisplayScale.PREF, false, this::updateDeviceIndicators);
+    }
+  }
+
+  private boolean notificationAccess() {
+    NotificationManager manager = getSystemService(NotificationManager.class);
+    return manager != null && manager.isNotificationListenerAccessGranted(mediaComponent());
+  }
+
+  private String permissionState() {
+    return holdsHome() + ":" + notificationAccess() + ":" + AnkiExport.available(this)
+        + ":" + (checkSelfPermission(AnkiExport.permission(this)) == PackageManager.PERMISSION_GRANTED);
+  }
+
+  private void permissionsCard() {
+    lastHomePermissionState = permissionState();
+    if (settingsTopic != 4) {
+      settingsLabel("権限と連携", "けんげんとれんけい", "Permissions and integrations");
+      gap(body, 8);
+    }
+    LinearLayout card = col();
+    card.setBackground(menuSurface(14));
+    card.setPadding(dp(14), dp(7), dp(14), dp(10));
+    body.addView(settingsCaption("再生とAnkiDroidの連携は任意です。",
+        "Choose Hikoboshi as the Home app in Android. Playback access and direct AnkiDroid export are optional.",
+        14, muted), lp(-1, -2));
+    gap(body, 10);
+    permissionRow(card, "家", "ホームアプリ", "ホームアプリ", "Default Home app",
+        holdsHome() ? "彦星を使用中" : "彦星は未設定", this::chooseHome);
+    boolean anki = AnkiExport.available(this);
+    boolean granted = checkSelfPermission(AnkiExport.permission(this)) == PackageManager.PERMISSION_GRANTED;
+    permissionRow(card, "語", "AnkiDroid へのアクセス", "AnkiDroid へのアクセス",
+        "Optional permission for direct vocabulary export. TSV export does not need it.",
+        !anki ? "未インストール・任意" : granted ? "許可済み" : "書き出し時に確認",
+        () -> showConsole(dialogBuilder()
+            .setMessage("AnkiDroid があれば、単語帳の書き出し時にアクセスを確認します。TSV は権限なしで書き出せます。\n\n"
+                + "Hikoboshi asks for access when you export to AnkiDroid. TSV export needs no access.")
+            .setPositiveButton("閉じる", null), "AnkiDroid"));
+    permissionRow(card, "再", "再生の通知アクセス", "さいせいのつうちアクセス",
+        "Playback notification access. Open Playback settings to review or change this optional access.",
+        notificationAccess() ? "許可済み" : "未許可・任意", () -> openSettingsTopic(5));
+    body.addView(card, lp(-1, -2));
+  }
+
+  private LinearLayout permissionRow(LinearLayout parent, String icon, String name, String reading,
+      String meaning, String state, Runnable action) {
+    LinearLayout line = settingsActionRow(parent, icon, name, reading, meaning, action);
+    line.setMinimumHeight(dp(72));
+    line.setPaddingRelative(dp(2), dp(10), dp(2), dp(10));
+    line.setBackground(controlSurface(utilityPlate(false)));
+    LinearLayout words = (LinearLayout) line.getChildAt(2);
+    gap(words, 4);
+    String explanation;
+    switch (state) {
+      case "彦星を使用中": explanation = "Hikoboshi is the current Home app."; break;
+      case "彦星は未設定": explanation = "Hikoboshi is not the default Home app yet."; break;
+      case "許可済み": explanation = "Permission granted."; break;
+      case "未許可・任意": explanation = "Permission is optional and has not been granted."; break;
+      case "未インストール・任意": explanation = "The optional app is not installed."; break;
+      case "書き出し時に確認": explanation = "Hikoboshi will ask for permission when you export."; break;
+      default: explanation = null;
+    }
+    TextView status = settingsCaption(state, explanation, 12, accent);
+    if (explanation != null) status.setOnClickListener(v -> line.performClick());
+    status.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    words.addView(status, lp(-1, -2));
+    String details = meaning + (explanation == null ? "" : " " + explanation);
+    inspectSetting(line, name, reading, details);
+    line.setContentDescription(name + " · " + state + " · " + details);
+    return line;
+  }
+
+  private void chooseHome() {
+    RoleManager role = getSystemService(RoleManager.class);
+    try {
+      if (role != null && role.isRoleAvailable(RoleManager.ROLE_HOME) && !holdsHome())
+        startActivityForResult(role.createRequestRoleIntent(RoleManager.ROLE_HOME), 1);
+      else startActivity(new Intent(Settings.ACTION_HOME_SETTINGS));
+    } catch (ActivityNotFoundException unsupported) {
+      toast("ホームアプリの設定を開けません");
+    }
+  }
+
+  private void showHelp() {
+    showConsole(dialogBuilder()
+        .setMessage(
+            SearchGestureTip.GESTURES + " " + SearchGestureTip.ACCESSIBLE_SEARCH
+                + "\n\nLong-press Japanese text for help where available. 読める hides the reading for"
+                + " that word in 振り仮名 mode.\n\n"
+                + "Set or change your launcher under 設定 → 権限と連携 → ホームアプリ. You can choose One UI Home again"
+                + " at any time. Playback controls are optional and use Android notification"
+                + " access.\n\n"
+                + "Offline dictionary: adapted from JMdict by EDRDG via JMdict Simplified (CC BY-SA"
+                + " 4.0). Calendar: Japan Cabinet Office and U.S. Office of Personnel Management.")
+        .setPositiveButton("OK", null), "彦星 · 使い方");
+  }
+
+  private void settingsLabel(String k, String r, String meaning) {
+    LinearLayout title = inspectSetting(label(k, r, 17), k, r, meaning);
+    body.addView(title, lp(-1, -2));
+  }
+
+  private void section(String k, String r) {
+    gap(body, 20);
+    String meaning;
+    switch (k) {
+      case "外観": meaning = "Appearance"; break;
+      case "画面配置": meaning = "Home screen layout"; break;
+      case "言語設定": meaning = "Language settings"; break;
+      case "名前": meaning = "Name"; break;
+      case "音と操作": meaning = "Sound and interaction"; break;
+      case "再生": meaning = "Playback"; break;
+      case "データ": meaning = "Data and backups"; break;
+      default: meaning = k;
+    }
+    settingsLabel(k, r, meaning);
+    gap(body, 8);
+  }
+
+  private LinearLayout choice(LinearLayout p, String k, String r, String meaning, boolean checked, Runnable run) {
+    ConsoleShellDrawable plate = checked
+        ? actionPlate(false, oledBlack ? accent : blend(edge, accent, .2f)) : utilityPlate(true);
+    return choiceRow(p, k, r, meaning, checked, run, page.equals("settings") ? menuOutline(plate, checked) : plate,
+        fg, muted, accent);
+  }
+
+  private LinearLayout choiceRow(LinearLayout p, String k, String r, String meaning, boolean checked,
+      Runnable run, Drawable plate, int ink, int readingInk, int markerColor) {
+    LinearLayout line = row();
+    line.setBackground(controlSurface(plate));
+    line.setPadding(dp(12), dp(8), dp(12), dp(8));
+    if (page.equals("settings")) line.setMinimumHeight(dp(54));
+    line.addView(label(k, r, 16, ink, readingInk), new LinearLayout.LayoutParams(0, -2, 1));
+    TextView check = text(checked ? "●" : "○", 18, markerColor);
+    check.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    line.addView(check, lp(24, 32));
+    line.setContentDescription(k + (checked ? " · 選択中" : ""));
+    press(line, run, "select", k, r, meaning);
+    if (page.equals("settings")) {
+      line.setSelected(checked);
+      inspectSetting(line, k, r, meaning);
+    }
+    p.addView(line, lp(-1, -2));
+    gap(p, page.equals("settings") ? 9 : 6);
+    return line;
+  }
+
+  private void toggle(LinearLayout p, String k, String r, String meaning, String key, boolean def) {
+    toggle(p, k, r, meaning, key, def, null);
+  }
+
+  private void toggle(LinearLayout p, String k, String r, String meaning, String key, boolean def,
+      Runnable changed) {
+    settingsSwitch(p, k, r, meaning, flag(key, def), checked -> {
+      put(key, checked);
+      if (changed != null) changed.run();
+    }).setTag(SettingsSearchTarget.tag(key));
+  }
+
+  private LinearLayout settingsSwitch(LinearLayout p, String k, String r, String meaning, boolean checked,
+      java.util.function.Consumer<Boolean> changed) {
+    LinearLayout line = row();
+    line.setMinimumHeight(dp(56));
+    line.setPaddingRelative(dp(11), dp(5), dp(3), dp(5));
+    line.addView(label(k, r, 16), new LinearLayout.LayoutParams(0, -2, 1));
+    Switch sw = new Switch(this);
+    sw.setHapticFeedbackEnabled(false);
+    applyUiTypeface(sw);
+    sw.setChecked(checked);
+    sw.setContentDescription(k);
+    sw.setOnCheckedChangeListener(
+        (v, b) -> {
+          changed.accept(b);
+          sound("select");
+        });
+    press(line, () -> sw.setChecked(!sw.isChecked()), "", k, r, meaning);
+    inspectSetting(line, k, r, meaning);
+    inspectSetting(sw, k, r, meaning);
+    if (page.equals("settings")) {
+      line.setContentDescription(k);
+      line.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+      sw.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+      // One TalkBack stop reports the action, state, and Examine help for the whole row.
+      line.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+        @Override public void onInitializeAccessibilityNodeInfo(View host,
+            android.view.accessibility.AccessibilityNodeInfo info) {
+          ENGLISH_MEANING_ACTION.onInitializeAccessibilityNodeInfo(host, info);
+          info.setClassName(Switch.class.getName());
+          info.setCheckable(true);
+          info.setChecked(sw.isChecked());
+        }
+      });
+    }
+    line.addView(sw, lp(65, 48));
+    p.addView(line, lp(-1, -2));
+    return line;
+  }
+
+  private void updateAmbientMotion() {
+    boolean animate = active && screenInteractive && motion();
+    favoritesShine.setEnabled(animate && page.equals("home") && !expanding);
+    if (clock != null) clock.setColonPulseEnabled(animate);
+    if (dailyTrain != null) dailyTrain.setMotionEnabled(animate);
+    updateMediaVisualizer();
+    updateMediaWave();
+    syncDisplayRefresh();
+  }
+
+  @Override
+  public boolean dispatchKeyEvent(KeyEvent event) {
+    if (event.getAction() == KeyEvent.ACTION_DOWN) noteInteractiveInput();
+    return super.dispatchKeyEvent(event);
+  }
+
+  @Override
+  public boolean dispatchGenericMotionEvent(MotionEvent event) {
+    if (event.getActionMasked() == MotionEvent.ACTION_SCROLL) noteInteractiveInput();
+    return super.dispatchGenericMotionEvent(event);
+  }
+
+  @Override
+  public boolean dispatchTouchEvent(MotionEvent e) {
+    if (e.getActionMasked() == MotionEvent.ACTION_DOWN) searchRestoreTouch++;
+    int action = e.getActionMasked();
+    if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE
+        || action == MotionEvent.ACTION_UP) noteInteractiveInput();
+    if (action == MotionEvent.ACTION_DOWN) {
+      touchInProgress = true;
+      ++drawerInteraction;
+    }
+    else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+      touchInProgress = false;
+      scheduleReleaseNotes();
+      if (appCatalogUiDirty && page.equals("apps")) handler.post(this::renderAppCatalogIfNeeded);
+    }
+    if (action == MotionEvent.ACTION_DOWN) {
+      swallowSectionGesture = false;
+      clearWorkspaceGesture();
+    }
+    if (LauncherDialog.isShowing(this)) {
+      clearWorkspaceGesture();
+      if (swallowSectionGesture) return finishSwallowedTouch(action);
+      return super.dispatchTouchEvent(e);
+    }
+
+    if (action == MotionEvent.ACTION_DOWN) {
+      downX = e.getX();
+      downY = e.getY();
+      prepareSearchDismiss(e);
+      canPull =
+          page.equals("home")
+          && (scroll == null || scroll.getScrollY() == 0)
+          && workspace != null
+          && downY > workspace.getTop() + dp(15)
+          && downY < workspace.getBottom()
+          && !editing && !expanding;
+      if (MainPageSwipe.isMainPage(page) && !editing && !expanding && canStartSectionSwipe(e)) {
+        swipeStartPage = page;
+        swipeWorkspace = workspace;
+        animateSwipePreview = motion();
+      }
+    } else if (action == MotionEvent.ACTION_POINTER_DOWN || e.getPointerCount() > 1) {
+      // A gesture with more than one finger never commits a page switch.
+      clearWorkspaceGesture();
+    } else if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
+      float dx = e.getX() - downX, dy = e.getY() - downY;
+      if (searchSwipeTarget != null && searchSwipeTarget == scroll && page.equals("search")
+          && !expanding) {
+        if (!swallowSectionGesture
+            && (MainPageSwipe.axis(dx, dy, dp(18)) == MainPageSwipe.Axis.HORIZONTAL
+                || dy >= dp(18)
+                || (!searchSwipeFromHeader && searchResultsScrollable()))) {
+          searchSwipeTarget = null;
+        } else if (swallowSectionGesture || MainPageSwipe.isUpwardSearchSwipe(dx, dy, dp(18))) {
+          if (!swallowSectionGesture) {
+            cancelChildTouch(e);
+            swallowSectionGesture = true;
+          }
+          if (action == MotionEvent.ACTION_UP) {
+            // The heading is near the top edge, so it cannot travel as far as a full list swipe.
+            boolean dismiss = MainPageSwipe.isUpwardSearchSwipe(dx, dy, dp(searchSwipeFromHeader ? 28 : 72));
+            clearWorkspaceGesture();
+            swallowSectionGesture = false;
+            if (dismiss) go(previous, "back");
+          }
+          return true;
+        }
+      }
+      if (swipeStartPage != null
+          && swipeStartPage.equals(page) && swipeWorkspace == workspace && !editing && !expanding) {
+        if (swipeAxis == MainPageSwipe.Axis.UNDECIDED)
+          swipeAxis = MainPageSwipe.axis(dx, dy, dp(14));
+        // Brief, clearly horizontal drag feedback; keep vertical scrolling and system edges.
+        if (swipeAxis == MainPageSwipe.Axis.HORIZONTAL
+            && (swallowSectionGesture || MainPageSwipe.qualifies(dx, dy, dp(22)))) {
+          boolean horizontalDragClaimed = swallowSectionGesture;
+          if (!swallowSectionGesture) {
+            cancelChildTouch(e);
+            swallowSectionGesture = true;
+            canPull = false;
+          }
+          if (action == MotionEvent.ACTION_UP) {
+            String target = MainPageSwipe.releaseTarget(swipeStartPage, dx, dy, dp(48),
+                horizontalDragClaimed);
+            finishSwipePreview(target == null);
+            clearWorkspaceGesture();
+            swallowSectionGesture = false;
+            if (target != null) go(target, "navigate", true);
+          } else if (animateSwipePreview && body != null) {
+            if (swipePreview != body) {
+              swipePreview = body;
+              swipePreview.animate().cancel();
+              swipeGrabAt = dx;
+              swipeGrabOffset = swipePreview.getTranslationX();
+              swipeGrabbedTransition = Math.abs(swipeGrabOffset) > .5f;
+            }
+            boolean hasNeighbor = MainPageSwipe.target(swipeStartPage, dx) != null;
+            swipePreview.setTranslationX(swipeGrabbedTransition
+                ? MainPageSwipe.grabbedPreviewOffset(dx, swipeGrabAt, swipeGrabOffset, dp(22),
+                    dp(40), hasNeighbor)
+                : MainPageSwipe.previewOffset(dx, dp(40), hasNeighbor));
+          }
+          return true;
+        }
+      }
+      if (action == MotionEvent.ACTION_MOVE && canPull && dy > dp(86) && Math.abs(dx) < dp(65)) {
+        cancelChildTouch(e);
+        clearWorkspaceGesture();
+        swallowSectionGesture = true;
+        markSearchGestureTipHandled();
+        go("search", "open");
+        return true;
+      }
+    }
+    if (action == MotionEvent.ACTION_CANCEL) finishSwipePreview(true);
+    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) clearWorkspaceGesture();
+    if (swallowSectionGesture) return finishSwallowedTouch(action);
+    return super.dispatchTouchEvent(e);
+  }
+
+  private boolean searchResultsScrollable() {
+    return scroll != null && (scroll.canScrollVertically(1) || scroll.canScrollVertically(-1));
+  }
+
+  private void prepareSearchDismiss(MotionEvent e) {
+    if (!page.equals("search") || expanding || scroll == null || root == null || body == null)
+      return;
+    android.view.accessibility.AccessibilityManager manager =
+        getSystemService(android.view.accessibility.AccessibilityManager.class);
+    if (manager != null && manager.isTouchExplorationEnabled()) return;
+
+    int[] where = new int[2];
+    scroll.getLocationOnScreen(where);
+    float x = e.getRawX(), y = e.getRawY();
+    if (y < where[1] + dp(4) || y >= where[1] + scroll.getHeight()) return;
+    root.getLocationOnScreen(where);
+    int left = dp(28), right = left;
+    if (root.getRootWindowInsets() != null) {
+      android.graphics.Insets insets = root.getRootWindowInsets().getSystemGestureInsets();
+      left = Math.max(left, insets.left);
+      right = Math.max(right, insets.right);
+      if (y >= where[1] + root.getHeight() - insets.bottom) return;
+    }
+    if (x <= where[0] + left || x >= where[0] + root.getWidth() - right) return;
+
+    View field = body.findViewWithTag("searchInput");
+    if (field == null) return;
+    field.getLocationOnScreen(where);
+    searchSwipeFromHeader = scroll.getScrollY() == 0 && y < where[1];
+    boolean insideField = x >= where[0] && x < where[0] + field.getWidth()
+        && y >= where[1] && y < where[1] + field.getHeight();
+    if (!insideField && (searchSwipeFromHeader || !searchResultsScrollable()))
+      searchSwipeTarget = scroll;
+  }
+
+  private boolean canStartSectionSwipe(MotionEvent e) {
+    if (root == null || workspace == null) return false;
+    android.view.accessibility.AccessibilityManager manager =
+        getSystemService(android.view.accessibility.AccessibilityManager.class);
+    if (manager != null && manager.isTouchExplorationEnabled()) return false;
+    int[] where = new int[2];
+    workspace.getLocationOnScreen(where);
+    int verticalInset = Math.max(dp(15), Math.round(workspace.getHeight() * .10f));
+    if (e.getRawY() <= where[1] + verticalInset
+        || e.getRawY() >= where[1] + workspace.getHeight() - verticalInset) return false;
+    int leftEdge = dp(28), rightEdge = leftEdge;
+    if (Build.VERSION.SDK_INT >= 29 && root.getRootWindowInsets() != null) {
+      android.graphics.Insets system = root.getRootWindowInsets().getSystemGestureInsets();
+      leftEdge = Math.max(leftEdge, system.left);
+      rightEdge = Math.max(rightEdge, system.right);
+    }
+    root.getLocationOnScreen(where);
+    if (e.getRawX() <= where[0] + leftEdge
+        || e.getRawX() >= where[0] + root.getWidth() - rightEdge) return false;
+    if (kanaRail != null) {
+      kanaRail.getLocationOnScreen(where);
+      if (e.getRawX() >= where[0] && e.getRawX() < where[0] + kanaRail.getWidth()
+          && e.getRawY() >= where[1] && e.getRawY() < where[1] + kanaRail.getHeight()) return false;
+    }
+    if (page.equals("vocab") && body != null) {
+      View field = body.findViewWithTag(SAVED_WORD_SEARCH_FIELD);
+      if (field != null) {
+        field.getLocationOnScreen(where);
+        if (e.getRawX() >= where[0] && e.getRawX() < where[0] + field.getWidth()
+            && e.getRawY() >= where[1] && e.getRawY() < where[1] + field.getHeight()) return false;
+      }
+    }
+    return true;
+  }
+
+  private void finishSwipePreview(boolean settle) {
+    View preview = swipePreview;
+    swipePreview = null;
+    if (preview == null) return;
+    if (settle && preview == body && motion())
+      preview.animate().translationX(0f).translationY(0f).alpha(1f)
+          .setDuration(MainPageSwipe.RETURN_MS)
+          .setInterpolator(PAGE_SLIDE).start();
+    else resetViewMotion(preview);
+  }
+
+  private void clearWorkspaceGesture() {
+    finishSwipePreview(false);
+    animateSwipePreview = false;
+    swipeGrabbedTransition = false;
+    canPull = false;
+    searchSwipeTarget = null;
+    searchSwipeFromHeader = false;
+    swipeStartPage = null;
+    swipeWorkspace = null;
+    swipeAxis = MainPageSwipe.Axis.UNDECIDED;
+  }
+
+  private boolean finishSwallowedTouch(int action) {
+    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)
+      swallowSectionGesture = false;
+    return true;
+  }
+
+  private void cancelChildTouch(MotionEvent e) {
+    MotionEvent cancel = MotionEvent.obtain(e);
+    cancel.setAction(MotionEvent.ACTION_CANCEL);
+    super.dispatchTouchEvent(cancel);
+    cancel.recycle();
+  }
+}

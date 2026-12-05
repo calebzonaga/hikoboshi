@@ -1,0 +1,212 @@
+package dev.kotoba.launcher;
+
+import android.content.SharedPreferences;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.util.*;
+import org.json.*;
+
+final class LocalBackup {
+  static final int MAX_BYTES = 2_000_000;
+  private static final int MAX_SAVED_WORDS = 4000;
+  private static final int MAX_SET_ENTRIES = 5000;
+  private static final String PIN_LABEL_PREFIX = "homePinLabel:";
+  private static final Set<String> STRINGS =
+      stringSet(
+          "mode",
+          "layout",
+          "appLayout",
+          "language",
+          "name",
+          "note",
+          SerialStory.BOOKMARK,
+          "saved_words_v2",
+          "favoriteOrder");
+  private static final Set<String> FLAGS =
+      stringSet("tokyo", "seasonColor", "sounds", "launcherHaptics", "motion", "simpleGreeting", "drawerRailOnRight",
+          "crtFilter", "pixelTypeface", "homeWeather", "mediaWave", "trainStatic", "mediaVisualizer", "mediaPixelArt", BatteryDisplayScale.PREF, AppearanceMode.OLED_PREF,
+          SerialStory.READINGS);
+  private static final Set<String> INTS = stringSet("theme", "volume", "hapticStrength");
+  private static final Set<String> SETS = stringSet("favorites", "known", "words", SavedWords.STARS_PREF);
+
+  private static Set<String> stringSet(String... words) {
+    return Collections.unmodifiableSet(new HashSet<>(Arrays.asList(words)));
+  }
+
+  static byte[] encodeUtf8(SharedPreferences prefs) throws JSONException {
+    JSONObject entries = new JSONObject();
+    for (Map.Entry<String, ?> e : prefs.getAll().entrySet()) {
+      String k = e.getKey();
+      Object v = e.getValue();
+      if (v instanceof String && isText(k)) entries.put(k, v);
+      else if (v instanceof Boolean && FLAGS.contains(k)) entries.put(k, v);
+      else if (v instanceof Integer && INTS.contains(k)) entries.put(k, v);
+      else if (v instanceof Set<?> && SETS.contains(k)) entries.put(k, new JSONArray((Set<?>) v));
+    }
+    validateKnownEntries(entries);
+    byte[] payload = new JSONObject()
+        .put("format", "kotoba-backup")
+        .put("version", 1)
+        .put("created_at", Instant.now().toString())
+        .put("preferences", entries)
+        .toString(2).getBytes(StandardCharsets.UTF_8);
+    requireSize(payload.length);
+    return payload;
+  }
+
+  static void requireSize(int bytes) throws JSONException {
+    if (bytes > MAX_BYTES) throw new JSONException("Backup exceeds size limit");
+  }
+
+  static final class Preview {
+    private final JSONObject entries;
+    final Instant createdAt;
+    final int savedWordCount, starCount, homePinCount;
+    final boolean hasNote;
+
+    private Preview(JSONObject entries, Instant createdAt) throws JSONException {
+      this.entries = entries;
+      this.createdAt = createdAt;
+      Map<String, Lexicon.Word> words = new LinkedHashMap<>();
+      JSONArray rows = new JSONArray(entries.optString("saved_words_v2", "[]"));
+      for (int i = 0; i < rows.length(); i++) {
+        JSONArray row = rows.getJSONArray(i);
+        Lexicon.Word word = new Lexicon.Word(row.getString(0), row.getString(1),
+            row.getString(2), row.getString(3), row.getString(4));
+        words.put(word.id, word);
+      }
+      for (String legacy : stringEntries(entries.optJSONArray("words"))) {
+        Lexicon.Word word = Lexicon.get(legacy);
+        if (word != null) words.putIfAbsent(word.id, word);
+      }
+      savedWordCount = words.size();
+      Set<String> starred = stringEntries(entries.optJSONArray(SavedWords.STARS_PREF));
+      int count = 0;
+      for (Lexicon.Word word : words.values())
+        if (starred.contains(SavedWordIndex.starIdentity(word))) count++;
+      starCount = count;
+      homePinCount = stringEntries(entries.optJSONArray("favorites")).size();
+      hasNote = !entries.optString("note", "").trim().isEmpty();
+    }
+  }
+
+  private static Set<String> stringEntries(JSONArray values) throws JSONException {
+    Set<String> set = new HashSet<>();
+    if (values != null)
+      for (int i = 0; i < values.length(); i++) set.add(values.getString(i));
+    return set;
+  }
+
+  static Preview previewUtf8(byte[] payload) throws JSONException {
+    requireSize(payload.length);
+    String text;
+    try {
+      text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(payload)).toString();
+    } catch (CharacterCodingException invalid) {
+      throw new JSONException("Backup is not valid UTF-8");
+    }
+    requireBoundedJson(text);
+    JSONTokener tokenizer = new JSONTokener(text);
+    Object parsed = tokenizer.nextValue();
+    if (!(parsed instanceof JSONObject) || tokenizer.nextClean() != 0)
+      throw new JSONException("Backup is not one JSON object");
+    JSONObject backup = (JSONObject) parsed;
+    if (!"kotoba-backup".equals(backup.opt("format"))
+        || !Integer.valueOf(1).equals(backup.opt("version")))
+      throw new JSONException("Backup format not supported");
+    JSONObject entries = backup.getJSONObject("preferences");
+    validateKnownEntries(entries);
+    Instant createdAt = null;
+    Object stamp = backup.opt("created_at");
+    if (stamp instanceof String) {
+      try {
+        createdAt = Instant.parse((String) stamp);
+      } catch (DateTimeParseException ignored) {
+        // Optional metadata is not part of v1's restore contract.
+      }
+    }
+    return new Preview(entries, createdAt);
+  }
+
+  static boolean restore(SharedPreferences prefs, Preview preview) throws JSONException {
+    JSONObject entries = preview.entries;
+    SharedPreferences.Editor out = prefs.edit();
+    for (String key : prefs.getAll().keySet())
+      if (isText(key) || FLAGS.contains(key) || INTS.contains(key) || SETS.contains(key))
+        out.remove(key);
+    for (Iterator<String> keys = entries.keys(); keys.hasNext(); ) {
+      String key = keys.next();
+      Object value = entries.get(key);
+      if (isText(key)) {
+        String v = (String) value;
+        // Names and readings are stored as authored. Truncating during restore both breaks
+        // round trips and can slice a supplementary character in half.
+        if (key.startsWith("glyph:") && !v.isEmpty())
+          v = v.substring(0, v.offsetByCodePoints(0, 1));
+        out.putString(key, v);
+      } else if (FLAGS.contains(key))
+        out.putBoolean(key, (Boolean) value);
+      else if (INTS.contains(key)) {
+        int n = (Integer) value;
+        int max = key.equals("theme") ? 3 : key.equals("hapticStrength") ? 2 : 100;
+        out.putInt(key, Math.max(0, Math.min(n, max)));
+      } else if (SETS.contains(key)) {
+        out.putStringSet(key, stringEntries((JSONArray) value));
+      }
+    }
+    if (AppearanceMode.isLegacyOled(entries.optString("mode", ""))) {
+      out.putString("mode", AppearanceMode.DARK);
+      out.putBoolean(AppearanceMode.OLED_PREF, true);
+    }
+    // Called on the IO worker. Do not report success before Android confirms the write.
+    return out.commit();
+  }
+
+  private static void validateKnownEntries(JSONObject entries) throws JSONException {
+    for (Iterator<String> keys = entries.keys(); keys.hasNext(); ) {
+      String key = keys.next();
+      Object value = entries.get(key);
+      if (isText(key)) {
+        if (!(value instanceof String)) throw invalidType(key);
+        if ("saved_words_v2".equals(key)) {
+          requireBoundedJson((String) value);
+          JSONArray words = new JSONArray((String) value);
+          if (words.length() > MAX_SAVED_WORDS) throw new JSONException("Too many saved words");
+          for (int i = 0; i < words.length(); i++) {
+            JSONArray row = words.getJSONArray(i);
+            if (row.length() != 5) throw new JSONException("Invalid saved word");
+            for (int j = 0; j < 5; j++)
+              if (!(row.get(j) instanceof String)) throw invalidType(key);
+          }
+        }
+      } else if (FLAGS.contains(key)) {
+        if (!(value instanceof Boolean)) throw invalidType(key);
+      } else if (INTS.contains(key)) {
+        if (!(value instanceof Integer)) throw invalidType(key);
+      } else if (SETS.contains(key)) {
+        if (!(value instanceof JSONArray)) throw invalidType(key);
+        JSONArray values = (JSONArray) value;
+        int max = SavedWords.STARS_PREF.equals(key) ? MAX_SAVED_WORDS : MAX_SET_ENTRIES;
+        if (values.length() > max) throw new JSONException("Too many list entries");
+        for (int i = 0; i < values.length(); i++)
+          if (!(values.get(i) instanceof String)) throw invalidType(key);
+      }
+    }
+  }
+
+  private static void requireBoundedJson(String text) throws JSONException {
+    if (!BackupJsonDepth.bounded(text)) throw new JSONException("Invalid backup nesting");
+  }
+
+  private static JSONException invalidType(String key) {
+    return new JSONException("Invalid backup value type for " + key);
+  }
+
+  private static boolean isText(String key) {
+    return STRINGS.contains(key) || key.startsWith("name:") || key.startsWith("glyph:")
+        || key.startsWith("reading:") || key.startsWith(PIN_LABEL_PREFIX);
+  }
+}

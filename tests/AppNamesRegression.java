@@ -1,0 +1,53 @@
+package dev.kotoba.launcher;
+
+/** Pure Java checks for keeping the source title separate from generated drawer text. */
+public final class AppNamesRegression {
+  public static void main(String[] args) {
+    check("Google 翻訳", AppNames.japanese("Google 翻訳"));
+    check("ＡＢＣ　銀行！", AppNames.japanese("ＡＢＣ　銀行！"));
+    check(" Yahoo! ニュース ".trim(), AppNames.japanese(" Yahoo! ニュース "));
+    check("ゲーム「か\u3099」", AppNames.japanese("ゲーム「か\u3099」"));
+    check("𠮷", AppNames.japanese("𠮷"));
+    check("ｶﾒﾗ", AppNames.japanese("ｶﾒﾗ"));
+    check("👩‍👩‍👦 写真", AppNames.japanese("👩‍👩‍👦 写真"));
+    check("Google 地図", AppNames.japanese("\u202eGoogle 地図\n"));
+    check("Google フォト", AppNames.nativeJapaneseLabel("Google フォト", "Photos"));
+    check("カメラ Pro", AppNames.nativeJapaneseLabel("Camera", "カメラ Pro"));
+    check("", AppNames.nativeJapaneseLabel("Maps", "Google Maps"));
+    check("地図", AppNames.japanese("Google Maps"));
+    check("セ", AppInitial.of("設定", "セッテイ"));
+    check("設", AppNames.favoriteGlyph("", "設定", "セ"));
+    check("カ", AppNames.favoriteGlyph("カメラ", "カメラ", "カ"));
+    check("レ", AppNames.favoriteGlyph("れんしゅう", "レンシュウ", "レ"));
+    check("字", AppNames.favoriteGlyph("字", "アンキドロイド", "ア"));
+    check("𠮷", AppNames.favoriteGlyph("𠮷野家", "𠮷野家", "ヨ"));
+    check("ガ", AppNames.favoriteGlyph("ｶﾞ", "ゲーム", "ゲ"));
+    check("ス", AppNames.favoriteGlyph("AB", "スポティファイ", "ス"));
+    check("他", AppNames.favoriteGlyph("🎵", "♪", "・"));
+    check("ギットハブ", AppNames.japanese("GitHub"));
+    check("リンクトイン", AppNames.japanese("LinkedIn"));
+    check("ファイアフォックス", AppNames.japanese("Mozilla Firefox"));
+    check("ワンパスワード", AppNames.japanese("1Password"));
+    check("ユーチューブ スタジオ", AppNames.japanese("YouTube Studio"));
+    check("NHKニュース", AppNames.japanese("NHKニュース"));
+    check("えぬえいちけー にゅーす", AppNames.appReading("NHKニュース", ""));
+    check("ぐーぐる ほんやく", AppNames.appReading("Google　翻訳", ""));
+    check("のりかえあんない", AppNames.appReading("乗り換え案内", ""));
+    check("よしのや", AppNames.appReading("𠮷野家", ""));
+    check("かすたむ", AppNames.appReading("Google フォト", "ｶｽﾀﾑ"));
+    check("・", AppNames.indexInitial("雲梟", AppNames.appReading("雲梟", "")));
+    check("雲", AppNames.drawerInitial("雲梟", AppNames.indexInitial("雲梟", "")));
+    check(AppDrawerIndex.OTHER, AppDrawerIndex.kanaRow(AppNames.indexInitial("雲梟", ""), "雲梟"));
+    check("か", AppDrawerIndex.kanaRow(AppNames.appReading("Google フォト", "")));
+    check("え", AppNames.appReading("NHKニュース", "").substring(0, 1));
+    check("カ", AppNames.indexInitial("Google フォト", AppNames.appReading("Google フォト", "カスタム")));
+    check("ワ", AppNames.indexInitial("1Password", AppNames.appReading("1Password", "")));
+    check("ド", AppNames.indexInitial("ドロップボックス", ""));
+    System.out.println("40 drawer locale, exact reading, index, and Favorites glyph checks passed");
+  }
+
+  private static void check(String expected, String actual) {
+    if (!expected.equals(actual))
+      throw new AssertionError("Expected [" + expected + "] but got [" + actual + "]");
+  }
+}

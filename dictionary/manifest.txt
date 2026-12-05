@@ -1,0 +1,5 @@
+cbbcfb8e62752161821eb50cce538c0cbde2e5c65d2ee10bfececfa0c138b6ba
+jmdict-v1.db.gz.part01
+jmdict-v1.db.gz.part02
+jmdict-v1.db.gz.part03
+jmdict-v1.db.gz.part04

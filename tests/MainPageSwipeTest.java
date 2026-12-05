@@ -1,0 +1,60 @@
+package dev.kotoba.launcher;
+
+public class MainPageSwipeTest {
+  public static void main(String[] args) {
+    check(MainPageSwipe.isMainPage("home") && MainPageSwipe.isMainPage("vocab")
+        && MainPageSwipe.isMainPage("apps"), "Only the three primary tabs participate");
+    check(!MainPageSwipe.isMainPage("settings") && !MainPageSwipe.isMainPage("dictionary")
+        && !MainPageSwipe.isMainPage("search"), "Secondary pages stay untouched");
+    check(java.util.Arrays.equals(MainPageSwipe.orderedPages(), new String[] {"vocab", "home", "apps"}),
+        "Order is Words, Home, Apps");
+    check("apps".equals(MainPageSwipe.target("home", -100)), "Swipe left from center to Apps");
+    check("vocab".equals(MainPageSwipe.target("home", 100)), "Swipe right from center to Words");
+    check("home".equals(MainPageSwipe.target("apps", 100)), "Swipe right from Apps to center");
+    check("home".equals(MainPageSwipe.target("vocab", -100)), "Swipe left from Words to center");
+    check(MainPageSwipe.target("vocab", 100) == null && MainPageSwipe.target("apps", -100) == null,
+        "No wraparound");
+    check(MainPageSwipe.axis(13, 4, 18) == MainPageSwipe.Axis.UNDECIDED, "Small movement");
+    check(MainPageSwipe.axis(-42, 5, 18) == MainPageSwipe.Axis.HORIZONTAL, "Clear horizontal");
+    check(MainPageSwipe.axis(19, -42, 18) == MainPageSwipe.Axis.VERTICAL, "Clear vertical");
+    check(MainPageSwipe.axis(40, 37, 18) == MainPageSwipe.Axis.VERTICAL, "Protect a diagonal scroll");
+    check(!MainPageSwipe.qualifies(64, 5, 72), "Swipe distance threshold");
+    check(!MainPageSwipe.qualifies(83, 72, 72), "Do not switch on a diagonal");
+    check(MainPageSwipe.qualifies(-90, 24, 72), "A clear left swipe qualifies");
+    check(MainPageSwipe.qualifies(90, -24, 72), "A clear right swipe qualifies");
+    check(MainPageSwipe.isUpwardSearchSwipe(8, -32, 28), "Short upward search header drag");
+    check(!MainPageSwipe.isUpwardSearchSwipe(8, -32, 72), "Longer search workspace threshold");
+    check(MainPageSwipe.isUpwardSearchSwipe(-18, -85, 72), "Clear upward workspace drag");
+    check(!MainPageSwipe.isUpwardSearchSwipe(3, 80, 28), "Downward drag never dismisses search");
+    check(!MainPageSwipe.isUpwardSearchSwipe(48, -50, 28), "Diagonal does not dismiss search");
+    check(MainPageSwipe.previewOffset(-45, 40, true) < 0, "Drag follows finger left");
+    check(MainPageSwipe.previewOffset(45, 40, true) > 0, "Drag follows finger right");
+    check(MainPageSwipe.previewOffset(-900, 40, true) == -40, "Incoming drag clamps");
+    check(Math.abs(MainPageSwipe.previewOffset(90, 40, false))
+        < MainPageSwipe.previewOffset(90, 40, true), "Resist rubber-band at the page edge");
+    check(MainPageSwipe.grabbedPreviewOffset(23, 23, -8, 22, 40, true) == -8,
+        "Rapid reversal starts at the current animated offset without snapping");
+    check(MainPageSwipe.grabbedPreviewOffset(45, 23, -8, 22, 40, true)
+        == MainPageSwipe.previewOffset(45, 40, true), "Drag takes over smoothly");
+    check(MainPageSwipe.grabbedPreviewOffset(-60, -23, 7, 22, 40, false)
+        == MainPageSwipe.previewOffset(-60, 40, false), "Takeover preserves edge resistance");
+    check("apps".equals(MainPageSwipe.releaseTarget("home", -55, 65, 48, true)),
+        "Late vertical drift does not undo a claimed horizontal gesture");
+    check(MainPageSwipe.releaseTarget("home", -55, 65, 48, false) == null,
+        "A diagonal not previously claimed is not a section swipe");
+    check("vocab".equals(MainPageSwipe.releaseTarget("home", 55, -65, 48, true)),
+        "A claimed gesture can reverse across its starting point");
+    check(MainPageSwipe.releaseTarget("home", 22, 0, 48, true) == null,
+        "A reversal settling near the start cancels instead of switching");
+    check(MainPageSwipe.releaseTarget("apps", -55, 0, 48, true) == null,
+        "A claimed drag beyond the outer page does not wrap");
+    check(MainPageSwipe.entryDurationMs(true) == 145L, "Swipe settles faster");
+    check(MainPageSwipe.entryDurationMs(false) == 225L, "Button-driven transition is unchanged");
+    check(MainPageSwipe.RETURN_MS == 92L, "Short drag returns promptly");
+    System.out.println("MainPageSwipeTest: passed");
+  }
+
+  private static void check(boolean condition, String label) {
+    if (!condition) throw new AssertionError(label);
+  }
+}

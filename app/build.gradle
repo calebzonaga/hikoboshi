@@ -1,0 +1,51 @@
+plugins { id 'com.android.application' }
+def standardPackage = 'dev.kotoba.launcher'
+def nextPackage = 'dev.kotoba.launcher.next'
+def kotobaPackage = providers.environmentVariable('KOTOBA_APPLICATION_ID').orElse(standardPackage).get()
+if (!(kotobaPackage in [standardPackage, nextPackage])) {
+    throw new GradleException("Unsupported KOTOBA_APPLICATION_ID: ${kotobaPackage}")
+}
+def kotobaLabel = kotobaPackage == nextPackage ? 'Hikoboshi' : 'Hikoboshi Classic'
+android {
+    namespace 'dev.kotoba.launcher'
+    compileSdk 35
+    defaultConfig {
+        applicationId kotobaPackage
+        minSdk 29
+        targetSdk 34
+        versionCode 25
+        versionName "0.2.23"
+        manifestPlaceholders = [kotobaAppLabel: kotobaLabel, kotobaMediaLabel: "${kotobaLabel} — 再生"]
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    buildTypes { release { minifyEnabled false } }
+}
+
+// Every release must include its own English What's New text.
+def patchNotes = layout.projectDirectory.file('src/main/assets/whats-new.txt')
+def releaseVersion = android.defaultConfig.versionName
+def verifyPatchNotes = tasks.register('verifyPatchNotes') {
+    inputs.file(patchNotes)
+    inputs.property('releaseVersion', releaseVersion)
+    doLast {
+        def lines = patchNotes.asFile.readLines('UTF-8')
+        if (lines.isEmpty() || lines[0] != releaseVersion || !lines.drop(1).any { !it.trim().isEmpty() }) {
+            throw new GradleException("Add English patch notes for ${releaseVersion} to whats-new.txt.")
+        }
+    }
+}
+// Keep the exact bundled SQLite asset in version control without a large upload.
+def dictionaryParts = rootProject.layout.projectDirectory.dir('dictionary')
+def dictionaryScript = rootProject.layout.projectDirectory.file('scripts/assemble_dictionary.py')
+def dictionaryAssets = layout.buildDirectory.dir('generated/hikoboshi/dictionary')
+def dictionaryDb = dictionaryAssets.map { it.file('jmdict-v1.db') }
+def assembleDictionary = tasks.register('assembleDictionary', Exec) {
+    inputs.dir(dictionaryParts)
+    inputs.file(dictionaryScript)
+    outputs.file(dictionaryDb)
+    commandLine 'python3', dictionaryScript.asFile, dictionaryDb.get().asFile
+}
+android.sourceSets.main.assets.srcDir(dictionaryAssets)
+tasks.configureEach {
+    if (name == 'preBuild') dependsOn verifyPatchNotes, assembleDictionary
+}
