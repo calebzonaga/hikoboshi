@@ -140,6 +140,7 @@ final class GreetingEnglish {
     map.put("そろそろ休もうか。", "Shall we call it a day?");
     map.put("いい夢を。", "Sweet dreams.");
 
+    GreetingLines.addEnglishTo(map);
     return Collections.unmodifiableMap(map);
   }
 }

@@ -170,20 +170,44 @@ final class CalendarText {
       String name,
       int salt,
       boolean simple) {
-    LocalDate d = (useTokyo ? tokyo : local).toLocalDate();
+    return greeting(local, tokyo, useTokyo, name, salt, simple, false);
+  }
+
+  static String greeting(
+      ZonedDateTime local, ZonedDateTime tokyo, boolean useTokyo, String name, int salt,
+      boolean simple, boolean southernHemisphere) {
+    ZonedDateTime active = useTokyo ? tokyo : local;
+    LocalDate d = active.toLocalDate();
     String[] phrases = jp(tokyo.getYear()).get(tokyo.toLocalDate());
     if (phrases == null) {
       phrases = us(local.getYear()).get(local.toLocalDate());
       if (phrases == null) phrases = us(local.getYear() + 1).get(local.toLocalDate());
     }
     if (phrases == null) phrases = cultural(tokyo.toLocalDate(), local.toLocalDate());
-    int h = (useTokyo ? tokyo : local).getHour();
-    if (phrases == null)
-      phrases = h >= 5 && h < 11 ? MORNING : h >= 11 && h < 18 ? MIDDAY : EVENING;
-    int phraseCount = simple ? Math.min(2, phrases.length) : phrases.length;
-    int index =
-        (int) Math.floorMod(d.toEpochDay() * 31 + (h / 6) * 17 + salt, (long) phraseCount);
-    String result = phrases[index];
+    int h = active.getHour();
+    String result;
+    if (phrases != null || simple) {
+      if (phrases == null) phrases = h >= 5 && h < 11 ? MORNING : h >= 11 && h < 18 ? MIDDAY : EVENING;
+      int count = simple ? Math.min(2, phrases.length) : phrases.length;
+      result = phrases[(int) Math.floorMod(d.toEpochDay() * 31 + (h / 6) * 17 + salt, (long) count)];
+    } else {
+      // Retain every existing everyday line. Add the situational lines without constructing
+      // merged pools or introducing work between existing clock updates.
+      DayPart part = DayPart.at(h);
+      String[] familiar = switch (part) {
+        case MORNING -> MORNING;
+        case AFTERNOON -> MIDDAY;
+        case NIGHT -> EVENING;
+      };
+      String[][] everyday = GreetingLines.forDayPart(part);
+      String[][] seasonal = GreetingLines.forSeason(season(d, southernHemisphere && !useTokyo));
+      int everydayEnd = familiar.length + everyday.length;
+      int count = everydayEnd + seasonal.length;
+      int index = (int) Math.floorMod(d.toEpochDay() * 31 + part.ordinal() * 17 + salt, (long) count);
+      if (index < familiar.length) result = familiar[index];
+      else if (index < everydayEnd) result = everyday[index - familiar.length][0];
+      else result = seasonal[index - everydayEnd][0];
+    }
     return !name.isEmpty() && Math.floorMod(d.toEpochDay() + salt, 4L) == 0
         ? name + "さん、" + result
         : result;

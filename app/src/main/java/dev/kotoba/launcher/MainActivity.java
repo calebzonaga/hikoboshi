@@ -3033,7 +3033,8 @@ public final class MainActivity extends Activity {
             tokyo,
             get("name", ""),
             salt,
-            flag("simpleGreeting", false));
+            flag("simpleGreeting", false),
+            homeCity().lat < 0);
     if (!lastGreeting.equals(greeting) || greet.length() == 0) {
       greetingOffset = -1;
       lastGreeting = greeting;
