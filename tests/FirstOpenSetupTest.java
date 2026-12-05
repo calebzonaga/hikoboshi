@@ -8,7 +8,25 @@ public final class FirstOpenSetupTest {
     check(FirstOpenSetup.COMPLETE, FirstOpenSetup.UNDECIDED, 0, 0, 0, "unknown install time");
     check(FirstOpenSetup.PENDING, FirstOpenSetup.PENDING, 42, 81, 27, "interrupted setup on upgrade");
     check(FirstOpenSetup.COMPLETE, FirstOpenSetup.COMPLETE, 42, 42, 0, "skip persists");
-    System.out.println("First-open setup policy passed");
+    step(FirstOpenSetup.Step.NONE, false, false, false, false);
+    step(FirstOpenSetup.Step.PERMISSIONS, true, false, false, false);
+    step(FirstOpenSetup.Step.CITY, true, true, false, false);
+    step(FirstOpenSetup.Step.READING, true, true, true, false);
+    step(FirstOpenSetup.Step.PERMISSIONS, true, true, true, true);
+    FirstOpenSetup.ReadingPreset starter = FirstOpenSetup.ReadingPreset.STARTING;
+    FirstOpenSetup.ReadingPreset learning = FirstOpenSetup.ReadingPreset.LEARNING;
+    FirstOpenSetup.ReadingPreset comfortable = FirstOpenSetup.ReadingPreset.COMFORTABLE;
+    if (!starter.language.equals("ruby") || !starter.storyReadings || !starter.simpleGreeting
+        || !learning.language.equals("ruby") || learning.storyReadings || learning.simpleGreeting
+        || !comfortable.language.equals("kanji") || comfortable.storyReadings
+        || comfortable.simpleGreeting) throw new AssertionError("Unexpected starter profile defaults");
+    System.out.println("First-open setup and reading preset policy passed");
+  }
+
+  private static void step(FirstOpenSetup.Step expected, boolean pending,
+      boolean freshChoices, boolean cityChosen, boolean readingHandled) {
+    if (FirstOpenSetup.step(pending, freshChoices, cityChosen, readingHandled) != expected)
+      throw new AssertionError("Expected onboarding step " + expected);
   }
 
   private static void check(int expected, int state, long installedAt, long updatedAt, long version,

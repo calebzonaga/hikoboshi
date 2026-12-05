@@ -6100,17 +6100,47 @@ public final class MainActivity extends Activity {
     firstOpenPending = state == FirstOpenSetup.PENDING;
   }
 
+  private FirstOpenSetup.Step firstOpenStep() {
+    return FirstOpenSetup.step(firstOpenPending,
+        firstOpenPrefs != null && firstOpenPrefs.getBoolean("choose_home_city", false),
+        savedHomeCity() != null, flag(FirstOpenSetup.READING_PRESET_SELECTED, false));
+  }
+
   private boolean needsFirstCity() {
-    return firstOpenPending && firstOpenPrefs != null
-        && firstOpenPrefs.getBoolean("choose_home_city", false) && savedHomeCity() == null;
+    return firstOpenStep() == FirstOpenSetup.Step.CITY;
   }
 
   private void showFirstOpenStep() {
-    if (needsFirstCity()) {
-      showHomeCityPicker(null, true);
-    } else {
-      showFirstOpenSetup();
+    switch (firstOpenStep()) {
+      case CITY: showHomeCityPicker(null, true); break;
+      case READING: showFirstReadingPreset(); break;
+      case PERMISSIONS: showFirstOpenSetup(); break;
+      case NONE: break;
     }
+  }
+
+  private void showFirstReadingPreset() {
+    FirstOpenSetup.ReadingPreset[] presets = FirstOpenSetup.ReadingPreset.values();
+    CharSequence[] labels = new CharSequence[presets.length];
+    for (int i = 0; i < presets.length; i++) labels[i] = presets[i].label;
+    showConsole(dialogBuilder().pinActions()
+        .setMessage("How comfortable are you reading Japanese? This only sets your starting reading aids. All content stays available, and you can change the aids anytime.")
+        .setItems(labels, (d, index) -> finishFirstReadingPreset(presets[index]))
+        .setNeutralButton("Keep defaults", (d, button) -> finishFirstReadingPreset(null)),
+        "日本語のレベル · Japanese reading level");
+  }
+
+  private void finishFirstReadingPreset(FirstOpenSetup.ReadingPreset preset) {
+    SharedPreferences.Editor choice = prefs.edit()
+        .putBoolean(FirstOpenSetup.READING_PRESET_SELECTED, true);
+    if (preset != null) {
+      choice.putString("language", preset.language)
+          .putBoolean(SerialStory.READINGS, preset.storyReadings)
+          .putBoolean("simpleGreeting", preset.simpleGreeting);
+    }
+    choice.apply();
+    render();
+    scheduleReleaseNotes();
   }
 
   private void showHomeCityPicker(View opener, boolean firstRun) {

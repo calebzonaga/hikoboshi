@@ -2,3 +2,4 @@
 • Choose your Home city on first launch. Pick from 33 cities and change it later in Home settings, without granting GPS access.
 • Your selected city controls the Home clock, local weather, and time-based appearance. Tokyo is still available for comparison, and existing installs keep their current setup.
 • Home stays within the safe screen area, with a two-column layout on wide displays and a shorter dock in landscape.
+• New users can choose a starting Japanese reading level or keep the defaults. The choice sets reading aids, not which content you can open.
