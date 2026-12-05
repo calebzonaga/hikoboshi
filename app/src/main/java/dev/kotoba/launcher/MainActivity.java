@@ -129,7 +129,8 @@ public final class MainActivity extends Activity {
   private ScrollView scroll;
   private KanaRail kanaRail;
   private final Map<String, View> kanaAnchors = new LinkedHashMap<>();
-  private TextView date, weekday, season, dayPart, greet, status, mediaTitle, mediaSub;
+  private TextView date, weekday, season, dayPart, status, mediaTitle, mediaSub;
+  private GreetingTickerView greet;
   private SegmentClockView clock;
   private TextView notchWifi, notchBattery;
   private TextView weatherMarker, localWeather, tokyoWeather;
@@ -1087,7 +1088,10 @@ public final class MainActivity extends Activity {
   }
 
   private TextView text(CharSequence s, float size, int color) {
-    TextView v = new TextView(this);
+    return styleText(new TextView(this), s, size, color);
+  }
+
+  private <T extends TextView> T styleText(T v, CharSequence s, float size, int color) {
     v.setText(s);
     v.setTextSize(size);
     v.setTextColor(color);
@@ -1432,7 +1436,9 @@ public final class MainActivity extends Activity {
         && MainPageSwipe.isMainPage(oldPage) && MainPageSwipe.isMainPage(page)
         && dock != null && navigation != null && dock.getParent() instanceof ViewGroup
         && priorBackground == bg && priorAccent == accent && priorTypeface == uiTypeface;
-    date = weekday = season = dayPart = greet = status = dailyLabel = null;
+    date = weekday = season = dayPart = status = dailyLabel = null;
+    if (greet != null) greet.setAmbientActive(false);
+    greet = null;
     dailySavedMark = null;
     dailyMeaning = null;
     dailyCard = null;
@@ -1895,9 +1901,12 @@ public final class MainActivity extends Activity {
     explainLabel(hint, "長押しで英訳", "ながおしでえいやく", "Hold for the English translation");
     header.addView(hint, lp(-2, -1));
     panel.addView(header, lp(-1, 15));
-    greet = fitText("", compact ? 16 : 19, 11, 2, fg);
-    greet.setLineSpacing(dp(1), 1);
-    panel.addView(greet, new LinearLayout.LayoutParams(-1, 0, 1f));
+    GreetingTickerView ticker = styleText(new GreetingTickerView(this), "", compact ? 16 : 19, fg);
+    greet = ticker;
+    fitText(ticker, compact ? 16 : 19, 11, 2);
+    ticker.setLineSpacing(dp(1), 1);
+    ticker.setTickerPreferred(flag("motion", true));
+    panel.addView(ticker, new LinearLayout.LayoutParams(-1, 0, 1f));
     View.OnLongClickListener explain = v -> {
       int wordOffset = v == greet ? greetingOffset : -1;
       greetingOffset = -1;
@@ -1932,10 +1941,14 @@ public final class MainActivity extends Activity {
     greet.setSoundEffectsEnabled(false);
     greet.setTag(R.id.examine_touch_custom, true);
     greet.setOnTouchListener((v, e) -> {
-      if (e.getActionMasked() == MotionEvent.ACTION_DOWN)
-        greetingOffset = greet.getOffsetForPosition(e.getX(), e.getY());
-      else if (e.getActionMasked() == MotionEvent.ACTION_UP
-          || e.getActionMasked() == MotionEvent.ACTION_CANCEL) greetingOffset = -1;
+      if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+        ticker.holdPosition(true);
+        greetingOffset = ticker.greetingOffsetAt(e.getX(), e.getY());
+      } else if (e.getActionMasked() == MotionEvent.ACTION_UP
+          || e.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+        greetingOffset = -1;
+        ticker.holdPosition(false);
+      }
       return examineTouch.onTouch(v, e);
     });
     setExamine(greet, explain);
@@ -1944,13 +1957,15 @@ public final class MainActivity extends Activity {
       lastGreeting = "";
       updateClock();
       sound("navigate");
-      enter(greet, 3, 180);
     });
     return panel;
   }
 
   private TextView fitText(String value, int preferred, int floor, int lines, int color) {
-    TextView v = text(value, preferred, color);
+    return fitText(text(value, preferred, color), preferred, floor, lines);
+  }
+
+  private <T extends TextView> T fitText(T v, int preferred, int floor, int lines) {
     v.setMaxLines(lines);
     v.setEllipsize(TextUtils.TruncateAt.END);
     v.setAutoSizeTextTypeUniformWithConfiguration(floor, preferred, 1,
@@ -8972,6 +8987,7 @@ public final class MainActivity extends Activity {
     favoritesShine.setEnabled(animate && page.equals("home") && !expanding);
     if (clock != null) clock.setColonPulseEnabled(animate);
     if (dailyTrain != null) dailyTrain.setMotionEnabled(animate);
+    if (greet != null) greet.setAmbientActive(animate && page.equals("home"));
     updateMediaVisualizer();
     updateMediaWave();
     syncDisplayRefresh();
