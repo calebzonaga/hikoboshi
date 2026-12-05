@@ -37,6 +37,10 @@ public final class MainActivity extends Activity {
   private OfflineDictionary dictionary;
   private SavedWords savedWords;
   private final java.util.concurrent.ThreadPoolExecutor io = IdleWorker.serial("Hikoboshi-storage");
+  private final java.util.concurrent.ThreadPoolExecutor renshuuIo =
+      IdleWorker.serial("Hikoboshi-renshuu", 3_000L);
+  private boolean renshuuBusy;
+
   private final java.util.concurrent.ThreadPoolExecutor appIo = IdleWorker.serial("Hikoboshi-apps");
   private Runnable pendingSearch;
   private volatile int searchGeneration;
@@ -553,6 +557,7 @@ public final class MainActivity extends Activity {
     coverIo.shutdownNow();
     weatherIo.shutdownNow();
     updateIo.shutdownNow();
+    renshuuIo.shutdownNow();
     io.execute(dictionary::close);
     io.shutdown();
     super.onDestroy();
@@ -6349,6 +6354,11 @@ public final class MainActivity extends Activity {
       panel.addView(text(annotate(word.example), 16, muted));
     }
     if (copyWord) addWordCopyActions(panel, k, r);
+    if (copyWord && !quickReview && word != null && !word.kana.isEmpty()) {
+      gap(panel, 8);
+      panel.addView(inspectableMenuButton("Renshuuに送る", "れんしゅうにおくる", "Send to Renshuu",
+          () -> startRenshuuExport(panel, word.kanji, word.kana)), lp(-1, -2));
+    }
     ScrollView box = new ScrollView(this);
     box.setFillViewport(true);
     box.addView(panel);
@@ -6377,6 +6387,133 @@ public final class MainActivity extends Activity {
       });
     }
     showConsole(dialog, word == null ? "ことばの案内" : "辞書");
+  }
+
+  private interface RenshuuWork<T> { T run() throws java.io.IOException, RenshuuClient.Failure; }
+
+  private <T> void runRenshuu(RenshuuWork<T> work,
+      java.util.function.Consumer<T> success, boolean sending) {
+    if (renshuuBusy) { toast("A Renshuu action is already in progress."); return; }
+    renshuuBusy = true;
+    renshuuIo.execute(() -> {
+      T result = null;
+      String error = null;
+      try {
+        result = work.run();
+      } catch (RenshuuClient.Failure failure) {
+        switch (failure.reason) {
+          case AUTH: case FORBIDDEN: error = "Check your Renshuu API key in Settings."; break;
+          case RATE_LIMITED: error = "Renshuu's API limit was reached. Try later."; break;
+          case NOT_FOUND: error = "That Renshuu destination is no longer available."; break;
+          case SEARCH_LIMIT: error = "Too many Renshuu matches to confirm the exact word."; break;
+          case UNKNOWN_WRITE: error = "Renshuu did not confirm the send. Check the destination before retrying."; break;
+          default: error = sending ? "Renshuu did not confirm the send. Check the destination before retrying."
+              : "Couldn't reach or read Renshuu."; break;
+        }
+      } catch (java.io.IOException failure) {
+        error = "Couldn't use the Renshuu key. Reconnect in Settings if this continues.";
+      } catch (RuntimeException failure) {
+        error = sending ? "Renshuu did not confirm the send. Check the destination before retrying."
+            : "Couldn't complete the Renshuu action.";
+      }
+      final T value = result;
+      final String message = error;
+      handler.post(() -> {
+        renshuuBusy = false;
+        if (!active || isDestroyed() || isFinishing()) return;
+        if (message != null) toast(message);
+        else success.accept(value);
+      });
+    });
+  }
+
+  private void showRenshuuSettings() {
+    EditText key = input("Renshuu API key");
+    key.setSaveEnabled(false);
+    key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+    key.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+        | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+    key.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        | android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+    key.setSingleLine(true);
+    key.setContentDescription("Renshuu API key");
+    showConsole(dialogBuilder().allowNested().setView(key)
+        .setMessage("Get a personal key in Renshuu → Tools → Renshuu API. Hikoboshi stores it on this device and connects only when you send a word.")
+        .setNegativeButton("Cancel", null)
+        .setNeutralButton("Disconnect", (d, which) -> {
+          key.setText("");
+          showConsole(dialogBuilder().allowNested()
+              .setMessage("Remove the Renshuu key from this device? Words already sent to Renshuu stay there.")
+              .setNegativeButton("Cancel", null).setPositiveButton("Remove key", (confirm, button) ->
+                  runRenshuu(() -> { new RenshuuKeyStore(this).clear(); return true; },
+                      done -> toast("Renshuu disconnected."), false)), "Disconnect Renshuu");
+        })
+        .validatePositiveButton(() -> {
+          if (RenshuuKeyStore.validToken(key.getText().toString().trim())) return true;
+          key.setError("Enter a valid Renshuu API key.");
+          return false;
+        })
+        .setPositiveButton("Save key", (d, which) -> {
+          String value = key.getText().toString().trim();
+          key.setText("");
+          runRenshuu(() -> { new RenshuuKeyStore(this).save(value); return true; },
+              done -> toast("Renshuu key saved on this device."), false);
+        }), "Renshuu連携 · Renshuu integration");
+  }
+
+  private static final class RenshuuPreview {
+    final RenshuuContract.Match match;
+    final List<RenshuuClient.Choice> destinations;
+    RenshuuPreview(RenshuuContract.Match match, List<RenshuuClient.Choice> destinations) {
+      this.match = match;
+      this.destinations = destinations;
+    }
+  }
+
+  private void startRenshuuExport(View opener, String spelling, String reading) {
+    runRenshuu(() -> {
+      String key = new RenshuuKeyStore(this).read();
+      if (key == null) return null;
+      RenshuuClient client = new RenshuuClient();
+      RenshuuContract.Match match = RenshuuContract.match(spelling, reading, client.search(key, spelling));
+      ArrayList<RenshuuClient.Choice> choices = new ArrayList<>();
+      if (match.status == RenshuuContract.Status.UNIQUE) {
+        choices.addAll(client.lists(key));
+        choices.addAll(client.schedules(key));
+      }
+      return new RenshuuPreview(match, choices);
+    }, preview -> {
+      if (!opener.isAttachedToWindow()) return;
+      if (preview == null) { showRenshuuSettings(); return; }
+      if (preview.match.status != RenshuuContract.Status.UNIQUE) {
+        toast(preview.match.status == RenshuuContract.Status.AMBIGUOUS
+            ? "Multiple exact Renshuu matches. Nothing was sent."
+            : "No Renshuu match for both spelling and reading. Nothing was sent.");
+        return;
+      }
+      if (preview.destinations.isEmpty()) { toast("No vocabulary lists or schedules in Renshuu."); return; }
+      CharSequence[] labels = new CharSequence[preview.destinations.size()];
+      for (int i = 0; i < labels.length; i++) {
+        RenshuuClient.Choice choice = preview.destinations.get(i);
+        labels[i] = (choice.destination.kind == RenshuuContract.Kind.LIST ? "List: " : "Schedule: ")
+            + choice.title;
+      }
+      showConsole(dialogBuilder().allowNested().setMessage(spelling + " · " + reading)
+          .setItems(labels, (dialog, index) -> {
+            RenshuuClient.Choice target = preview.destinations.get(index);
+            showConsole(dialogBuilder().allowNested()
+                .setMessage("Send " + spelling + " (" + reading + ") to " + labels[index] + "?")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Send word", (confirm, which) ->
+                    runRenshuu(() -> {
+                      String key = new RenshuuKeyStore(this).read();
+                      if (key == null) throw new java.io.IOException();
+                      return new RenshuuClient().export(key, preview.match.wordId, target.destination);
+                    }, status -> toast(status == RenshuuClient.ExportStatus.ALREADY_PRESENT
+                        ? "Already in that Renshuu destination." : "Sent to Renshuu."), true)),
+                "Confirm Renshuu export");
+          }).setNegativeButton("Cancel", null), "Choose a Renshuu destination");
+    }, false);
   }
 
   private void addWordCopyActions(LinearLayout panel, String spelling, String reading) {
@@ -8789,6 +8926,9 @@ public final class MainActivity extends Activity {
           else explanation.setPositiveButton("閉じる · Close", null);
           showConsole(explanation, "AnkiDroid");
         });
+    permissionRow(card, "練", "Renshuu連携", "れんしゅうれんけい",
+        "Optional. Send individually confirmed vocabulary to a Renshuu list or schedule.",
+        "任意", this::showRenshuuSettings);
     permissionRow(card, "再", "再生の通知アクセス", "さいせいのつうちアクセス",
         "Playback notification access. Open Playback settings to review or change this optional access.",
         notificationAccess() ? "許可済み" : "未許可・任意", () -> openSettingsTopic(5));
