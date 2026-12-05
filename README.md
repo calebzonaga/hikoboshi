@@ -65,7 +65,7 @@ Swipe sideways to move between the three. The launcher, dictionary, saved words,
   </tbody>
 </table>
 
-<sub>Captured on an Android 10 emulator. Select a screenshot to open it full size.</sub>
+
 
 <p align="center">
   <img src="docs/demos/trains/atlanta-clouds.gif" width="262" alt="Cloudy Atlanta train scene">
