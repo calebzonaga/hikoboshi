@@ -5,6 +5,10 @@ import java.time.temporal.TemporalAdjusters;
 import java.util.*;
 
 final class CalendarText {
+  static String season(LocalDate d, boolean southernHemisphere) {
+    return season(southernHemisphere ? d.plusMonths(6) : d);
+  }
+
   static String season(LocalDate d) {
     int m = d.getMonthValue();
     return m >= 3 && m <= 5 ? "春" : m >= 6 && m <= 8 ? "夏" : m >= 9 && m <= 11 ? "秋" : "冬";

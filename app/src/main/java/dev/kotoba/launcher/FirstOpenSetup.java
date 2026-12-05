@@ -11,9 +11,9 @@ final class FirstOpenSetup {
   enum Step { NONE, CITY, READING, PERMISSIONS }
 
   enum ReadingPreset {
-    STARTING("Just starting\nFurigana, simpler greetings, and story readings", "ruby", true, true),
-    LEARNING("Learning kanji\nFurigana on menus; story readings on demand", "ruby", false, false),
-    COMFORTABLE("Comfortable reading\nKanji without automatic reading guides", "kanji", false, false);
+    STARTING("Just starting\nFurigana and story readings", "ruby", true, true),
+    LEARNING("Learning kanji\nMenu furigana", "ruby", false, false),
+    COMFORTABLE("Comfortable reading\nKanji on menus", "kanji", false, false);
 
     final String label, language;
     final boolean storyReadings, simpleGreeting;

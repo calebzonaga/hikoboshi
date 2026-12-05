@@ -1867,7 +1867,7 @@ public final class MainActivity extends Activity {
     clockGroup.addView(temperatures, lp(-1, compact ? 17 : 20));
     calendar.addView(clockGroup, new LinearLayout.LayoutParams(0, -1, 1));
     Runnable seasonHelp = () -> {
-      Lexicon.Word word = Lexicon.get(CalendarText.season(now().toLocalDate()));
+      Lexicon.Word word = Lexicon.get(homeSeason(now()));
       if (word != null) definition(season, word);
     };
     press(season, seasonHelp, "open", null, null, null);
@@ -2951,6 +2951,11 @@ public final class MainActivity extends Activity {
         tokyo, ZoneId.systemDefault(), savedHomeCity());
   }
 
+  private String homeSeason(ZonedDateTime dateTime) {
+    return CalendarText.season(dateTime.toLocalDate(),
+        !flag("tokyo", false) && homeCity().lat < 0);
+  }
+
   private ZonedDateTime now() {
     return now(flag("tokyo", false));
   }
@@ -3005,7 +3010,7 @@ public final class MainActivity extends Activity {
         weekday.setText(reading);
       } else weekday.setText(show(wd, wr));
       explainLabel(weekday, wd, wr, t.format(HOME_ENGLISH_WEEKDAY));
-      String s = CalendarText.season(t.toLocalDate());
+      String s = homeSeason(t);
       Lexicon.Word w = Lexicon.get(s);
       season.setText(show(s, w.kana));
       season.setContentDescription(s + " · 季節 · Season");
@@ -6121,12 +6126,15 @@ public final class MainActivity extends Activity {
 
   private void showFirstReadingPreset() {
     FirstOpenSetup.ReadingPreset[] presets = FirstOpenSetup.ReadingPreset.values();
-    CharSequence[] labels = new CharSequence[presets.length];
+    CharSequence[] labels = new CharSequence[presets.length + 1];
     for (int i = 0; i < presets.length; i++) labels[i] = presets[i].label;
-    showConsole(dialogBuilder().pinActions()
-        .setMessage("How comfortable are you reading Japanese? This only sets your starting reading aids. All content stays available, and you can change the aids anytime.")
-        .setItems(labels, (d, index) -> finishFirstReadingPreset(presets[index]))
-        .setNeutralButton("Keep defaults", (d, button) -> finishFirstReadingPreset(null)),
+    // Keep the skip action in the same measured ScrollView so it never receives a zero-height
+    // pinned footer on a small window or at large font sizes.
+    labels[presets.length] = "Keep defaults";
+    showConsole(dialogBuilder()
+        .setMessage("Set your starting reading aids. All content stays available.")
+        .setItems(labels, (d, index) ->
+            finishFirstReadingPreset(index == presets.length ? null : presets[index])),
         "日本語のレベル · Japanese reading level");
   }
 

@@ -57,6 +57,9 @@ public final class KotobaTest {
     check(
         CalendarText.us(2026).size() == 12,
         "2026 federal dates including observed Independence Day");
+    check(CalendarText.season(LocalDate.parse("2026-12-24"), true).equals("夏"), "southern summer");
+    check(CalendarText.season(LocalDate.parse("2027-07-01"), true).equals("冬"), "southern winter");
+    check(CalendarText.season(LocalDate.parse("2026-12-24"), false).equals("冬"), "northern winter");
     check(CalendarText.season(LocalDate.parse("2026-12-24")).equals("冬"), "winter");
     check(CalendarText.season(LocalDate.parse("2027-04-05")).equals("春"), "spring");
     check(
