@@ -1,0 +1,53 @@
+name: Android CI
+
+'on':
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      KOTOBA_APPLICATION_ID: dev.kotoba.launcher.next
+    steps:
+      - name: Check out changes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select JDK 21 and check the Android SDK
+        run: |
+          printf 'JAVA_HOME=%s\n' "$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          printf '%s/bin\n' "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          test -x "$JAVA_HOME_21_X64/bin/javac"
+          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          python3 --version
+      - name: Run JVM and offline-dictionary tests
+        run: |
+          ./test-core.sh
+          python3 tests/verify-dictionary-prefix.py
+      - name: Build a debug-signed standalone APK
+        run: ./build-apk.sh
+      - name: Verify packaged Android metadata, dictionary, and patch notes
+        run: |
+          apk=build/direct/kotoba-next.apk
+          badging=$("$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$apk")
+          grep -Fq "package: name='dev.kotoba.launcher.next'" <<< "$badging"
+          grep -Fq "minSdkVersion:'29'" <<< "$badging"
+          unzip -p "$apk" assets/jmdict-v1.db | sha256sum --check <(printf '%s  -\n' "$(head -n 1 dictionary/manifest.txt)")
+          unzip -p "$apk" assets/whats-new.txt | cmp app/src/main/assets/whats-new.txt -

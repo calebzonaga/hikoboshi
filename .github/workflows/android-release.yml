@@ -1,0 +1,43 @@
+name: Publish signed Android APK
+
+'on':
+  push:
+    branches: [main]
+    paths: ['.github/release-requests/v*.json']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag of a checked-in release request (for example v0.2.24)'
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: hikoboshi-official-android-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'calebzonaga/hikoboshi' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install APK verification tools if needed
+        run: |
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ||
+            sdkmanager --install 'build-tools;35.0.0'
+      - name: Verify the already-signed APK and publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/publish_github_release.py
