@@ -18,9 +18,13 @@ public final class UpdateFileProvider extends ContentProvider {
 
   @Override public boolean onCreate() { return true; }
 
+  static File directory(Context context) {
+    return new File(context.getCacheDir(), "official-update");
+  }
+
   static File file(Context context, String hash) {
     if (!UpdatePolicy.hash(hash)) throw new IllegalArgumentException("Invalid update digest");
-    return new File(new File(context.getCacheDir(), "official-update"), hash + ".apk");
+    return new File(directory(context), hash + ".apk");
   }
 
   static Uri uri(Context context, String hash) {

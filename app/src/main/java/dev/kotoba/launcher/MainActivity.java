@@ -473,6 +473,7 @@ public final class MainActivity extends Activity {
     if (minuteTickNeeded()) handler.post(tick);
     scheduleReleaseNotes();
     updateForeground = true;
+    scheduleUpdateCacheCleanup();
     scheduleAppUpdateCheck();
   }
 
@@ -8461,11 +8462,20 @@ public final class MainActivity extends Activity {
   private volatile boolean updateCancelDownload;
   private OfficialUpdates.Release nextUpdate;
   private String verifiedUpdate;
+  private boolean updateCacheCleanupQueued;
   private String updateMessageJa = "端末内のデータを残したまま更新できます。";
   private String updateMessageEn = "Official updates keep your words and settings.";
 
   private SharedPreferences updatePrefs() {
     return getSharedPreferences(UPDATE_PREFS, MODE_PRIVATE);
+  }
+
+  private void scheduleUpdateCacheCleanup() {
+    if (updateCacheCleanupQueued || updateIo.isShutdown()
+        || !UpdatePolicy.PACKAGE.equals(getPackageName())) return;
+    updateCacheCleanupQueued = true;
+    Context application = getApplicationContext();
+    updateIo.execute(() -> OfficialUpdates.cleanCache(application));
   }
 
   private void scheduleAppUpdateCheck() {
@@ -8511,6 +8521,8 @@ public final class MainActivity extends Activity {
       return;
     }
     updateBusy = true;
+    OfficialUpdates.Release previouslyOffered = nextUpdate;
+    String previouslyVerified = verifiedUpdate;
     local.edit().putLong("attempt", now).apply();
     if (manual) updateStatus("更新を確認中…", "Checking GitHub Releases…");
     updateIo.execute(() -> {
@@ -8526,15 +8538,21 @@ public final class MainActivity extends Activity {
         }
         OfficialUpdates.Release result = OfficialUpdates.check(installed.versionName,
             () -> !updateForeground || (!manual && !updateAutomatic));
+        boolean available = result != null && previouslyOffered != null
+            && result.version.equals(previouslyOffered.version)
+            && UpdateCache.stillVerified(UpdateFileProvider.directory(this), previouslyVerified,
+                result.sha256, result.size);
         local.edit().putLong("success", System.currentTimeMillis()).apply();
         handler.post(() -> {
           updateBusy = false;
+          boolean keepVerified = available && previouslyVerified.equals(verifiedUpdate);
           nextUpdate = result;
-          verifiedUpdate = null;
+          if (!keepVerified) verifiedUpdate = null;
           if (result == null) {
             if (manual || updateSettingsVisible()) updateStatus("最新版を使用中です。", "You’re up to date.");
           } else {
-            updateStatus("更新できます： " + result.version, "Version " + result.version + " is available.");
+            if (keepVerified) updateStatus("検証が完了しました。", "Verified. Tap Install to continue.");
+            else updateStatus("更新できます： " + result.version, "Version " + result.version + " is available.");
             if (!manual && updateForeground && updateAutomatic && !updateSettingsVisible()
                 && !result.version.equals(local.getString("announced", ""))) {
               local.edit().putString("announced", result.version).apply();
