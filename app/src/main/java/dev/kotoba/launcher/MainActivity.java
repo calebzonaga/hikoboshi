@@ -5390,23 +5390,8 @@ public final class MainActivity extends Activity {
   }
 
   private void selectMediaSession(List<MediaController> sessions) {
-    MediaController next = null;
-    if (sessions != null && !sessions.isEmpty()) {
-      next = sessions.get(0);
-      boolean foundUsable = mediaState(next.getPlaybackState());
-      for (MediaController c : sessions) {
-        PlaybackState state = c.getPlaybackState();
-        if (playing(state)) {
-          next = c;
-          break;
-        }
-        if (!foundUsable && mediaState(state)) {
-          next = c;
-          foundUsable = true;
-        }
-      }
-    }
-    changeController(next);
+    changeController(MediaDockStatus.selectSession(sessions,
+        c -> observedMediaStatus(c.getPlaybackState())));
     mediaSessionSnapshot = true;
     mediaSessionUnavailable = false;
     if (listeningToMedia) cancelMediaConnectionRetry();
@@ -7137,7 +7122,8 @@ public final class MainActivity extends Activity {
                       .putExtra(Intent.EXTRA_TITLE, "kotoba-words.tsv");
               try {
                 startActivityForResult(create, REQUEST_TSV);
-              } catch (ActivityNotFoundException e) {
+              } catch (ActivityNotFoundException | SecurityException e) {
+                pendingExport = null;
                 toast("TSV を保存できません");
               }
             }),
@@ -7237,13 +7223,13 @@ public final class MainActivity extends Activity {
       else previewRestore(uri);
       return;
     }
-    if (code == REQUEST_TSV && result == RESULT_OK && data != null && data.getData() != null) {
-      String payload =
-          pendingExport == null
-              ? AnkiExport.tsv(new ArrayList<>(savedWords.get().values()))
-              : pendingExport;
+    if (code == REQUEST_TSV) {
+      String selectedExport = pendingExport;
       pendingExport = null;
-      android.net.Uri uri = data.getData();
+      android.net.Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
+      if (uri == null) return;
+      String payload = selectedExport != null
+          ? selectedExport : AnkiExport.tsv(new ArrayList<>(savedWords.get().values()));
       io.execute(
           () -> {
             String message;

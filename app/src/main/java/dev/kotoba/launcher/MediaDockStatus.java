@@ -1,5 +1,8 @@
 package dev.kotoba.launcher;
 
+import java.util.List;
+import java.util.function.Function;
+
 /** The status is independent of whether a player publishes a title or artist. */
 enum MediaDockStatus {
   CHECKING("再生情報を確認中", "さいせいじょうほうをかくにんちゅう", "Checking playback information."),
@@ -33,6 +36,18 @@ enum MediaDockStatus {
     if (access == null || !snapshot) return CHECKING;
     if (!hasSession) return NO_SESSION;
     return observed == null ? UNKNOWN : observed;
+  }
+
+  /** Sample each visited controller once. The winning controller gets a fresh snapshot after binding. */
+  static <T> T selectSession(List<T> sessions, Function<T, MediaDockStatus> stateOf) {
+    if (sessions == null || sessions.isEmpty()) return null;
+    T firstUsable = null;
+    for (T session : sessions) {
+      MediaDockStatus state = stateOf.apply(session);
+      if (state == PLAYING) return session;
+      if (firstUsable == null && (state == PAUSED || state == BUFFERING)) firstUsable = session;
+    }
+    return firstUsable == null ? sessions.get(0) : firstUsable;
   }
 
   /** Position, speed and update time affect the seek bar, not the dock controls or labels. */

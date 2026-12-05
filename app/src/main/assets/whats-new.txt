@@ -1,5 +1,4 @@
-0.2.26
+0.2.27
 
-• On a fresh install, Hikoboshi explains how to set it as your Home app and enable controls for the media dock. AnkiDroid access is offered only if AnkiDroid is installed.
-• Each choice uses Android’s own approval screen. You can skip setup and revisit it under Settings → Permissions and integrations.
-• Existing users can update in place without going through setup again.
+• Canceling a TSV export now clears the pending export. Your saved words and the four-column Anki format are unchanged.
+• The media dock no longer asks the same player for playback state twice when choosing an active session. Playback controls and player priority are unchanged.
