@@ -8354,9 +8354,26 @@ public final class MainActivity extends Activity {
                 + "Set or change your launcher under 設定 → 権限と連携 → ホームアプリ. You can choose One UI Home again"
                 + " at any time. Playback controls are optional and use Android notification"
                 + " access.\n\n"
-                + "Offline dictionary: adapted from JMdict by EDRDG via JMdict Simplified (CC BY-SA"
-                + " 4.0). Calendar: Japan Cabinet Office and U.S. Office of Personnel Management.")
-        .setPositiveButton("OK", null), "彦星 · 使い方");
+                + "Offline dictionary: JMdict, © James William Breen and the Electronic Dictionary"
+                + " Research and Development Group (EDRDG), via JMdict Simplified. Adapted to a"
+                + " searchable Japanese–English SQLite index under CC BY-SA 4.0. License and project"
+                + " documentation are included with the app.\n\n"
+                + "Pixel font: DotGothic16 by Fontworks (SIL OFL 1.1). Weather: Open-Meteo (CC BY 4.0)."
+                + " Calendar: Japan Cabinet Office and U.S. Office of Personnel Management.")
+        .pinActions()
+        .setNegativeButton("辞書の資料 · Dictionary source", (dialog, which) -> openCreditLink(
+            "https://www.edrdg.org/dokuwiki/doku.php?id=wiki_index.php_jmdict-edict_dictionary_project"))
+        .setNeutralButton("辞書の利用条件 · Dictionary license", (dialog, which) -> openCreditLink(
+            "https://www.edrdg.org/edrdg/licence.html"))
+        .setPositiveButton("閉じる", null), "彦星 · 使い方と出典");
+  }
+
+  private void openCreditLink(String url) {
+    try {
+      startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)));
+    } catch (ActivityNotFoundException unavailable) {
+      toast("ブラウザを開けません · No browser available");
+    }
   }
 
   private void settingsLabel(String k, String r, String meaning) {
