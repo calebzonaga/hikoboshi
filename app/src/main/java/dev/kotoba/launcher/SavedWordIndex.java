@@ -131,6 +131,31 @@ final class SavedWordIndex {
     return keys;
   }
 
+  /** Keeps only exact spelling/reading keys and the input values used to build them. */
+  static final class IdentityCache {
+    private String raw;
+    private Set<?> legacy;
+    private Set<String> identities;
+
+    Set<String> lookup(String raw, Set<?> legacy) {
+      return identities != null && Objects.equals(this.raw, raw) && this.legacy.equals(legacy)
+          ? identities : null;
+    }
+
+    void remember(String raw, Set<?> observedLegacy, Set<String> immutableIdentities) {
+      this.raw = raw;
+      legacy = observedLegacy.isEmpty() ? Collections.emptySet()
+          : Collections.unmodifiableSet(new HashSet<>(observedLegacy));
+      identities = immutableIdentities;
+    }
+
+    void clear() {
+      raw = null;
+      legacy = null;
+      identities = null;
+    }
+  }
+
   static List<Lexicon.Word> uniqueWords(Collection<Lexicon.Word> words) {
     List<Lexicon.Word> selected = new ArrayList<>();
     Set<String> seen = new HashSet<>();

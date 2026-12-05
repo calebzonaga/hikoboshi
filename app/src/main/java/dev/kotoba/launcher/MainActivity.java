@@ -512,7 +512,20 @@ public final class MainActivity extends Activity {
   }
 
   @Override
+  protected void onStart() {
+    super.onStart();
+    if (savedWords != null) savedWords.retainIdentities(true);
+  }
+
+  @Override
+  public void onTrimMemory(int level) {
+    super.onTrimMemory(level);
+    if (savedWords != null) savedWords.clearIdentityCache();
+  }
+
+  @Override
   protected void onStop() {
+    if (savedWords != null) savedWords.retainIdentities(false);
     // Detached/hidden views should not keep originals (which can be many MiB) alive.
     releaseMediaArtwork();
     ShinkansenView.releaseCachedArtwork();
@@ -7613,7 +7626,7 @@ public final class MainActivity extends Activity {
               wordResults.addView(glossText("オフライン辞書 · 日本語 ↔ 英語", "オフラインじしょ・にほんご・えいご", "Offline Japanese–English dictionary.", 15, muted));
               gap(wordResults, 8);
               addSearchHeading(wordResults, "例：よく使う言葉", "れい：よくつかうことば", "Examples: common words");
-              Set<String> savedIds = SavedWordIndex.identities(savedWords.get().values());
+              Set<String> savedIds = savedWords.identities();
               for (int i = 0; i < Math.min(8, Lexicon.WORDS.length); i++) {
                 Lexicon.Word word = Lexicon.WORDS[i];
                 wordRow(wordResults, word, savedIds.contains(SavedWordIndex.identity(word)));
@@ -7671,7 +7684,7 @@ public final class MainActivity extends Activity {
                       if (!result.isEmpty())
                         addSearchHeading(wordResults, "辞書の結果", "じしょのけっか", "Dictionary results");
                       Set<String> shown = new HashSet<>();
-                      Set<String> savedIds = SavedWordIndex.identities(savedWords.get().values());
+                      Set<String> savedIds = savedWords.identities();
                       for (Lexicon.Word w : result) {
                         if (shown.size() == 24) break;
                         String identity = SavedWordIndex.identity(w);

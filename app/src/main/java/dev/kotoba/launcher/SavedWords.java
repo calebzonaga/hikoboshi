@@ -6,7 +6,12 @@ import org.json.*;
 
 final class SavedWords {
   static final String STARS_PREF = "saved_word_stars";
+  private static final String ROWS_PREF = "saved_words_v2";
+  private static final String LEGACY_PREF = "words";
   private final SharedPreferences prefs;
+  // This projection is read and retired only on the Activity thread.
+  private final SavedWordIndex.IdentityCache identityCache = new SavedWordIndex.IdentityCache();
+  private boolean keepIdentities = true;
 
   SavedWords(SharedPreferences prefs) {
     this.prefs = prefs;
@@ -14,8 +19,30 @@ final class SavedWords {
 
   LinkedHashMap<String, Lexicon.Word> get() {
     LinkedHashMap<String, Lexicon.Word> out = new LinkedHashMap<>();
+    addRows(out, rawRows());
+    addLegacy(out, legacyWords());
+    return out;
+  }
+
+  private String rawRows() {
     try {
-      JSONArray rows = new JSONArray(prefs.getString("saved_words_v2", "[]"));
+      return prefs.getString(ROWS_PREF, "[]");
+    } catch (ClassCastException obsolete) {
+      return "[]";
+    }
+  }
+
+  private Set<?> legacyWords() {
+    try {
+      return prefs.getStringSet(LEGACY_PREF, Collections.emptySet());
+    } catch (ClassCastException obsolete) {
+      return Collections.emptySet();
+    }
+  }
+
+  private static void addRows(Map<String, Lexicon.Word> out, String raw) {
+    try {
+      JSONArray rows = new JSONArray(raw);
       for (int i = 0; i < rows.length(); i++) {
         JSONArray r = rows.getJSONArray(i);
         Lexicon.Word w =
@@ -23,24 +50,52 @@ final class SavedWords {
                 r.getString(0), r.getString(1), r.getString(2), r.getString(3), r.getString(4));
         out.put(w.id, w);
       }
-    } catch (JSONException | ClassCastException ignored) {
+    } catch (JSONException malformed) {
       // Retain readable entries from a partially imported payload.
     }
-    try {
-      Set<?> legacy = prefs.getStringSet("words", Collections.emptySet());
-      for (Object item : legacy) {
-        if (!(item instanceof String)) continue;
-        Lexicon.Word w = Lexicon.get((String) item);
-        if (w != null) out.putIfAbsent(w.id, w);
-      }
-    } catch (ClassCastException ignored) {
-      // A preference with an obsolete type must not hide readable saved words.
+  }
+
+  private static void addLegacy(Map<String, Lexicon.Word> out, Set<?> legacy) {
+    for (Object item : legacy) {
+      if (!(item instanceof String)) continue;
+      Lexicon.Word w = Lexicon.get((String) item);
+      if (w != null) out.putIfAbsent(w.id, w);
     }
-    return out;
   }
 
   boolean isSaved(Lexicon.Word word) {
-    return SavedWordIndex.contains(get().values(), word);
+    return identities().contains(SavedWordIndex.identity(word));
+  }
+
+  Set<String> identities() {
+    if (keepIdentities) {
+      String raw = rawRows();
+      Set<String> cached = identityCache.lookup(raw, legacyWords());
+      // LocalBackup can replace both preferences atomically on its IO worker.
+      if (cached != null && Objects.equals(raw, rawRows())) return cached;
+    }
+    // Take both source values in one read on a miss, never after parsing one of them.
+    Map<String, ?> snapshot = prefs.getAll();
+    Object rows = snapshot.get(ROWS_PREF);
+    Object words = snapshot.get(LEGACY_PREF);
+    String raw = rows instanceof String ? (String) rows : "[]";
+    Set<?> legacy = words instanceof Set ? (Set<?>) words : Collections.emptySet();
+    // SharedPreferences values are read-only. remember() copies the legacy key before retaining it.
+    LinkedHashMap<String, Lexicon.Word> decoded = new LinkedHashMap<>();
+    addRows(decoded, raw);
+    addLegacy(decoded, legacy);
+    Set<String> keys = Collections.unmodifiableSet(SavedWordIndex.identities(decoded.values()));
+    if (keepIdentities) identityCache.remember(raw, legacy, keys);
+    return keys;
+  }
+
+  void retainIdentities(boolean retain) {
+    keepIdentities = retain;
+    if (!retain) clearIdentityCache();
+  }
+
+  void clearIdentityCache() {
+    identityCache.clear();
   }
 
   Set<String> stars() {
@@ -66,7 +121,7 @@ final class SavedWords {
       rows.put(
           new JSONArray(Arrays.asList(item.id, item.kanji, item.kana, item.meaning, item.example)));
     }
-    SharedPreferences.Editor edit = prefs.edit().remove("words").putString("saved_words_v2", rows.toString());
+    SharedPreferences.Editor edit = prefs.edit().remove(LEGACY_PREF).putString(ROWS_PREF, rows.toString());
     // A removal clears the star; a newly saved word cannot inherit an orphaned imported star.
     Set<String> stars = stars();
     if (stars.remove(SavedWordIndex.starIdentity(w))) edit.putStringSet(STARS_PREF, stars);
