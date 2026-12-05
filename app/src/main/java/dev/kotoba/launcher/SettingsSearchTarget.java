@@ -5,6 +5,8 @@ import java.util.List;
 
 /** Search follows named launcher controls, never permission intents or setting mutations. */
 enum SettingsSearchTarget {
+  HOME_QUICK_ACTIONS(0, "homeQuickActions", "クイック操作", "クイックそうさ", "Home quick actions",
+      "remap", "remap shortcuts", "quick actions"),
   CRT(1, "crtFilter", "CRTフィルター", "CRTフィルター", "CRT filter", "scanlines"),
   FONT(1, "typeface", "文字の書体", "もじのしょたい", "Typeface", "font"),
   PIXEL_FONT(1, "pixelTypeface", "ドット（16×16）", "ドット", "Pixel typeface",
