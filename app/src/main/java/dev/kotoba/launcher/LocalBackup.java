@@ -23,6 +23,7 @@ final class LocalBackup {
           "name",
           "note",
           HomeWeather.City.HOME_PREF,
+          TrainRoster.PREF,
           SerialStory.BOOKMARK,
           "saved_words_v2",
           "favoriteOrder");
@@ -50,6 +51,7 @@ final class LocalBackup {
     // Include each slot, including defaults, so restoring a new backup reproduces its layout.
     for (HomeQuickActions.Slot slot : HomeQuickActions.Slot.values())
       entries.put(slot.preference, HomeQuickActions.read(slot, entries.optString(slot.preference, null)).encode());
+    entries.put(TrainRoster.PREF, TrainRoster.read(entries.optString(TrainRoster.PREF, null)).stored);
     validateKnownEntries(entries);
     byte[] payload = new JSONObject()
         .put("format", "kotoba-backup")
@@ -139,9 +141,9 @@ final class LocalBackup {
     JSONObject entries = preview.entries;
     SharedPreferences.Editor out = prefs.edit();
     for (String key : prefs.getAll().keySet()) {
-      // Older backups had no city or quick-action chooser. Don't reset choices they couldn't store.
-      if ((HomeWeather.City.HOME_PREF.equals(key) || HomeQuickActions.isPreference(key))
-          && !entries.has(key)) continue;
+      // Older backups cannot reset preferences they didn't yet support.
+      if ((HomeWeather.City.HOME_PREF.equals(key) || TrainRoster.PREF.equals(key)
+          || HomeQuickActions.isPreference(key)) && !entries.has(key)) continue;
       if (isText(key) || FLAGS.contains(key) || INTS.contains(key) || SETS.contains(key))
         out.remove(key);
     }
@@ -154,6 +156,7 @@ final class LocalBackup {
         // round trips and can slice a supplementary character in half.
         if (key.startsWith("glyph:") && !v.isEmpty())
           v = v.substring(0, v.offsetByCodePoints(0, 1));
+        if (TrainRoster.PREF.equals(key)) v = TrainRoster.read(v).stored;
         out.putString(key, v);
       } else if (FLAGS.contains(key))
         out.putBoolean(key, (Boolean) value);

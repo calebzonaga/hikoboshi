@@ -1,5 +1,8 @@
-0.2.29
-• Choose your Home city on first launch. Pick from 33 cities and change it later in Home settings, without granting GPS access.
-• Your selected city controls the Home clock, local weather, and time-based appearance. Tokyo is still available for comparison, and existing installs keep their current setup.
-• Home stays within the safe screen area, with a two-column layout on wide displays and a shorter dock in landscape.
-• New users can choose a starting Japanese reading level or keep the defaults. The choice sets reading aids, not which content you can open.
+0.2.30
+• Home has 52 new greetings. The line scrolls like a station board, pauses for readability, and stays still with reduced motion. Tap for another greeting or hold for its translation.
+• English Guides is an optional reading style. It keeps Japanese labels and adds compact English hints instead of furigana without changing stories or pasted Japanese text.
+• Remap all four Home quick actions under Settings → Home layout. Choose a built-in action or an installed app, and reset each tile independently.
+• Ringotan, CloudStream Beta, Brave, Mornye, and Files have curated kanji icons. Apps Android identifies as games get individual kanji icons, without replacing your custom Home icons.
+• Hold the train card to choose a train at the station. Double-tap to switch between normal and Express speed. A single tap still toggles static: snowy in Light and unchanged in Dark or OLED.
+• Optionally send a word to Renshuu from its definition or Saved Words. Connect in Permissions and integrations, then confirm the destination before anything is sent.
+• The updater clears obsolete installers from Hikoboshi's own cache and keeps pending downloads for retries.
