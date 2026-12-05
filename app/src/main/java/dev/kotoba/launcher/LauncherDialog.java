@@ -28,7 +28,7 @@ final class LauncherDialog implements DialogInterface {
     final View insetsSource;
     final Runnable onDismiss;
     CharSequence title, message;
-    boolean nested, neonOutline, pinnedActions;
+    boolean nested, neonOutline, pinnedActions, inertScrim;
     View body, opener;
     Runnable userDismiss;
     CharSequence[] items;
@@ -48,6 +48,8 @@ final class LauncherDialog implements DialogInterface {
     Builder onUserDismiss(Runnable callback) { userDismiss = callback; return this; }
     /** For long notices: scroll the heading/body while keeping dismiss actions reachable. */
     Builder pinActions() { pinnedActions = true; return this; }
+    /** Consume outside touches without offering a dismiss action. Back still works. */
+    Builder keepOpenOnOutsideTouch() { inertScrim = true; return this; }
     Builder returnFocusTo(View value) { opener = value; return this; }
     Builder setTypeface(Typeface value) { typeface = value; return this; }
     Builder setNeonOutline(boolean value) { neonOutline = value; return this; }
@@ -143,11 +145,18 @@ final class LauncherDialog implements DialogInterface {
     Layer scrim = new Layer(activity, this, spec.insetsSource);
     scrim.setBackgroundColor(AppearanceMode.dialogScrim(previous instanceof Layer, top, bottom));
     scrim.setFocusableInTouchMode(true);
-    scrim.setOnClickListener(view -> {
-      feedback("back");
-      dismiss();
-    });
-    scrim.setContentDescription("外側をタップして閉じる · Tap outside to close");
+    if (spec.inertScrim) {
+      // The scrim receives only touches not handled by the panel. Keep the panel's
+      // accessibility descendants available, but don't expose the scrim as an action.
+      scrim.setOnTouchListener((view, event) -> true);
+      scrim.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    } else {
+      scrim.setOnClickListener(view -> {
+        feedback("back");
+        dismiss();
+      });
+      scrim.setContentDescription("外側をタップして閉じる · Tap outside to close");
+    }
 
     LinearLayout panel = new LinearLayout(activity);
     panel.setOrientation(LinearLayout.VERTICAL);

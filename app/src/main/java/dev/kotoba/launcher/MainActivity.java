@@ -1071,6 +1071,11 @@ public final class MainActivity extends Activity {
 
   private TextView text(CharSequence s, float size, int color) {
     TextView v = new TextView(this);
+    styleText(v, s, size, color);
+    return v;
+  }
+
+  private void styleText(TextView v, CharSequence s, float size, int color) {
     v.setText(s);
     v.setTextSize(size);
     v.setTextColor(color);
@@ -1079,7 +1084,6 @@ public final class MainActivity extends Activity {
     applyUiTypeface(v);
     v.setGravity(Gravity.CENTER_VERTICAL);
     v.setLineSpacing(dp(2), 1f);
-    return v;
   }
 
   private void applyUiTypeface(TextView view) {
@@ -1226,12 +1230,16 @@ public final class MainActivity extends Activity {
 
   private TextView button(String k, String r, String meaning, Runnable action) {
     TextView v = text(show(k, r), 16, fg);
+    styleUtilityButton(v, k, r, meaning, action);
+    return v;
+  }
+
+  private void styleUtilityButton(TextView v, String k, String r, String meaning, Runnable action) {
     v.setGravity(Gravity.CENTER);
     v.setPadding(dp(9), dp(8), dp(9), dp(8));
     v.setMinHeight(dp(48));
     v.setBackground(controlSurface(utilityPlate(true)));
     press(v, action, "select", k, r, meaning);
-    return v;
   }
 
   private void separator(LinearLayout l) {
@@ -6052,13 +6060,13 @@ public final class MainActivity extends Activity {
     panel.addView(text("Choose what to enable. You can use Hikoboshi without granting access.",
         15, fg), lp(-1, -2));
 
-    TextView defaultHome = firstOpenAction(panel, "ホームアプリ · Default Home app",
+    Button defaultHome = firstOpenAction(panel, "ホームアプリ · Default Home app",
         "Use Hikoboshi when you press Home. You can switch back in Android Settings.",
         "Set as default Home", this::chooseHome);
-    TextView playback = firstOpenAction(panel, "再生 · Media controls",
+    Button playback = firstOpenAction(panel, "再生 · Media controls",
         "Optional. Android notification access lets Hikoboshi display and control active media in the dock.",
         "Open notification access", this::mediaSettings);
-    TextView anki = AnkiExport.available(this)
+    Button anki = AnkiExport.available(this)
         ? firstOpenAction(panel, "AnkiDroid",
             "Optional. Allow access to the card database for direct export. TSV export works without access.",
             "Allow AnkiDroid access", this::requestAnkiSetupAccess)
@@ -6075,12 +6083,12 @@ public final class MainActivity extends Activity {
           checkSelfPermission(AnkiExport.permission(this)) == PackageManager.PERMISSION_GRANTED);
     };
     refreshFirstOpenActions.run();
-    firstOpenDialog = showConsole(dialogBuilder().setView(panel).pinActions()
+    firstOpenDialog = showConsole(dialogBuilder().setView(panel).pinActions().keepOpenOnOutsideTouch()
         .onUserDismiss(this::finishFirstOpenSetup)
         .setPositiveButton("Continue to Hikoboshi", null), "初回設定 · First-time setup");
   }
 
-  private TextView firstOpenAction(LinearLayout panel, String title, String description,
+  private Button firstOpenAction(LinearLayout panel, String title, String description,
       String actionLabel, Runnable action) {
     gap(panel, 12);
     TextView heading = text(title, 16, fg);
@@ -6088,12 +6096,23 @@ public final class MainActivity extends Activity {
     panel.addView(heading, lp(-1, -2));
     panel.addView(text(description, 14, fg), lp(-1, -2));
     gap(panel, 5);
-    TextView control = button(actionLabel, "", description, action);
+    Button control = new Button(this);
+    // Use a native accessibility role without the platform theme altering the launcher control.
+    control.setAllCaps(false);
+    control.setTypeface(Typeface.DEFAULT);
+    control.setLetterSpacing(0f);
+    control.setMinWidth(0);
+    control.setMinimumWidth(0);
+    control.setMinimumHeight(0);
+    control.setStateListAnimator(null);
+    control.setBackgroundTintList(null);
+    styleText(control, show(actionLabel, ""), 16, fg);
+    styleUtilityButton(control, actionLabel, "", description, action);
     panel.addView(control, lp(-1, -2));
     return control;
   }
 
-  private void updateFirstOpenAction(TextView control, String request, String granted, boolean enabled) {
+  private void updateFirstOpenAction(Button control, String request, String granted, boolean enabled) {
     String label = enabled ? "✓ " + granted : request;
     if (!label.contentEquals(control.getText())) {
       control.setText(label);
