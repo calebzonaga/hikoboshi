@@ -8,6 +8,31 @@ final class HomeWeatherTest {
     check(HomeWeather.City.matching(35.7, 139.75) == jp, "Matching Tokyo independently of result order");
     check(HomeWeather.City.matching(33.8, -84.4) == atl, "Matching Atlanta");
     check(HomeWeather.City.matching(0, 0) == null, "Reject unknown cities");
+    var homeChoices = HomeWeather.City.homeChoices();
+    var ids = new java.util.HashSet<String>();
+    var zones = new java.util.HashSet<java.time.ZoneId>();
+    for (HomeWeather.City city : homeChoices) {
+      check(city != jp && city.id.matches("[a-z]+(?:-[a-z]+)*") && ids.add(city.id),
+          "Home choices exclude Tokyo and have unique, stable IDs");
+      check(HomeWeather.City.homeForId(city.id) == city, "Saved city round trips");
+      check(!city.japanese.isEmpty() && !city.reading.isEmpty() && !city.english.isEmpty(),
+          "Every city has readable bilingual names");
+      check(HomeWeather.City.matching(city.lat, city.lon, city) == city
+          && HomeWeather.City.matching(jp.lat, jp.lon, city) == jp, "Only the requested pair is matched");
+      zones.add(city.zone);
+    }
+    check(zones.size() >= 24, "Home lists major zones beyond the US");
+    check(HomeWeather.City.homeForId(null) == atl && HomeWeather.City.homeForId("bogus") == atl
+        && HomeWeather.City.homeForId("tokyo") == atl, "Old, unknown, or Tokyo primary ID defaults to Atlanta");
+    HomeWeather.City london = HomeWeather.City.LONDON;
+    check(HomeWeather.City.selected(false, london) == london && HomeWeather.City.selected(true, london) == jp,
+        "Tokyo remains independent of the chosen home city");
+    check(HomeWeather.City.matching(atl.lat, atl.lon, london) == null,
+        "Unrequested former home city does not populate the new city's weather");
+    check(HomeWeather.endpoint(london).contains("latitude=51.5074,35.6762&longitude=-0.1278,139.6503"),
+        "Only chosen home and Tokyo coordinates are sent");
+    check(HomeWeather.endpoint(atl).equals(HomeWeather.ENDPOINT)
+        && HomeWeather.endpoint(jp).equals(HomeWeather.ENDPOINT), "Legacy endpoint and invalid primary fallback");
     HomeWeather.Reading cached = new HomeWeather.Reading(0, 16, now - 45 * 60_000L);
     HomeWeather.Reading expired = new HomeWeather.Reading(0, 16, now - 91 * 60_000L);
     check(HomeWeather.label(atl, null, now, false).equals("ATL —"), "Missing temperature");

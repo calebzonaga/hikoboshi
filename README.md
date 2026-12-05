@@ -30,7 +30,7 @@
 - **Home · ホーム:** Launch your favorites, see the daily word and train scene, or tap **読む** to continue *The Seven O’Clock Mailbox*. Pull down from the middle of Home to search.
 - **Apps · アプリ:** Find apps with the kana index. You can place the index on either side for one-handed use.
 
-Swipe sideways to move between the three. The launcher, dictionary, saved words, notes, and story work offline. Weather is optional and uses fixed Atlanta and Tokyo locations rather than GPS. Media controls and direct AnkiDroid export are optional.
+Swipe sideways to move between the three. The launcher, dictionary, saved words, notes, and story work offline. Optional weather uses fixed coordinates for the home city you choose and Tokyo, not GPS or device location. Media controls and direct AnkiDroid export are optional.
 
 <p align="center">
   <img src="docs/demos/media-dock.gif" width="540" alt="Hikoboshi’s animated media dock playing Midnight Rail">

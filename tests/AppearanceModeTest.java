@@ -35,6 +35,16 @@ final class AppearanceModeTest {
         "Existing local time is kept in other modes");
     check(AppearanceMode.clockZone(AppearanceMode.DARK, true, device).equals(tokyo),
         "Existing Tokyo selection is kept in other modes");
+    HomeWeather.City london = HomeWeather.City.LONDON, delhi = HomeWeather.City.DELHI;
+    check(AppearanceMode.clockZone(AppearanceMode.SYSTEM, false, device, london).equals(london.zone),
+        "An explicitly selected home city controls the clock even in manual appearance modes");
+    check(AppearanceMode.clockZone(AppearanceMode.DAY_NIGHT, true, device, london).equals(tokyo),
+        "An explicit home city never changes Tokyo's zone");
+    check(AppearanceMode.clockZone(AppearanceMode.DAY_NIGHT, false, device, delhi).equals(delhi.zone)
+        && Instant.EPOCH.atZone(delhi.zone).getOffset().getTotalSeconds() == 19_800,
+        "Half-hour home zones retain the real offset");
+    checkAtBoundary("2026-01-05T05:00:00Z", london.zone, true);
+    checkAtBoundary("2026-07-05T04:00:00Z", london.zone, true);
     Instant split = Instant.parse("2026-12-05T19:00:00Z");
     check(daylight(split.atZone(atlanta)), "Atlanta is light while Tokyo is dark");
     check(!daylight(split.atZone(tokyo)), "Tokyo is dark at the same instant");

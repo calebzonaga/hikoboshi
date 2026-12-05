@@ -11,8 +11,6 @@ final class AppearanceMode {
   static final String OLED_PREF = "oledBlack";
   static final String DAY_NIGHT = "dayNight";
   static final String DEFAULT = DAY_NIGHT;
-  private static final ZoneId ATLANTA = ZoneId.of("America/New_York");
-  private static final ZoneId TOKYO = ZoneId.of("Asia/Tokyo");
   static final int BLACK = 0xff000000;
 
   private AppearanceMode() {}
@@ -23,8 +21,12 @@ final class AppearanceMode {
   }
 
   static ZoneId clockZone(String mode, boolean tokyo, ZoneId deviceZone) {
-    if (tokyo) return TOKYO;
-    return DAY_NIGHT.equals(mode) ? ATLANTA : deviceZone;
+    return clockZone(mode, tokyo, deviceZone, null);
+  }
+
+  static ZoneId clockZone(String mode, boolean tokyo, ZoneId deviceZone, HomeWeather.City home) {
+    if (tokyo || home != null || DAY_NIGHT.equals(mode)) return HomeWeather.City.selected(tokyo, home).zone;
+    return deviceZone;
   }
 
   static boolean isLegacyOled(String mode) {

@@ -132,10 +132,10 @@ public final class MainActivity extends Activity {
   private TextView date, weekday, season, dayPart, greet, status, mediaTitle, mediaSub;
   private SegmentClockView clock;
   private TextView notchWifi, notchBattery;
-  private TextView weatherMarker, atlantaWeather, tokyoWeather;
+  private TextView weatherMarker, localWeather, tokyoWeather;
   private final java.util.concurrent.ThreadPoolExecutor weatherIo = IdleWorker.serial("Hikoboshi-weather");
   private boolean weatherInFlight;
-  private long lastWeatherAttempt = -1;
+  private final EnumMap<HomeWeather.City, Long> weatherAttempts = new EnumMap<>(HomeWeather.City.class);
   private ConnectivityManager statusNetworkManager;
   private final ConnectionIndicatorRefresh connectionIndicators = new ConnectionIndicatorRefresh(
       this::deviceIndicatorsCanRefresh, this::refreshDeviceIndicatorsNow,
@@ -665,8 +665,25 @@ public final class MainActivity extends Activity {
     }
   }
 
-  private boolean compactHeight() {
-    return getResources().getConfiguration().screenHeightDp < 740;
+  private boolean shortWideWindow() {
+    Configuration config = getResources().getConfiguration();
+    return HomeWindowLayout.shortWide(config.screenWidthDp, config.screenHeightDp);
+  }
+
+  private LinearLayout viewportColumn(int maxDp) {
+    return new LinearLayout(this) {
+      {
+        setOrientation(VERTICAL);
+      }
+
+      @Override protected void onMeasure(int widthSpec, int heightSpec) {
+        int max = dp(maxDp);
+        int available = View.MeasureSpec.getSize(widthSpec);
+        if (View.MeasureSpec.getMode(widthSpec) != View.MeasureSpec.UNSPECIFIED && available > max)
+          widthSpec = View.MeasureSpec.makeMeasureSpec(max, View.MeasureSpec.EXACTLY);
+        super.onMeasure(widthSpec, heightSpec);
+      }
+    };
   }
 
   private int contentWidth() {
@@ -840,7 +857,7 @@ public final class MainActivity extends Activity {
     if (cutout != null && top >= dp(17)) {
       for (android.graphics.Rect rect : cutout.getBoundingRects()) {
         if (rect.top <= 1 && rect.bottom > 0 && rect.bottom <= top
-            && rect.left - left >= dp(70) && width - rect.right - right >= dp(70)) {
+            && rect.left - left >= dp(78) && width - rect.right - right >= dp(78)) {
           camera = rect;
           break;
         }
@@ -1423,7 +1440,7 @@ public final class MainActivity extends Activity {
     dailyTrain = null;
     clock = null;
     indicatorsRenderedFor = null;
-    weatherMarker = atlantaWeather = tokyoWeather = null;
+    weatherMarker = localWeather = tokyoWeather = null;
     notchWifi = notchBattery = null;
     headerBatteryIcon = notchBatteryIcon = null;
     expandedTitle = expandedArtist = expandedGlyph = null;
@@ -1474,12 +1491,15 @@ public final class MainActivity extends Activity {
     boolean railOnRight = indexedCatalog && isDrawerRailOnRight();
     kanaRail = null;
     kanaAnchors.clear();
-    body = col();
+    Configuration windowConfig = getResources().getConfiguration();
+    body = indexedCatalog ? col() : viewportColumn(fixedHome
+        ? HomeWindowLayout.maxHomeWidth(windowConfig.screenWidthDp, windowConfig.screenHeightDp)
+        : 540);
     body.setPadding(dp(indexedCatalog && !railOnRight ? 7 : gutter()), dp(fixedHome ? 3 : 11),
         dp(railOnRight ? 7 : gutter()), dp(fixedHome ? 7 : 16));
     if (fixedHome) {
       scroll = null;
-      LinearLayout.LayoutParams viewport = new LinearLayout.LayoutParams(dp(contentWidth()), -1);
+      LinearLayout.LayoutParams viewport = new LinearLayout.LayoutParams(-1, -1);
       viewport.gravity = Gravity.CENTER_HORIZONTAL;
       workspace.addView(body, viewport);
     } else {
@@ -1488,11 +1508,12 @@ public final class MainActivity extends Activity {
       scroll.setClipToPadding(false);
       scroll.setVerticalScrollBarEnabled(false);
       if (indexedCatalog) {
-        LinearLayout sheet = row();
+        LinearLayout sheet = viewportColumn(540);
+        sheet.setOrientation(LinearLayout.HORIZONTAL);
         sheet.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         sheet.setBaselineAligned(false);
         sheet.setPadding(railOnRight ? 0 : dp(6), 0, railOnRight ? dp(6) : 0, 0);
-        LinearLayout.LayoutParams panel = new LinearLayout.LayoutParams(dp(contentWidth()), -1);
+        LinearLayout.LayoutParams panel = new LinearLayout.LayoutParams(-1, -1);
         panel.gravity = Gravity.CENTER_HORIZONTAL;
         workspace.addView(sheet, panel);
         kanaRail = new KanaRail(indexedWords);
@@ -1505,7 +1526,7 @@ public final class MainActivity extends Activity {
         scroll.addView(body, new ScrollView.LayoutParams(-1, -2));
       } else {
         workspace.addView(scroll, new LinearLayout.LayoutParams(-1, -1));
-        scroll.addView(body, new ScrollView.LayoutParams(dp(contentWidth()), -2, Gravity.CENTER_HORIZONTAL));
+        scroll.addView(body, new ScrollView.LayoutParams(-1, -2, Gravity.CENTER_HORIZONTAL));
       }
     }
     if (expanding) expanded();
@@ -1609,9 +1630,11 @@ public final class MainActivity extends Activity {
   }
 
   private void home() {
-    int height = getResources().getConfiguration().screenHeightDp;
-    boolean dual = getResources().getConfiguration().screenWidthDp >= 560 && height < 540;
-    boolean tight = height < 690;
+    Configuration config = getResources().getConfiguration();
+    int height = config.screenHeightDp;
+    boolean dual = HomeWindowLayout.spread(config.screenWidthDp, height);
+    boolean tight = HomeWindowLayout.compact(height);
+    boolean shortWide = shortWideWindow();
     int rhythm = tight ? 4 : 7;
     LinearLayout top = homeToolbar(tight);
     if (dual) {
@@ -1632,22 +1655,20 @@ public final class MainActivity extends Activity {
 
     // Use spare portrait height for the date without squeezing pin space on short windows.
     int dateRoom = dual || height < 630 ? 0 : tight ? 5 : 10;
-    FrameLayout scene = buildClockPanel(tight || dual, dateRoom, dual ? null : top);
-    left.addView(scene, dual ? new LinearLayout.LayoutParams(-1, 0, 1.5f)
-        : lp(-1, (tight ? 100 : 112) + dateRoom));
+    FrameLayout scene = buildClockPanel(tight, dateRoom, dual ? null : top);
+    left.addView(scene, lp(-1, shortWide ? 86 : (tight ? 100 : 112) + dateRoom));
     gap(left, rhythm);
-    LinearLayout greetingPanel = buildGreetingPanel(tight || dual);
-    left.addView(greetingPanel, dual ? new LinearLayout.LayoutParams(-1, 0, 1f)
-        : lp(-1, tight ? 54 : 63));
+    LinearLayout greetingPanel = buildGreetingPanel(tight);
+    left.addView(greetingPanel, lp(-1, shortWide ? 47 : tight ? 54 : 63));
     gap(left, rhythm);
-    addDailyCard(left, tight || dual);
+    addDailyCard(left, tight);
     if (left == right) gap(right, rhythm);
 
     favoriteSlot = col();
     favoriteSlot.setGravity(Gravity.TOP);
     favoriteSlot.setPadding(0, dp(3), 0, 0);
     favoriteHeight = favoriteWidth = 0;
-    compactFavorites = tight || dual;
+    compactFavorites = tight;
     right.addView(favoriteSlot, new LinearLayout.LayoutParams(-1, 0, 1f));
     LinearLayout slot = favoriteSlot;
     favoritePreDraw = () -> {
@@ -1665,7 +1686,7 @@ public final class MainActivity extends Activity {
     };
     slot.getViewTreeObserver().addOnPreDrawListener(favoritePreDraw);
     gap(right, rhythm);
-    addQuickActions(right, tight || dual);
+    addQuickActions(right, tight);
     gap(right, rhythm);
     addHomeUtilities(right);
   }
@@ -1675,12 +1696,15 @@ public final class MainActivity extends Activity {
     boolean tokyo = flag("tokyo", false);
     TextView edit = miniButton("編集", "へんしゅう", "ホーム編集 · Edit Home screen",
         () -> go("homeEditor", "open"));
-    boolean cityClock = AppearanceMode.DAY_NIGHT.equals(get("mode", AppearanceMode.DEFAULT));
-    String zoneName = tokyo ? "東京" : cityClock ? "アトランタ" : "現地";
-    String zoneReading = tokyo ? "とうきょう" : cityClock ? "" : "げんち";
-    String zoneHelp = tokyo ? (cityClock ? "Tokyo time. Tap for Atlanta time."
-        : "Tokyo time. Tap for local time.")
-        : (cityClock ? "Atlanta time. Tap for Tokyo time." : "Local time. Tap for Tokyo time.");
+    HomeWeather.City home = homeCity();
+    boolean cityClock = savedHomeCity() != null || AppearanceMode.DAY_NIGHT.equals(get("mode", AppearanceMode.DEFAULT));
+    String localName = cityClock ? home.japanese : "現地";
+    String localReading = cityClock ? home.reading : "げんち";
+    String localEnglish = cityClock ? home.english : "local";
+    String zoneName = tokyo ? "東京" : localName;
+    String zoneReading = tokyo ? "とうきょう" : localReading;
+    String zoneHelp = tokyo ? "Tokyo time. Tap for " + localEnglish + " time."
+        : localEnglish + " time. Tap for Tokyo time.";
     TextView zone = miniButton(zoneName, zoneReading, zoneName + " · " + zoneHelp, () -> {
           put("tokyo", !flag("tokyo", false));
           render();
@@ -1826,12 +1850,13 @@ public final class MainActivity extends Activity {
     LinearLayout temperatures = row();
     temperatures.setGravity(Gravity.CENTER_VERTICAL);
     temperatures.setBaselineAligned(false);
-    atlantaWeather = fitText("ATL —", compact ? 10 : 12, 8, 1, muted);
-    atlantaWeather.setGravity(Gravity.CENTER);
-    atlantaWeather.setPadding(dp(2), 0, dp(2), 0);
-    atlantaWeather.setContentDescription("Atlanta temperature unavailable");
-    explainLabel(atlantaWeather, "アトランタ", "アトランタ", "Atlanta temperature in degrees Celsius");
-    temperatures.addView(atlantaWeather, new LinearLayout.LayoutParams(0, -1, 1));
+    HomeWeather.City home = homeCity();
+    localWeather = fitText(home.shortName + " —", compact ? 10 : 12, 8, 1, muted);
+    localWeather.setGravity(Gravity.CENTER);
+    localWeather.setPadding(dp(2), 0, dp(2), 0);
+    localWeather.setContentDescription(home.english + " temperature unavailable");
+    explainLabel(localWeather, home.japanese, home.reading, home.english + " temperature in degrees Celsius");
+    temperatures.addView(localWeather, new LinearLayout.LayoutParams(0, -1, 1));
     gap(temperatures, 5);
     tokyoWeather = fitText("東京 —", compact ? 10 : 12, 8, 1, muted);
     tokyoWeather.setGravity(Gravity.CENTER);
@@ -2911,13 +2936,27 @@ public final class MainActivity extends Activity {
     }
   }
 
+  private HomeWeather.City savedHomeCity() {
+    String id = get(HomeWeather.City.HOME_PREF, "");
+    return id.isEmpty() ? null : HomeWeather.City.homeForId(id);
+  }
+
+  private HomeWeather.City homeCity() {
+    HomeWeather.City city = savedHomeCity();
+    return city == null ? HomeWeather.City.ATLANTA : city;
+  }
+
+  private ZoneId clockZone(boolean tokyo) {
+    return AppearanceMode.clockZone(get("mode", AppearanceMode.DEFAULT),
+        tokyo, ZoneId.systemDefault(), savedHomeCity());
+  }
+
   private ZonedDateTime now() {
     return now(flag("tokyo", false));
   }
 
   private ZonedDateTime now(boolean tokyo) {
-    return ZonedDateTime.now(AppearanceMode.clockZone(
-        get("mode", AppearanceMode.DEFAULT), tokyo, ZoneId.systemDefault()));
+    return ZonedDateTime.now(clockZone(tokyo));
   }
 
   private static final DateTimeFormatter HOME_CLOCK_TIME = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT);
@@ -2984,10 +3023,8 @@ public final class MainActivity extends Activity {
     }
     String greeting =
         CalendarText.greeting(
-            t.withZoneSameInstant(AppearanceMode.clockZone(
-                get("mode", AppearanceMode.DEFAULT), false, ZoneId.systemDefault())),
-            t.withZoneSameInstant(AppearanceMode.clockZone(
-                get("mode", AppearanceMode.DEFAULT), true, ZoneId.systemDefault())),
+            t.withZoneSameInstant(clockZone(false)),
+            t.withZoneSameInstant(clockZone(true)),
             tokyo,
             get("name", ""),
             salt,
@@ -3015,23 +3052,24 @@ public final class MainActivity extends Activity {
   }
 
   private void updateHomeWeather() {
-    if (weatherMarker == null || atlantaWeather == null || tokyoWeather == null) return;
-    boolean enabled = flag("homeWeather", true);
+    if (weatherMarker == null || localWeather == null || tokyoWeather == null) return;
+    boolean enabled = flag("homeWeather", true) && !needsFirstCity();
     weatherMarker.setVisibility(enabled ? View.VISIBLE : View.GONE);
-    ((View) atlantaWeather.getParent()).setVisibility(enabled ? View.VISIBLE : View.GONE);
+    ((View) localWeather.getParent()).setVisibility(enabled ? View.VISIBLE : View.GONE);
     if (!enabled) {
       applyHomeKanjiGlow(weatherMarker, HomeKanjiGlow.NONE, readableSecondary(muted, well, bg));
       if (dailyTrain != null) dailyTrain.setWeather(HomeWeather.Condition.UNAVAILABLE);
       return;
     }
     long now = System.currentTimeMillis();
-    HomeWeather.Reading atl = readHomeWeather(HomeWeather.City.ATLANTA);
+    HomeWeather.City home = homeCity();
+    HomeWeather.Reading local = readHomeWeather(home);
     HomeWeather.Reading tokyo = readHomeWeather(HomeWeather.City.TOKYO);
-    requestHomeWeatherIfNeeded(atl, tokyo, now);
-    HomeWeather.City selected = HomeWeather.City.selected(flag("tokyo", false));
-    displayWeatherTemperature(atlantaWeather, HomeWeather.City.ATLANTA, atl, now, selected);
+    requestHomeWeatherIfNeeded(home, local, tokyo, now);
+    HomeWeather.City selected = HomeWeather.City.selected(flag("tokyo", false), home);
+    displayWeatherTemperature(localWeather, home, local, now, selected);
     displayWeatherTemperature(tokyoWeather, HomeWeather.City.TOKYO, tokyo, now, selected);
-    HomeWeather.Reading current = selected == HomeWeather.City.TOKYO ? tokyo : atl;
+    HomeWeather.Reading current = selected == HomeWeather.City.TOKYO ? tokyo : local;
     HomeWeather.Condition condition = HomeWeather.visibleCondition(current, now);
     if (dailyTrain != null) dailyTrain.setWeather(condition);
     HomeWeather.Availability availability = HomeWeather.availability(current, now, weatherInFlight);
@@ -3051,19 +3089,20 @@ public final class MainActivity extends Activity {
     }
   }
 
-  private void requestHomeWeatherIfNeeded(HomeWeather.Reading atl, HomeWeather.Reading tokyo, long now) {
+  private void requestHomeWeatherIfNeeded(HomeWeather.City home, HomeWeather.Reading local, HomeWeather.Reading tokyo, long now) {
     if (!active || !screenInteractive || weatherInFlight || weatherIo.isShutdown()
-        || (atl != null && atl.fresh(now) && tokyo != null && tokyo.fresh(now))) return;
+        || (local != null && local.fresh(now) && tokyo != null && tokyo.fresh(now))) return;
     long elapsed = SystemClock.elapsedRealtime();
-    if (lastWeatherAttempt >= 0 && elapsed - lastWeatherAttempt < 10 * 60_000L) return;
+    Long lastAttempt = weatherAttempts.get(home);
+    if (lastAttempt != null && elapsed - lastAttempt < 10 * 60_000L) return;
     ConnectivityManager cm = getSystemService(ConnectivityManager.class);
     if (cm == null || cm.getActiveNetwork() == null) return;
-    lastWeatherAttempt = elapsed;
+    weatherAttempts.put(home, elapsed);
     weatherInFlight = true;
     weatherIo.execute(() -> {
       EnumMap<HomeWeather.City, HomeWeather.Reading> fetched = new EnumMap<>(HomeWeather.City.class);
       try {
-        fetched = HomeWeatherFetch.fetch(System.currentTimeMillis());
+        fetched = HomeWeatherFetch.fetch(home, System.currentTimeMillis());
       } catch (java.io.IOException | org.json.JSONException | RuntimeException unavailable) {
         // The last usable model reading stays available, and the next retry is throttled.
       }
@@ -3129,7 +3168,7 @@ public final class MainActivity extends Activity {
         + HomeWeather.temperatureDescription(reading, now, weatherInFlight);
     if (!TextUtils.equals(view.getContentDescription(), details)) {
       view.setContentDescription(details);
-      explainLabel(view, city.japanese, city == HomeWeather.City.TOKYO ? "とうきょう" : "",
+      explainLabel(view, city.japanese, city.reading,
           details + "\n\nWeather data: Open-Meteo (CC BY 4.0).");
     }
   }
@@ -5127,6 +5166,18 @@ public final class MainActivity extends Activity {
     } else dock.setBackground(surface(true, 0));
     dock.setPadding(dp(12), dp(6), dp(12), dp(8));
     root.addView(dock, lp(-1, -2));
+    final boolean wideDock = shortWideWindow();
+    LinearLayout playbackStack = dock;
+    LinearLayout dockColumns = null;
+    if (wideDock) {
+      dockColumns = row();
+      dockColumns.setGravity(Gravity.CENTER_VERTICAL);
+      dockColumns.setBaselineAligned(false);
+      dock.addView(dockColumns, lp(-1, -2));
+      playbackStack = col();
+      dockColumns.addView(playbackStack, new LinearLayout.LayoutParams(0, -2, 1.25f));
+      gap(dockColumns, 8);
+    }
     LinearLayout media = mediaBar = row();
     media.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
     media.setOnClickListener(v -> openPlayingApp());
@@ -5173,7 +5224,7 @@ public final class MainActivity extends Activity {
     nextButton.setContentDescription("次へ · Next track");
     explainLabel(nextButton, "次へ", "つぎへ", "Next track");
     media.addView(nextButton, lp(48, 48));
-    dock.addView(media, lp(-1, -2));
+    playbackStack.addView(media, lp(-1, -2));
     seek = new WaveSeekBar(this, accent, pixelStyle());
     seek.setPadding(dp(3), 0, dp(3), 0);
     seek.setMax(MediaTimeline.SCALE);
@@ -5214,7 +5265,7 @@ public final class MainActivity extends Activity {
         });
     seek.setContentDescription("再生位置なし · Playback position unavailable");
     boolean compact = getResources().getConfiguration().screenHeightDp < 635;
-    dock.addView(seek, lp(-1, compact ? 24 : 32));
+    playbackStack.addView(seek, lp(-1, compact ? 24 : 32));
     navigation = row();
     navigation.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
     String[] pages = MainPageSwipe.orderedPages(),
@@ -5246,7 +5297,9 @@ public final class MainActivity extends Activity {
       a.setMargins(dp(2), 0, dp(2), 0);
       navigation.addView(n, a);
     }
-    dock.addView(navigation, lp(-1, -2));
+    if (dockColumns != null)
+      dockColumns.addView(navigation, new LinearLayout.LayoutParams(0, -2, 1));
+    else dock.addView(navigation, lp(-1, -2));
   }
 
   private void updateDockSelection() {
@@ -5986,7 +6039,7 @@ public final class MainActivity extends Activity {
     if (touchInProgress || getCurrentFocus() instanceof EditText || LauncherDialog.isShowing(this)) return;
     if (firstOpenPending) {
       if (page.equals("home") && !editing && !expanding)
-        optionalStartup("Show first-open permissions", this::showFirstOpenSetup);
+        optionalStartup("Show first-open setup", this::showFirstOpenStep);
       return;
     }
     if (releaseNotesChecked) return;
@@ -6038,12 +6091,50 @@ public final class MainActivity extends Activity {
         // This is onboarding, not an upgrade. Only suppress notes for the initial version.
         if (state == FirstOpenSetup.PENDING)
           notes.edit().putLong(ReleaseNotes.HANDLED_VERSION, info.getLongVersionCode()).apply();
-        firstOpenPrefs.edit().putInt("state", state).apply();
+        firstOpenPrefs.edit().putInt("state", state)
+            .putBoolean("choose_home_city", state == FirstOpenSetup.PENDING).apply();
       } catch (PackageManager.NameNotFoundException unavailable) {
         return;
       }
     }
     firstOpenPending = state == FirstOpenSetup.PENDING;
+  }
+
+  private boolean needsFirstCity() {
+    return firstOpenPending && firstOpenPrefs != null
+        && firstOpenPrefs.getBoolean("choose_home_city", false) && savedHomeCity() == null;
+  }
+
+  private void showFirstOpenStep() {
+    if (needsFirstCity()) {
+      showHomeCityPicker(null, true);
+    } else {
+      showFirstOpenSetup();
+    }
+  }
+
+  private void showHomeCityPicker(View opener, boolean firstRun) {
+    List<HomeWeather.City> cities = new ArrayList<>(HomeWeather.City.homeChoices());
+    cities.sort(java.util.Comparator.comparing(city -> city.english));
+    HomeWeather.City selected = savedHomeCity();
+    String[] names = new String[cities.size()];
+    for (int i = 0; i < cities.size(); i++) {
+      HomeWeather.City city = cities.get(i);
+      names[i] = (city == selected ? "✓ " : "") + city.japanese + " · " + city.english;
+    }
+    LauncherDialog.Builder dialog = dialogBuilder()
+        .setMessage("Choose the city for your Home clock and weather. Tokyo stays available for comparison. No GPS needed.")
+        .inspectListItems((row, index) -> {
+          HomeWeather.City city = cities.get(index);
+          explainLabel(row, city.japanese, city.reading, city.english);
+        })
+        .setItems(names, (d, index) -> {
+          put(HomeWeather.City.HOME_PREF, cities.get(index).id);
+          render();
+          scheduleReleaseNotes();
+        });
+    if (!firstRun) dialog.returnFocusTo(opener).setNegativeButton("Cancel", null);
+    showConsole(dialog, "都市を選ぶ · Choose your city");
   }
 
   private void showFirstOpenSetup() {
@@ -8088,7 +8179,7 @@ public final class MainActivity extends Activity {
         body,
         "時刻に合わせる",
         "じこくにあわせる",
-        "Follow the Atlanta or Tokyo clock: Light from 5:00 AM and Dark from 6:00 PM.",
+        "Follow your selected city or Tokyo: Light from 5:00 AM and Dark from 6:00 PM.",
         AppearanceMode.DAY_NIGHT.equals(get("mode", AppearanceMode.DEFAULT)),
         () -> {
           put("mode", AppearanceMode.DAY_NIGHT);
@@ -8128,7 +8219,8 @@ public final class MainActivity extends Activity {
     boolean byClock = AppearanceMode.DAY_NIGHT.equals(get("mode", AppearanceMode.DEFAULT));
     boolean tokyo = flag("tokyo", false);
     String display = oledBlack ? "OLEDブラック" : lightNavigation ? "ライト" : "ダーク";
-    String mode = byClock ? (tokyo ? "東京" : "アトランタ") + "・" + display : display;
+    HomeWeather.City city = HomeWeather.City.selected(tokyo, homeCity());
+    String mode = byClock ? city.japanese + "・" + display : display;
     String face = pixelStyle() ? "ドット" : show("標準", "ひょうじゅん");
     boolean crt = flag("crtFilter", CrtFilterStyle.DEFAULT_ENABLED);
     String line = show(themes[theme], themeRead[theme]) + "・" + mode + "\n"
@@ -8138,7 +8230,7 @@ public final class MainActivity extends Activity {
     String activeDisplay = oledBlack ? "OLED black" : lightNavigation ? "Light" : "Dark";
     inspectSetting(sample, "外観の見本", "がいかんのみほん",
         "Appearance sample. " + APPEARANCE_THEME_NAMES[theme] + " palette. " + activeDisplay
-        + (byClock ? " according to the " + (tokyo ? "Tokyo" : "Atlanta") + " clock." : ".")
+        + (byClock ? " according to the " + city.english + " clock." : ".")
         + (pixelStyle() ? " Pixel typeface." : " Standard typeface.")
         + (crt ? " CRT filter on." : " CRT filter off.")
         + " The Japanese sample reads Hikoboshi and Tokyo.");
@@ -8604,8 +8696,14 @@ public final class MainActivity extends Activity {
         render();
       });
     }
+    TextView city = settingsButton("ホーム都市", "ホームとし",
+        "Home city · " + homeCity().english, null);
+    city.setText(show("ホーム都市", "ホームとし") + " · " + homeCity().japanese);
+    city.setOnClickListener(view ->
+        performWithFeedback("select", () -> showHomeCityPicker(city, false)));
+    body.addView(city, lp(-1, -2));
     toggle(body, "天気を表示", "てんきをひょうじ",
-        "Show Atlanta and Tokyo weather from Open-Meteo. No device location is used.",
+        "Show weather for your Home city and Tokyo from Open-Meteo. No device location is used.",
         "homeWeather", true, this::updateHomeWeather);
     if (page.equals("settings")) {
       toggle(body, "80％を満充電として表示", "はちじゅっぱーせんとをまんじゅうでんとしてひょうじ",

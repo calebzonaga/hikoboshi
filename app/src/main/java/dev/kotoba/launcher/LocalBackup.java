@@ -22,6 +22,7 @@ final class LocalBackup {
           "language",
           "name",
           "note",
+          HomeWeather.City.HOME_PREF,
           SerialStory.BOOKMARK,
           "saved_words_v2",
           "favoriteOrder");
@@ -134,9 +135,12 @@ final class LocalBackup {
   static boolean restore(SharedPreferences prefs, Preview preview) throws JSONException {
     JSONObject entries = preview.entries;
     SharedPreferences.Editor out = prefs.edit();
-    for (String key : prefs.getAll().keySet())
+    for (String key : prefs.getAll().keySet()) {
+      // Older backups had no home-city chooser; importing one is not a city reset.
+      if (HomeWeather.City.HOME_PREF.equals(key) && !entries.has(key)) continue;
       if (isText(key) || FLAGS.contains(key) || INTS.contains(key) || SETS.contains(key))
         out.remove(key);
+    }
     for (Iterator<String> keys = entries.keys(); keys.hasNext(); ) {
       String key = keys.next();
       Object value = entries.get(key);

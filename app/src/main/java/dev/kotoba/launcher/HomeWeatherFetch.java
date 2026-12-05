@@ -11,10 +11,14 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** Fetch only the two predefined cities; no device location, identifiers, or API key. */
+/** Fetch only the selected Home city and Tokyo; no device location, identifiers, or API key. */
 final class HomeWeatherFetch {
   static EnumMap<HomeWeather.City, HomeWeather.Reading> fetch(long now) throws IOException, JSONException {
-    HttpURLConnection request = (HttpURLConnection) new URL(HomeWeather.ENDPOINT).openConnection();
+    return fetch(HomeWeather.City.ATLANTA, now);
+  }
+
+  static EnumMap<HomeWeather.City, HomeWeather.Reading> fetch(HomeWeather.City home, long now) throws IOException, JSONException {
+    HttpURLConnection request = (HttpURLConnection) new URL(HomeWeather.endpoint(home)).openConnection();
     request.setConnectTimeout(5000);
     request.setReadTimeout(5000);
     request.setInstanceFollowRedirects(false);
@@ -27,7 +31,7 @@ final class HomeWeatherFetch {
           if (out.size() + n > 48 * 1024) throw new IOException("Oversized weather response");
           out.write(buffer, 0, n);
         }
-        return parse(new String(out.toByteArray(), StandardCharsets.UTF_8), now);
+        return parse(new String(out.toByteArray(), StandardCharsets.UTF_8), home, now);
       }
     } finally {
       request.disconnect();
@@ -35,13 +39,17 @@ final class HomeWeatherFetch {
   }
 
   static EnumMap<HomeWeather.City, HomeWeather.Reading> parse(String json, long now) throws JSONException {
+    return parse(json, HomeWeather.City.ATLANTA, now);
+  }
+
+  static EnumMap<HomeWeather.City, HomeWeather.Reading> parse(String json, HomeWeather.City home, long now) throws JSONException {
     EnumMap<HomeWeather.City, HomeWeather.Reading> readings = new EnumMap<>(HomeWeather.City.class);
     JSONArray list = new JSONArray(json);
     for (int i = 0; i < list.length(); i++) {
       JSONObject location = list.optJSONObject(i);
       if (location == null) continue;
       HomeWeather.City city = HomeWeather.City.matching(location.optDouble("latitude"),
-          location.optDouble("longitude"));
+          location.optDouble("longitude"), home);
       JSONObject current = location.optJSONObject("current");
       if (city == null || current == null) continue;
       double temp = current.optDouble("temperature_2m");

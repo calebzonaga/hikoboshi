@@ -1,28 +1,98 @@
 package dev.kotoba.launcher;
 
-/** Stable display model for the two fixed Home weather locations. */
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/** Stable city choices for the Home clock and its independent Tokyo counterpart. */
 final class HomeWeather {
   static final long FRESH_MS = 30 * 60_000L;
   static final long DISPLAY_MS = 90 * 60_000L;
-  static final String ENDPOINT = "https://api.open-meteo.com/v1/forecast"
-      + "?latitude=33.749,35.6762&longitude=-84.388,139.6503"
-      + "&current=temperature_2m,weather_code&temperature_unit=celsius&timezone=UTC&timeformat=unixtime";
+  static final String ENDPOINT = endpoint(City.ATLANTA);
 
   enum City {
-    ATLANTA("ATL", "アトランタ", "Atlanta", 33.749, -84.388),
-    TOKYO("東京", "東京", "Tokyo", 35.6762, 139.6503);
-    final String shortName, japanese, english;
-    final double lat, lon;
-    City(String shortName, String japanese, String english, double lat, double lon) {
-      this.shortName = shortName; this.japanese = japanese; this.english = english;
-      this.lat = lat; this.lon = lon;
+    ATLANTA("atlanta", "ATL", "アトランタ", "あとらんた", "Atlanta", 33.749, -84.388, "America/New_York"),
+    NEW_YORK("new-york", "NYC", "ニューヨーク", "にゅーよーく", "New York", 40.7128, -74.006, "America/New_York"),
+    CHICAGO("chicago", "CHI", "シカゴ", "しかご", "Chicago", 41.8781, -87.6298, "America/Chicago"),
+    DENVER("denver", "DEN", "デンバー", "でんばー", "Denver", 39.7392, -104.9903, "America/Denver"),
+    PHOENIX("phoenix", "PHX", "フェニックス", "ふぇにっくす", "Phoenix", 33.4484, -112.074, "America/Phoenix"),
+    LOS_ANGELES("los-angeles", "LA", "ロサンゼルス", "ろさんぜるす", "Los Angeles", 34.0522, -118.2437, "America/Los_Angeles"),
+    ANCHORAGE("anchorage", "ANC", "アンカレッジ", "あんかれっじ", "Anchorage", 61.2181, -149.9003, "America/Anchorage"),
+    HONOLULU("honolulu", "HNL", "ホノルル", "ほのるる", "Honolulu", 21.3069, -157.8583, "Pacific/Honolulu"),
+    VANCOUVER("vancouver", "VAN", "バンクーバー", "ばんくーばー", "Vancouver", 49.2827, -123.1207, "America/Vancouver"),
+    TORONTO("toronto", "TOR", "トロント", "とろんと", "Toronto", 43.6532, -79.3832, "America/Toronto"),
+    MEXICO_CITY("mexico-city", "MEX", "メキシコシティ", "めきしこしてぃ", "Mexico City", 19.4326, -99.1332, "America/Mexico_City"),
+    BOGOTA("bogota", "BOG", "ボゴタ", "ぼごた", "Bogotá", 4.711, -74.0721, "America/Bogota"),
+    SAO_PAULO("sao-paulo", "SAO", "サンパウロ", "さんぱうろ", "São Paulo", -23.5505, -46.6333, "America/Sao_Paulo"),
+    BUENOS_AIRES("buenos-aires", "BUE", "ブエノスアイレス", "ぶえのすあいれす", "Buenos Aires", -34.6037, -58.3816, "America/Argentina/Buenos_Aires"),
+    LONDON("london", "LON", "ロンドン", "ろんどん", "London", 51.5074, -0.1278, "Europe/London"),
+    PARIS("paris", "PAR", "パリ", "ぱり", "Paris", 48.8566, 2.3522, "Europe/Paris"),
+    BERLIN("berlin", "BER", "ベルリン", "べるりん", "Berlin", 52.52, 13.405, "Europe/Berlin"),
+    HELSINKI("helsinki", "HEL", "ヘルシンキ", "へるしんき", "Helsinki", 60.1699, 24.9384, "Europe/Helsinki"),
+    ISTANBUL("istanbul", "IST", "イスタンブール", "いすたんぶーる", "Istanbul", 41.0082, 28.9784, "Europe/Istanbul"),
+    CAIRO("cairo", "CAI", "カイロ", "かいろ", "Cairo", 30.0444, 31.2357, "Africa/Cairo"),
+    JOHANNESBURG("johannesburg", "JNB", "ヨハネスブルク", "よはねすぶるく", "Johannesburg", -26.2041, 28.0473, "Africa/Johannesburg"),
+    NAIROBI("nairobi", "NBO", "ナイロビ", "ないろび", "Nairobi", -1.2921, 36.8219, "Africa/Nairobi"),
+    DUBAI("dubai", "DXB", "ドバイ", "どばい", "Dubai", 25.2048, 55.2708, "Asia/Dubai"),
+    DELHI("delhi", "DEL", "デリー", "でりー", "Delhi", 28.6139, 77.209, "Asia/Kolkata"),
+    DHAKA("dhaka", "DAC", "ダッカ", "だっか", "Dhaka", 23.8103, 90.4125, "Asia/Dhaka"),
+    BANGKOK("bangkok", "BKK", "バンコク", "ばんこく", "Bangkok", 13.7563, 100.5018, "Asia/Bangkok"),
+    SINGAPORE("singapore", "SIN", "シンガポール", "しんがぽーる", "Singapore", 1.3521, 103.8198, "Asia/Singapore"),
+    BEIJING("beijing", "BJS", "北京", "ぺきん", "Beijing", 39.9042, 116.4074, "Asia/Shanghai"),
+    SEOUL("seoul", "SEL", "ソウル", "そうる", "Seoul", 37.5665, 126.978, "Asia/Seoul"),
+    PERTH("perth", "PER", "パース", "ぱーす", "Perth", -31.9505, 115.8605, "Australia/Perth"),
+    ADELAIDE("adelaide", "ADL", "アデレード", "あでれーど", "Adelaide", -34.9285, 138.6007, "Australia/Adelaide"),
+    SYDNEY("sydney", "SYD", "シドニー", "しどにー", "Sydney", -33.8688, 151.2093, "Australia/Sydney"),
+    AUCKLAND("auckland", "AKL", "オークランド", "おーくらんど", "Auckland", -36.8485, 174.7633, "Pacific/Auckland"),
+    TOKYO("tokyo", "東京", "東京", "とうきょう", "Tokyo", 35.6762, 139.6503, "Asia/Tokyo");
+
+    static final String HOME_PREF = "homeCity";
+    private static final List<City> HOME_CHOICES;
+    static {
+      List<City> choices = new ArrayList<>();
+      for (City city : values()) if (city != TOKYO) choices.add(city);
+      HOME_CHOICES = Collections.unmodifiableList(choices);
     }
-    static City selected(boolean tokyo) { return tokyo ? TOKYO : ATLANTA; }
+    final String id, shortName, japanese, reading, english;
+    final double lat, lon;
+    final ZoneId zone;
+    City(String id, String shortName, String japanese, String reading, String english,
+        double lat, double lon, String zone) {
+      this.id = id; this.shortName = shortName; this.japanese = japanese;
+      this.reading = reading; this.english = english;
+      this.lat = lat; this.lon = lon;
+      this.zone = ZoneId.of(zone);
+    }
+    static List<City> homeChoices() { return HOME_CHOICES; }
+    static City homeForId(String id) {
+      for (City city : HOME_CHOICES) if (city.id.equals(id)) return city;
+      return ATLANTA;
+    }
+    static City selected(boolean tokyo) { return selected(tokyo, ATLANTA); }
+    static City selected(boolean tokyo, City home) {
+      return tokyo ? TOKYO : home == null || home == TOKYO ? ATLANTA : home;
+    }
     static City matching(double lat, double lon) {
-      for (City c : values())
-        if (Math.abs(lat - c.lat) < 1.5 && Math.abs(lon - c.lon) < 1.5) return c;
+      return matching(lat, lon, ATLANTA);
+    }
+    static City matching(double lat, double lon, City home) {
+      if (TOKYO.includes(lat, lon)) return TOKYO;
+      City primary = selected(false, home);
+      if (primary.includes(lat, lon)) return primary;
       return null;
     }
+
+    private boolean includes(double lat, double lon) {
+      return Math.abs(lat - this.lat) < 1.5 && Math.abs(lon - this.lon) < 1.5;
+    }
+  }
+
+  static String endpoint(City home) {
+    City primary = City.selected(false, home), tokyo = City.TOKYO;
+    return "https://api.open-meteo.com/v1/forecast?latitude=" + primary.lat + "," + tokyo.lat
+        + "&longitude=" + primary.lon + "," + tokyo.lon
+        + "&current=temperature_2m,weather_code&temperature_unit=celsius&timezone=UTC&timeformat=unixtime";
   }
 
   enum Condition {
