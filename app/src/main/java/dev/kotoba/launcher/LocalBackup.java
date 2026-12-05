@@ -47,6 +47,9 @@ final class LocalBackup {
       else if (v instanceof Integer && INTS.contains(k)) entries.put(k, v);
       else if (v instanceof Set<?> && SETS.contains(k)) entries.put(k, new JSONArray((Set<?>) v));
     }
+    // Include each slot, including defaults, so restoring a new backup reproduces its layout.
+    for (HomeQuickActions.Slot slot : HomeQuickActions.Slot.values())
+      entries.put(slot.preference, HomeQuickActions.read(slot, entries.optString(slot.preference, null)).encode());
     validateKnownEntries(entries);
     byte[] payload = new JSONObject()
         .put("format", "kotoba-backup")
@@ -136,8 +139,9 @@ final class LocalBackup {
     JSONObject entries = preview.entries;
     SharedPreferences.Editor out = prefs.edit();
     for (String key : prefs.getAll().keySet()) {
-      // Older backups had no home-city chooser; importing one is not a city reset.
-      if (HomeWeather.City.HOME_PREF.equals(key) && !entries.has(key)) continue;
+      // Older backups had no city or quick-action chooser. Don't reset choices they couldn't store.
+      if ((HomeWeather.City.HOME_PREF.equals(key) || HomeQuickActions.isPreference(key))
+          && !entries.has(key)) continue;
       if (isText(key) || FLAGS.contains(key) || INTS.contains(key) || SETS.contains(key))
         out.remove(key);
     }
@@ -210,7 +214,8 @@ final class LocalBackup {
   }
 
   private static boolean isText(String key) {
-    return STRINGS.contains(key) || key.startsWith("name:") || key.startsWith("glyph:")
+    return STRINGS.contains(key) || HomeQuickActions.isPreference(key)
+        || key.startsWith("name:") || key.startsWith("glyph:")
         || key.startsWith("reading:") || key.startsWith(PIN_LABEL_PREFIX);
   }
 }

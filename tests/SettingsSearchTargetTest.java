@@ -13,6 +13,8 @@ final class SettingsSearchTargetTest {
     first("font", SettingsSearchTarget.FONT);
     first("vibration", SettingsSearchTarget.HAPTICS);
     first("通知アクセス", SettingsSearchTarget.PLAYBACK_ACCESS);
+    first("remap", SettingsSearchTarget.HOME_QUICK_ACTIONS);
+    first("クイック操作", SettingsSearchTarget.HOME_QUICK_ACTIONS);
     first("設定", null);
     first("", null);
     first("a", null);

@@ -2707,34 +2707,177 @@ public final class MainActivity extends Activity {
 
   private void addQuickActions(LinearLayout parent, boolean tight) {
     LinearLayout quick = row();
-    String[] names = {"読む", "辞書", "学ぶ", "メモ"},
-        kana = {"よむ", "じしょ", "まなぶ", ""},
-        help = {"Read " + SerialStory.ENGLISH, "Dictionary", "Study apps", "Notes"};
-    Runnable[] actions = {this::openStory, () -> go("dictionary", "open"),
-        () -> launchLearning(true), () -> go("notes", "open")};
-    String[] glyphs = {"本", "字", "学", "記"};
-    for (int i = 0; i < names.length; i++) {
+    quick.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+    for (HomeQuickActions.Slot slot : HomeQuickActions.Slot.values()) {
+      int i = slot.ordinal();
+      HomeQuickActions.Target target = quickAction(slot);
+      HomeQuickActions.BuiltIn builtIn = target.builtIn;
+      AppEntry app = quickActionApp(target);
+      String title = builtIn != null ? builtIn.title : app != null ? app.label : "アプリ";
+      String reading = builtIn != null ? builtIn.reading : app != null ? appReading(app) : "";
+      String meaning = builtIn != null ? builtIn.english : app != null ? quickActionAppName(app)
+          : (appCatalogVerified ? "Saved app is unavailable · " : "Checking saved app · ")
+              + target.packageName();
+      String glyph = builtIn != null ? builtIn.glyph : app != null
+          ? AppNames.favoriteGlyph(app.glyph, app.label, app.katakanaGlyph) : "…";
       LinearLayout block = col();
       block.setGravity(Gravity.CENTER);
       block.setBackground(quickActionPlate(tight, COLOR_ID[i]));
       int glyphColor = readableSecondary(blend(COLOR_ID[i], fg, .30f), hi, lo);
       int iconBox = tight ? 24 : 28;
       // Use one font, optical weight, and baseline for the four kanji, including the dense 記.
-      TextView icon = fitText(glyphs[i], tight ? 18 : 22, 10, 1, glyphColor);
+      TextView icon = fitText(glyph, tight ? 18 : 22, 10, 1, glyphColor);
       if (uiTypeface == null) icon.setTypeface(icon.getTypeface(), Typeface.BOLD);
       icon.setGravity(Gravity.CENTER);
       icon.setIncludeFontPadding(true);
       icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
       block.addView(icon, lp(iconBox, iconBox));
-      TextView buttonText = fitText(show(names[i], kana[i]), tight ? 11 : 13, 8, 1, fg);
+      TextView buttonText = fitText(show(title, reading), tight ? 11 : 13, 8, 1, fg);
       buttonText.setGravity(Gravity.CENTER);
       block.addView(buttonText, lp(-1, tight ? 17 : 20));
-      block.setContentDescription(names[i] + " · " + help[i]);
-      press(block, actions[i], "open", names[i], kana[i], help[i]);
+      block.setContentDescription(title + " · " + meaning);
+      press(block, () -> runQuickAction(slot), "open", title, reading, meaning);
+      if (app != null) {
+        setExamine(block, v -> { appTitleHelp(block, app); return true; });
+        block.setAccessibilityDelegate(ENGLISH_APP_NAME_ACTION);
+      }
       if (i > 0) gap(quick, 5);
       quick.addView(block, new LinearLayout.LayoutParams(0, -1, 1));
     }
     parent.addView(quick, lp(-1, tight ? 44 : 52));
+  }
+
+  private HomeQuickActions.Target quickAction(HomeQuickActions.Slot slot) {
+    return HomeQuickActions.read(slot, get(slot.preference, null));
+  }
+
+  private AppEntry quickActionApp(HomeQuickActions.Target target) {
+    if (target.component != null)
+      for (AppEntry app : apps)
+        if (target.component.equals(app.component.flattenToString())) return app;
+    return null;
+  }
+
+  private String quickActionAppName(AppEntry app) {
+    return TextUtils.isEmpty(app.kana) ? app.label : app.kana;
+  }
+
+  private void runQuickAction(HomeQuickActions.Slot slot) {
+    HomeQuickActions.Target target = quickAction(slot);
+    if (target.builtIn != null) {
+      switch (target.builtIn) {
+        case STORY: openStory(); return;
+        case DICTIONARY: go("dictionary", "open"); return;
+        case STUDY: launchLearning(true); return;
+        case NOTES: go("notes", "open"); return;
+      }
+    }
+    AppEntry app = quickActionApp(target);
+    if (app != null) {
+      launch(app);
+      return;
+    }
+    showConsole(dialogBuilder()
+        .setMessage(target.packageName() + "\n\n"
+            + (appCatalogVerified ? "This app is not available. Your assignment is still saved."
+                : "The app list is not ready. Try again after the list finishes loading."))
+        .setNegativeButton("閉じる · Close", null)
+        .setPositiveButton("割り当てを変更 · Change assignment", (d, which) ->
+            showQuickActionChoices(null, slot)), "クイック操作 · Quick actions");
+  }
+
+  private void showQuickActionEditor(View opener) {
+    HomeQuickActions.Slot[] slots = HomeQuickActions.Slot.values();
+    CharSequence[] names = new CharSequence[slots.length];
+    for (int i = 0; i < slots.length; i++) {
+      HomeQuickActions.Target target = quickAction(slots[i]);
+      AppEntry app = quickActionApp(target);
+      String name = target.builtIn != null ? target.builtIn.title + " · " + target.builtIn.english
+          : app != null ? app.label : target.packageName()
+              + (appCatalogVerified ? " · Unavailable" : " · Checking app");
+      names[i] = (i + 1) + " · " + name;
+    }
+    showConsole(dialogBuilder().returnFocusTo(opener)
+        .setMessage("Choose a numbered tile to change what it opens. Tiles are numbered left to right on Home.")
+        .setItems(names, (d, which) -> showQuickActionChoices(opener, slots[which]))
+        .setNegativeButton("閉じる · Close", null), "クイック操作 · Quick actions");
+  }
+
+  private void showQuickActionChoices(View opener, HomeQuickActions.Slot slot) {
+    HomeQuickActions.BuiltIn[] builtIns = HomeQuickActions.BuiltIn.values();
+    HomeQuickActions.Target current = quickAction(slot);
+    CharSequence[] names = new CharSequence[builtIns.length + 1];
+    for (int i = 0; i < builtIns.length; i++) {
+      HomeQuickActions.BuiltIn action = builtIns[i];
+      names[i] = (action == current.builtIn ? "✓ " : "") + action.title + " · " + action.english;
+    }
+    names[builtIns.length] = "アプリを選ぶ · Choose an installed app";
+    LauncherDialog.Builder dialog = dialogBuilder().returnFocusTo(opener)
+        .setItems(names, (d, which) -> {
+          if (which < builtIns.length)
+            assignQuickAction(slot, HomeQuickActions.builtIn(builtIns[which]));
+          else showQuickActionAppPicker(opener, slot);
+        })
+        .setNegativeButton("戻る · Back", (d, which) -> showQuickActionEditor(opener));
+    if (get(slot.preference, null) != null) {
+      dialog.setNeutralButton("この枠を既定に戻す · Reset this tile", (d, which) ->
+          showConsole(dialogBuilder().returnFocusTo(opener)
+              .setMessage("Restore " + slot.original.english + " to this tile? The other three tiles stay unchanged.")
+              .setNegativeButton("キャンセル · Cancel", (confirm, button) ->
+                  showQuickActionChoices(opener, slot))
+              .setPositiveButton("既定に戻す · Reset", (confirm, button) -> assignQuickAction(slot, null)),
+              "クイック操作 · Quick actions"));
+    }
+    showConsole(dialog, "操作 " + (slot.ordinal() + 1) + " · Quick action " + (slot.ordinal() + 1));
+  }
+
+  private void showQuickActionAppPicker(View opener, HomeQuickActions.Slot slot) {
+    // Reuse the exact launcher-visible catalog. A package or activity is never entered by hand.
+    List<AppEntry> choices = new ArrayList<>();
+    for (AppEntry app : apps)
+      if (HomeQuickActions.installed(app.component.flattenToString()) != null) choices.add(app);
+    LauncherDialog.Builder dialog = dialogBuilder().returnFocusTo(opener)
+        .setNegativeButton("戻る · Back", (d, which) -> showQuickActionChoices(opener, slot));
+    if (choices.isEmpty()) {
+      dialog.setMessage(appCatalogVerified ? "No available apps were found."
+          : "The app list is not ready. Go back and try again shortly.");
+    } else {
+      Map<String, Integer> counts = new HashMap<>();
+      for (AppEntry app : choices) counts.merge(app.label, 1, Integer::sum);
+      CharSequence[] labels = new CharSequence[choices.size()];
+      String selected = quickAction(slot).component;
+      for (int i = 0; i < choices.size(); i++) {
+        AppEntry app = choices.get(i);
+        String id = app.component.flattenToString();
+        labels[i] = (id.equals(selected) ? "✓ " : "") + app.label
+            + (counts.get(app.label) == 1 ? "" : "\n" + id);
+      }
+      dialog.setItems(labels, (d, which) -> {
+        AppEntry picked = choices.get(which);
+        HomeQuickActions.Target target = HomeQuickActions.installed(picked.component.flattenToString());
+        if (target != null && availableQuickActionApp(picked)) assignQuickAction(slot, target);
+        else toast("アプリを選べません · App no longer available");
+      }).inspectListItems((view, which) ->
+          setExamine(view, v -> { appTitleHelp(view, choices.get(which)); return true; }));
+    }
+    showConsole(dialog, "アプリを選ぶ · Choose an installed app");
+  }
+
+  private boolean availableQuickActionApp(AppEntry app) {
+    try {
+      ActivityInfo info = getPackageManager().getActivityInfo(app.component, 0);
+      return info.enabled && info.exported && info.applicationInfo.enabled;
+    } catch (PackageManager.NameNotFoundException | SecurityException unavailable) {
+      return false;
+    }
+  }
+
+  private void assignQuickAction(HomeQuickActions.Slot slot, HomeQuickActions.Target target) {
+    if (target == null || target.builtIn == slot.original) prefs.edit().remove(slot.preference).apply();
+    else put(slot.preference, target.encode());
+    sound("complete");
+    render();
+    toast("操作を変更しました · Quick action updated");
   }
 
   private void launchLearning(boolean study) {
@@ -7957,7 +8100,7 @@ public final class MainActivity extends Activity {
       {"保", "データ", "", "Data and backups", "バックアップ・使い方"}
   };
   private static final String[] SETTING_TOPIC_DETAILS = {
-      "Home shortcuts, weather, battery display, and the kana slider.",
+      "Home quick actions, shortcuts, weather, battery display, and the kana slider.",
       "Color palette, light and dark modes, CRT, and typeface.",
       "Japanese readings, greetings, and your name.",
       "Sound effects, haptics, volume, and motion.",
@@ -8734,6 +8877,10 @@ public final class MainActivity extends Activity {
         render();
       });
     }
+    TextView quick = settingsButton("クイック操作", "クイックそうさ", "Remap the four Home quick actions", null);
+    quick.setTag(SettingsSearchTarget.HOME_QUICK_ACTIONS.tag());
+    quick.setOnClickListener(view -> performWithFeedback("select", () -> showQuickActionEditor(quick)));
+    body.addView(quick, lp(-1, -2));
     TextView city = settingsButton("ホーム都市", "ホームとし",
         "Home city · " + homeCity().english, null);
     city.setText(show("ホーム都市", "ホームとし") + " · " + homeCity().japanese);
