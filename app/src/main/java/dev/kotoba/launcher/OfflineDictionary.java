@@ -22,6 +22,7 @@ final class OfflineDictionary implements Closeable {
   private static final Object INSTALL_LOCK = new Object();
   private final Context context;
   private SQLiteDatabase db;
+  private DailyWordIndex dailyIndex;
 
   OfflineDictionary(Context context) {
     this.context = context.getApplicationContext();
@@ -119,15 +120,35 @@ final class OfflineDictionary implements Closeable {
     return new ArrayList<>(items.values());
   }
 
+  synchronized Lexicon.Word dailyWord(long day, int advance, CancellationSignal signal)
+      throws IOException {
+    signal.throwIfCanceled();
+    if (dailyIndex == null)
+      dailyIndex = DailyWordIndex.read(context.getAssets().open("daily-word-index.bin"));
+    int ordinal = DailyWordIndex.ordinal(day, advance, dailyIndex.count);
+    SQLiteDatabase sql = database();
+    signal.throwIfCanceled();
+    try (Cursor c = sql.rawQuery(
+        "SELECT id,writing,reading,gloss FROM entries WHERE id>=? AND id<? AND id<>9999999"
+            + " ORDER BY id LIMIT 1 OFFSET ?",
+        new String[] {Integer.toString(dailyIndex.start(ordinal)), Integer.toString(dailyIndex.end(ordinal)),
+            Integer.toString(dailyIndex.skip(ordinal))}, signal)) {
+      return c.moveToFirst() ? word(c) : null;
+    }
+  }
+
   private void read(Map<String, Lexicon.Word> result, Cursor cursor) {
     try (Cursor c = cursor) {
       while (c.moveToNext()) {
-        Lexicon.Word w =
-            new Lexicon.Word(
-                "j:" + c.getLong(0), c.getString(1), c.getString(2), c.getString(3), "");
+        Lexicon.Word w = word(c);
         result.putIfAbsent(w.id, w);
       }
     }
+  }
+
+  private static Lexicon.Word word(Cursor c) {
+    return new Lexicon.Word(
+        "j:" + c.getLong(0), c.getString(1), c.getString(2), c.getString(3), "");
   }
 
   @Override

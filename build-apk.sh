@@ -19,7 +19,7 @@ OUT="$PWD/build/direct"
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$OUT" "$TMP"/{generated,classes,dex,assets}
 cp -R app/src/main/assets/. "$TMP/assets/"
-python3 scripts/assemble_dictionary.py "$TMP/assets/jmdict-v1.db"
+python3 scripts/assemble_dictionary.py "$TMP/assets/jmdict-v1.db" "$TMP/assets/daily-word-index.bin"
 VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode ([0-9]+)[[:space:]]*;?[[:space:]]*$/\1/p' app/build.gradle)"
 VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName "([0-9.]+)"[[:space:]]*;?[[:space:]]*$/\1/p' app/build.gradle)"
 [[ "$VERSION_CODE" =~ ^[0-9]+$ && "$VERSION_NAME" =~ ^[0-9]+(\.[0-9]+)+$ ]] || {

@@ -76,6 +76,11 @@ public final class MainActivity extends Activity {
   private DailyWordRotation dailyRotation;
   private long dailyWordDay = Long.MIN_VALUE;
   private View dailyCard;
+  private View dailyWordContent;
+  private DailyLookup dailyLookup;
+  private boolean dailyDictionaryResolved, dailyDictionaryFailed;
+  private static final int DAILY_RECENT_LIMIT = 16;
+  private final ArrayDeque<String> dailyRecent = new ArrayDeque<>();
   private long renderedMinute = Long.MIN_VALUE;
   private final Handler handler = new Handler(Looper.getMainLooper());
   private final Runnable closeIdleDictionary = this::closeIdleDictionary;
@@ -95,9 +100,11 @@ public final class MainActivity extends Activity {
       handler.removeCallbacks(tick);
       if (next) {
         if (minuteTickNeeded()) handler.post(tick);
+        refreshVisibleDaily();
         updateMedia();
         connectionIndicators.refreshNow();
       } else {
+        cancelDailyLookup();
         connectionIndicators.cancel();
         handler.removeCallbacks(mediaProgress);
       }
@@ -472,6 +479,7 @@ public final class MainActivity extends Activity {
     if (root != null) handler.postDelayed(refreshMediaSession, 180L);
     handler.removeCallbacks(tick);
     if (minuteTickNeeded()) handler.post(tick);
+    refreshVisibleDaily();
     scheduleReleaseNotes();
     updateForeground = true;
     scheduleAppUpdateCheck();
@@ -480,6 +488,7 @@ public final class MainActivity extends Activity {
   @Override
   protected void onPause() {
     active = false;
+    cancelDailyLookup();
     updateForeground = false;
     handler.removeCallbacks(updateOnOpen);
     // Results cannot be presented while paused. Clear only a pending search,
@@ -544,6 +553,7 @@ public final class MainActivity extends Activity {
   @Override
   protected void onDestroy() {
     cancelPendingSearch();
+    cancelDailyLookup();
     cancelMediaConnectionRetry();
     releaseMediaArtwork();
     retireFavoriteSlot();
@@ -1437,6 +1447,8 @@ public final class MainActivity extends Activity {
     dailySavedMark = null;
     dailyMeaning = null;
     dailyCard = null;
+    dailyWordContent = null;
+    if (!page.equals("home") || expanding) cancelDailyLookup();
     if (dailyTrain != null) dailyTrain.setMotionEnabled(false);
     dailyTrain = null;
     clock = null;
@@ -2780,6 +2792,7 @@ public final class MainActivity extends Activity {
     shell.setPadding(dp(7), dp(3), dp(7), dp(3));
     dailyCard = shell;
     LinearLayout words = col();
+    dailyWordContent = words;
     TextView caption = fitText("今日の言葉", 10, 8, 1, accent);
     caption.setGravity(Gravity.CENTER);
     FrameLayout captionRow = new FrameLayout(this);
@@ -2797,20 +2810,31 @@ public final class MainActivity extends Activity {
     dailyMeaning.setGravity(Gravity.CENTER);
     words.addView(dailyMeaning, lp(-1, 15));
     shell.addView(words, new LinearLayout.LayoutParams(0, -1, 1));
-    press(shell, () -> {
-      long day = now().toLocalDate().toEpochDay();
-      syncDailyWordDay(day);
-      dailyOffset = (dailyOffset + 1) % Lexicon.WORDS.length;
-      updateDaily(day);
-      enter(words, 4, 195);
-    }, "select", null, null, null);
+    press(shell, () -> showDailyDefinition(shell), "open", null, null, null);
     shell.setContentDescription("今日の言葉 · Word of the day");
     setExamine(shell, v -> {
-      if (dailyWord != null) {
-        sound("open");
-        definition(v, dailyWord, this::updateDailySavedMark);
-      }
+      sound("open");
+      showDailyDefinition(v);
       return true;
+    });
+    shell.setOnTouchListener(new TrainCardTouch(shell, examineTouch,
+        () -> performWithFeedback("select", this::advanceDailyWord),
+        () -> dailyCanLoad() && dailyCard == shell));
+    shell.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+      @Override public void onInitializeAccessibilityNodeInfo(
+          View host, android.view.accessibility.AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfo(host, info);
+        info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+            R.id.daily_next_word_action, "次の言葉 · Next word"));
+      }
+
+      @Override public boolean performAccessibilityAction(View host, int action, Bundle arguments) {
+        if (action == R.id.daily_next_word_action && host == dailyCard && dailyCanLoad()) {
+          performWithFeedback("select", MainActivity.this::advanceDailyWord);
+          return true;
+        }
+        return super.performAccessibilityAction(host, action, arguments);
+      }
     });
     split.addView(shell, new LinearLayout.LayoutParams(0, -1, 1f));
     gap(split, tight ? 4 : 7);
@@ -2876,19 +2900,142 @@ public final class MainActivity extends Activity {
 
   private void syncDailyWordDay(long day) {
     if (dailyWordDay == day) return;
+    cancelDailyLookup();
     dailyWordDay = day;
-    dailyOffset = 0;
+    dailyOffset = DailyWordIndex.cursorOffset(day, get(DailyWordIndex.cursorKey(day), null));
+    dailyWord = null;
+    dailyDictionaryResolved = dailyDictionaryFailed = false;
+    dailyRecent.clear();
   }
 
   private void updateDaily(long day) {
     if (dailyLabel == null) return;
     syncDailyWordDay(day);
+    setDailyWord(dailyWord == null ? fallbackDailyWord(day, dailyOffset) : dailyWord);
+    if (!dailyDictionaryResolved && dailyLookup == null) requestDailyWord(day, dailyOffset, false);
+  }
+
+  private boolean dailyCanLoad() {
+    return active && screenInteractive && !degraded && !isFinishing() && !isDestroyed()
+        && dailyLabel != null && page.equals("home") && !expanding && !io.isShutdown();
+  }
+
+  private void refreshVisibleDaily() {
+    if (dailyCanLoad()) updateDaily(now().toLocalDate().toEpochDay());
+  }
+
+  private void showDailyDefinition(View anchor) {
+    if (dailyWord != null && anchor == dailyCard)
+      definition(anchor, dailyWord, this::updateDailySavedMark);
+  }
+
+  private void advanceDailyWord() {
+    if (!dailyCanLoad()) return;
+    long day = now().toLocalDate().toEpochDay();
+    syncDailyWordDay(day);
+    int advance = DailyWordIndex.next(dailyLookup == null ? dailyOffset : dailyLookup.advance);
+    if (dailyDictionaryFailed) finishDailyWord(day, advance, null, true);
+    else requestDailyWord(day, advance, true);
+  }
+
+  private void requestDailyWord(long day, int advance, boolean manual) {
+    if (!dailyCanLoad()) return;
+    cancelDailyLookup();
+    if (!dictionaryWarm) {
+      dictionaryWarm = true;
+      keepDictionaryWarmFor(5_000L);
+    }
+    DailyLookup request = new DailyLookup(day, advance, manual);
+    dailyLookup = request;
+    io.execute(request);
+  }
+
+  private void cancelDailyLookup() {
+    DailyLookup request = dailyLookup;
+    dailyLookup = null;
+    if (request != null) {
+      request.signal.cancel();
+      io.remove(request);
+    }
+  }
+
+  private static String dailyWordKey(Lexicon.Word word) {
+    return word.kanji + "\n" + word.kana;
+  }
+
+  private final class DailyLookup implements Runnable {
+    final long day;
+    final int advance;
+    final boolean manual;
+    final Set<String> recent = new HashSet<>(dailyRecent);
+    final CancellationSignal signal = new CancellationSignal();
+
+    DailyLookup(long day, int advance, boolean manual) {
+      this.day = day;
+      this.advance = advance;
+      this.manual = manual;
+    }
+
+    @Override public void run() {
+      Lexicon.Word found = null;
+      int chosen = advance;
+      try {
+        // The bundled corpus has at most five entries for any writing + reading.
+        // Even an adversarial ordering leaves a fresh word within this fixed bound.
+        for (int i = 0; i <= 5 * DAILY_RECENT_LIMIT; i++) {
+          found = dictionary.dailyWord(day, chosen, signal);
+          if (found == null || !recent.contains(dailyWordKey(found))) break;
+          found = null;
+          if (i < 5 * DAILY_RECENT_LIMIT) chosen = DailyWordIndex.next(chosen);
+        }
+      } catch (java.io.IOException | RuntimeException unavailable) {
+        found = null; // A damaged, missing, or cancelled dictionary never prevents Home opening.
+      }
+      if (signal.isCanceled()) return;
+      Lexicon.Word result = found;
+      int resultOffset = chosen;
+      handler.post(() -> {
+        if (dailyLookup != this) return;
+        dailyLookup = null;
+        if (dailyCanLoad() && dailyWordDay == day) finishDailyWord(day, resultOffset, result, manual);
+      });
+    }
+  }
+
+  private void finishDailyWord(long day, int offset, Lexicon.Word result, boolean manual) {
+    dailyDictionaryResolved = true;
+    dailyDictionaryFailed = result == null;
+    dailyOffset = offset;
+    Lexicon.Word word = result == null ? fallbackDailyWord(day, offset) : result;
+    setDailyWord(word);
+    if (result != null) {
+      String key = dailyWordKey(word);
+      dailyRecent.remove(key);
+      dailyRecent.addLast(key);
+      if (dailyRecent.size() > DAILY_RECENT_LIMIT) dailyRecent.removeFirst();
+    }
+    if (manual) {
+      put(DailyWordIndex.cursorKey(day), day + ":" + offset);
+      if (dailyWordContent != null) enter(dailyWordContent, 4, 195);
+      if (dailyCard != null) dailyCard.announceForAccessibility(word.kanji);
+    }
+  }
+
+  private Lexicon.Word fallbackDailyWord(long day, int advance) {
     if (dailyRotation == null) dailyRotation = new DailyWordRotation(Lexicon.WORDS.length);
-    Lexicon.Word next = Lexicon.WORDS[dailyRotation.index(day, dailyOffset)];
+    return Lexicon.WORDS[dailyRotation.index(day, advance)];
+  }
+
+  private void setDailyWord(Lexicon.Word next) {
     boolean changed = next != dailyWord;
     dailyWord = next;
     if (changed || dailyLabel.length() == 0) {
-      dailyLabel.setText(annotate(dailyWord.kanji));
+      if (ruby() && !dailyWord.kana.equals(dailyWord.kanji) && !dailyWord.kana.isEmpty()) {
+        SpannableString rubyWord = new SpannableString(dailyWord.kanji);
+        rubyWord.setSpan(new RubySpan(dailyWord.kana, muted), 0, rubyWord.length(),
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        dailyLabel.setText(rubyWord);
+      } else dailyLabel.setText(show(dailyWord.kanji, dailyWord.kana));
       dailyMeaning.setText(dailyWord.meaning);
     }
     if (changed || dailySavedMark.getTag() == null) updateDailySavedMark();
@@ -2901,7 +3048,7 @@ public final class MainActivity extends Activity {
     dailySavedMark.setVisibility(saved ? View.VISIBLE : View.INVISIBLE);
     dailyCard.setContentDescription("今日の言葉 · " + dailyWord.kanji + " · " + dailyWord.meaning
         + (saved ? " · 保存済み · Saved word" : "")
-        + " · Tap for another word. Hold for its definition.");
+        + " · Tap or hold for its definition. Double tap for another word.");
   }
 
   private final class HorizonView extends View {
