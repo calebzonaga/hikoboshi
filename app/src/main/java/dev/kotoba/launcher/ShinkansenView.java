@@ -51,13 +51,16 @@ final class ShinkansenView extends View {
   private long lastDrawnPhase = Long.MIN_VALUE;
   private long readyFrame;
   private boolean frameReady;
+  private long expressBurstStarted = -1;
+  private int lastDrawnBurstStep = -1;
   private final Runnable frame = () -> {
     framePending = false;
     if (!canRun()) return;
     long now = SystemClock.uptimeMillis();
     readyFrame = currentFrame(now);
     frameReady = readyFrame != lastDrawnPhase;
-    if (frameReady) invalidate();
+    int streakStep = TrainExpressStreaks.step(expressBurstStarted, now);
+    if (frameReady || streakStep != lastDrawnBurstStep) invalidate();
     scheduleFrame(now);
   };
   private boolean motion, aggregatedVisible, framePending;
@@ -76,16 +79,22 @@ final class ShinkansenView extends View {
   static Bitmap trainBitmap(TrainRoster.Model model) {
     Bitmap cached = TRAIN_ART[model.ordinal()];
     if (cached != null) return cached;
-    Bitmap trainArt = Bitmap.createBitmap(65, 18, Bitmap.Config.ARGB_8888);
-    trainArt.setDensity(Bitmap.DENSITY_NONE);
-    Canvas art = new Canvas(trainArt);
-    Paint ink = new Paint();
-    art.scale(GRID, GRID);
-    if (model == TrainRoster.Model.COPPER_DIESEL) {
-      dieselTrain(art, ink, model);
+    Bitmap trainArt;
+    if (model == TrainRoster.Model.BLUE_BULLET) {
+      // Keep Auto and Blue Bullet on the original unaltered Canvas path.
+      trainArt = Bitmap.createBitmap(TrainPixelSprites.WIDTH, TrainPixelSprites.HEIGHT,
+          Bitmap.Config.ARGB_8888);
+      Canvas art = new Canvas(trainArt);
+      art.scale(GRID, GRID);
+      bulletTrain(art, new Paint(), model);
     } else {
-      bulletTrain(art, ink, model);
+      int[] pixels = model == TrainRoster.Model.COPPER_DIESEL
+          ? TrainPixelSprites.copperDiesel(model.bodyColor, model.stripeColor)
+          : TrainPixelSprites.yellowInspection(model.bodyColor, model.stripeColor);
+      trainArt = Bitmap.createBitmap(pixels, TrainPixelSprites.WIDTH, TrainPixelSprites.HEIGHT,
+          Bitmap.Config.ARGB_8888);
     }
+    trainArt.setDensity(Bitmap.DENSITY_NONE);
     TRAIN_ART[model.ordinal()] = trainArt;
     return trainArt;
   }
@@ -144,6 +153,7 @@ final class ShinkansenView extends View {
     if (staticMode == enabled) return;
     cancelFrame();
     staticMode = enabled;
+    if (enabled) expressBurstStarted = -1;
     syncClock();
     invalidate();
   }
@@ -151,6 +161,16 @@ final class ShinkansenView extends View {
   void setExpress(boolean enabled) {
     // Re-anchor the simulation, not the draw schedule. Hidden/static views stay paused.
     travel.setExpress(enabled, SystemClock.uptimeMillis());
+    if (!enabled && expressBurstStarted >= 0) {
+      expressBurstStarted = -1;
+      if (canRun() && !staticMode) invalidate();
+    }
+  }
+
+  void playExpressStreaks() {
+    if (staticMode || !canRun()) return;
+    expressBurstStarted = SystemClock.uptimeMillis();
+    invalidate();
   }
 
   void setMotionEnabled(boolean enabled) {
@@ -217,6 +237,7 @@ final class ShinkansenView extends View {
       }
       scheduleFrame(now);
     } else {
+      expressBurstStarted = -1;
       cancelFrame();
     }
   }
@@ -270,8 +291,11 @@ final class ShinkansenView extends View {
     super.onDraw(canvas);
     if (sampleWidth == 0) return;
     syncClock();
-    lastDrawnPhase = frameReady ? readyFrame : currentFrame(SystemClock.uptimeMillis());
+    long now = SystemClock.uptimeMillis();
+    lastDrawnPhase = frameReady ? readyFrame : currentFrame(now);
     frameReady = false;
+    lastDrawnBurstStep = staticMode ? -1 : TrainExpressStreaks.step(expressBurstStarted, now);
+    if (lastDrawnBurstStep < 0) expressBurstStarted = -1;
 
     // Only immutable raster artwork is sampled on screen; no frame bitmap is rewritten/uploaded.
     int save = canvas.save();
@@ -298,9 +322,22 @@ final class ShinkansenView extends View {
     weatherOverlay.draw(canvas, sampleWidth, night, oled);
     for (int x = -sleeperOffset; x < sampleWidth; x += PIXEL_LOOP)
       canvas.drawBitmap(track, x, TRACK_TOP, ink);
-    trainDestination.set(trainX, trainY,
-        trainX + Math.max(1, Math.round(train.getWidth() * bodyScale)),
-        trainY + Math.max(1, Math.round(train.getHeight() * bodyScale)));
+    int trainWidth = Math.max(1, Math.round(train.getWidth() * bodyScale));
+    int trainHeight = Math.max(1, Math.round(train.getHeight() * bodyScale));
+    trainDestination.set(trainX, trainY, trainX + trainWidth, trainY + trainHeight);
+    if (lastDrawnBurstStep >= 0) {
+      int tint = night || oled ? 0x00b4eafa : 0x004c829d;
+      for (int i = 0; i < TrainExpressStreaks.COUNT; i++) {
+        int step = lastDrawnBurstStep;
+        int alpha = TrainExpressStreaks.alpha(i, step);
+        if (alpha == 0) continue;
+        int x = TrainExpressStreaks.x(i, step, trainX, trainWidth);
+        int y = TrainExpressStreaks.y(i, trainY, trainHeight);
+        ink.setColor((alpha << 24) | tint);
+        canvas.drawRect(x, y, x + TrainExpressStreaks.length(i, step), y + 1, ink);
+      }
+      ink.setColor(0xffffffff);
+    }
     canvas.drawBitmap(train, null, trainDestination, ink);
     canvas.restoreToCount(save);
   }
@@ -368,25 +405,6 @@ final class ShinkansenView extends View {
     ink.setColor(0xff9db0bb);
     c.drawRect(29, 8, 29.6f, 20, ink);
     c.drawRect(63, 8, 63.6f, 20, ink);
-  }
-
-  private static void dieselTrain(Canvas c, Paint ink, TrainRoster.Model model) {
-    ink.setColor(0x82000000);
-    c.drawOval(3, 21, 103, 27, ink);
-    rect(c, ink, 4, 19, 98, 24, 0xff304054);
-    // A square silver coach and a separate, tall cab above a short copper bonnet.
-    rect(c, ink, 2, 8, 48, 22, 0xffb3c2c5);
-    rect(c, ink, 4, 6, 46, 9, 0xffdbe1df);
-    rect(c, ink, 2, 16, 48, 19, 0xff597b91);
-    for (int x = 6; x < 45; x += 10) rect(c, ink, x, 10, x + 6, 15, 0xff263d53);
-    rect(c, ink, 48, 17, 53, 21, 0xff27384a);
-    rect(c, ink, 52, 10, 97, 22, model.bodyColor);
-    rect(c, ink, 73, 5, 91, 15, model.bodyColor);
-    rect(c, ink, 70, 4, 92, 7, 0xff53302b);
-    rect(c, ink, 77, 8, 89, 13, 0xff2a4155);
-    rect(c, ink, 54, 16, 96, 19, model.stripeColor);
-    rect(c, ink, 94, 12, 98, 15, 0xfffbe2a1);
-    rect(c, ink, 96, 20, 102, 23, 0xff53302b);
   }
 
   private static Bitmap landscape(boolean tokyo, boolean night, boolean oled) {

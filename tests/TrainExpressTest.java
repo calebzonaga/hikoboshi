@@ -6,6 +6,7 @@ final class TrainExpressTest {
   public static void main(String[] args) {
     motion();
     gestures();
+    streaks();
     System.out.println("Train Express preserves phase and distinguishes taps, drags, holds and cancels.");
   }
 
@@ -74,6 +75,24 @@ final class TrainExpressTest {
     tap.up(2_525, 12, 12);
     tap.cancel(); // Detached/background card.
     check(tap.confirm() == NONE, "Detached card cannot receive a delayed click");
+  }
+
+  private static void streaks() {
+    check(TrainExpressStreaks.step(-1, 200) == -1, "Idle never shows particles");
+    check(TrainExpressStreaks.step(200, 199) == -1, "Negative age never shows particles");
+    check(TrainExpressStreaks.step(200, 200) == 0, "Burst begins on engagement");
+    check(TrainExpressStreaks.step(200, 243) == 0, "Motion stays stepped on the pixel grid");
+    check(TrainExpressStreaks.step(200, 244) == 1, "Next step uses elapsed time");
+    check(TrainExpressStreaks.step(200, 859) == 14, "Only a brief tail remains");
+    check(TrainExpressStreaks.step(200, 860) == -1, "Burst ends after 660 ms");
+    for (int i = 0; i < TrainExpressStreaks.COUNT; i++) {
+      check(TrainExpressStreaks.x(i, 8, 16, 64) < TrainExpressStreaks.x(i, 3, 16, 64),
+          "Particles trail in the opposite direction of travel");
+      check(TrainExpressStreaks.alpha(i, 14) < TrainExpressStreaks.alpha(i, 3),
+          "The trail fades");
+      check(TrainExpressStreaks.alpha(i, -1) == 0 && TrainExpressStreaks.alpha(i, 15) == 0,
+          "No particles outside the short burst");
+    }
   }
 
   private static void check(boolean condition, String why) {

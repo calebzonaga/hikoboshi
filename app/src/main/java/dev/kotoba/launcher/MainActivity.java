@@ -9,9 +9,11 @@ import android.content.res.Resources;
 import android.graphics.Color;
 import android.graphics.Bitmap;
 import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.media.*;
 import android.media.session.*;
 import android.media.session.MediaController;
@@ -3083,7 +3085,7 @@ public final class MainActivity extends Activity {
             train.setStaticMode(false);
           }
           describeTrainCard(trainCard, false);
-          toast(trainExpress ? "特急 2× · Express" : "通常 1× · Normal speed");
+          if (trainExpress) train.playExpressStreaks();
         }), () -> active && screenInteractive && dailyTrain == train
             && !LauncherDialog.isShowing(this)));
     split.addView(trainCard, new LinearLayout.LayoutParams(0, -1, 1f));
@@ -4333,7 +4335,20 @@ public final class MainActivity extends Activity {
     TextView key = fitText(glyph, 23, 14, 1, accent);
     key.setGravity(Gravity.CENTER);
     key.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-    return actionRow(parent, key, k, r, meaning, action);
+    LinearLayout line = actionRow(parent, key, k, r, meaning, action);
+    key.setBackground(null);
+    line.setMinimumHeight(dp(64));
+    // The group supplies the resting outline. Keep a visible, unboxed focus/press state.
+    int tint = (lightNavigation ? fg : accent) & 0x00ffffff;
+    StateListDrawable feedback = new StateListDrawable();
+    feedback.addState(new int[] {android.R.attr.state_enabled, android.R.attr.state_pressed},
+        new ColorDrawable(((lightNavigation ? 31 : 44) << 24) | tint));
+    feedback.addState(new int[] {android.R.attr.state_enabled, android.R.attr.state_focused},
+        new ColorDrawable(((lightNavigation ? 22 : 34) << 24) | tint));
+    feedback.addState(new int[0], new ColorDrawable(Color.TRANSPARENT));
+    line.setBackground(feedback);
+    line.setPaddingRelative(dp(6), dp(8), dp(6), dp(8));
+    return line;
   }
 
   private LinearLayout actionRow(
@@ -6352,13 +6367,12 @@ public final class MainActivity extends Activity {
   private void playbackSettings() {
     if (page.equals("settings")) lastHomePermissionState = permissionState();
     if (settingsTopic != 5) section("再生", "さいせい");
-    LinearLayout card = col();
-    card.setBackground(menuSurface(14));
-    card.setPadding(dp(12), dp(5), dp(12), dp(8));
+    LinearLayout card = settingsActionGroup();
     permissionRow(card, "通", "通知へのアクセス", "つうちへのアクセス",
         "Optional notification access for the playback dock. Open Android settings to change it.",
         notificationAccess() ? "許可済み" : "未許可・任意", this::mediaSettings)
         .setTag(SettingsSearchTarget.PLAYBACK_ACCESS.tag());
+    card.removeViewAt(card.getChildCount() - 1); // A lone row has nothing to divide.
     body.addView(card, lp(-1, -2));
     gap(body, 12);
     toggle(body, "波打つ再生バー", "なみうつさいせいバー",
@@ -8595,11 +8609,17 @@ public final class MainActivity extends Activity {
     gap(body, 6);
   }
 
-  private void settingsTopicGroup(String japanese, String reading, String english, int... topics) {
-    settingsGroupTitle(japanese, reading, english);
+  private LinearLayout settingsActionGroup() {
     LinearLayout panel = col();
     panel.setBackground(menuSurface(14));
-    panel.setPaddingRelative(dp(11), dp(2), dp(11), dp(2));
+    // Together with the row padding, glyphs start 20dp from the panel edge.
+    panel.setPaddingRelative(dp(14), dp(6), dp(14), dp(6));
+    return panel;
+  }
+
+  private void settingsTopicGroup(String japanese, String reading, String english, int... topics) {
+    settingsGroupTitle(japanese, reading, english);
+    LinearLayout panel = settingsActionGroup();
     for (int target : topics) {
       String[] topic = SETTING_TOPICS[target];
       String detail = SETTING_TOPIC_DETAILS[target];
@@ -8607,8 +8627,6 @@ public final class MainActivity extends Activity {
           () -> openSettingsTopic(target));
       inspectSetting(item, topic[1], topic[2], topic[3] + ". " + detail);
       item.setMinimumHeight(dp(72));
-      item.setPaddingRelative(dp(3), dp(8), dp(3), dp(8));
-      item.setBackground(controlSurface(utilityPlate(false)));
       item.setContentDescription(topic[1] + " · " + topic[3] + ". " + detail);
       LinearLayout words = (LinearLayout) item.getChildAt(2);
       gap(words, 3);
@@ -8704,8 +8722,6 @@ public final class MainActivity extends Activity {
 
   private void drawerRailSettings() {
     LinearLayout panel = col();
-    panel.setBackground(menuSurface(14));
-    panel.setPadding(dp(14), dp(12), dp(14), dp(12));
     LinearLayout heading = label("スライダーの位置", "スライダーのいち", 17);
     heading.setContentDescription("スライダーの位置 · Slider position");
     inspectSetting(heading, "スライダーの位置", "スライダーのいち",
@@ -9292,8 +9308,9 @@ public final class MainActivity extends Activity {
   }
 
   private void backupSettings() {
+    LinearLayout backups = settingsActionGroup();
     LinearLayout save = settingsActionRow(
-        body,
+        backups,
         "保",
         "バックアップを保存",
         "バックアップをほぞん",
@@ -9301,7 +9318,7 @@ public final class MainActivity extends Activity {
         () -> backupFile(false));
     inspectSetting(save, "バックアップを保存", "バックアップをほぞん", "Save a local Hikoboshi backup.");
     LinearLayout restore = settingsActionRow(
-        body,
+        backups,
         "復",
         "バックアップを復元",
         "バックアップをふくげん",
@@ -9309,6 +9326,9 @@ public final class MainActivity extends Activity {
         () -> backupFile(true));
     inspectSetting(restore, "バックアップを復元", "バックアップをふくげん",
         "Choose a local Hikoboshi backup to restore. You will be asked to confirm.");
+    backups.removeViewAt(backups.getChildCount() - 1);
+    body.addView(backups, lp(-1, -2));
+    gap(body, 8);
     SharedPreferences releasePrefs = getSharedPreferences(ReleaseNotes.PREFS, MODE_PRIVATE);
     settingsSwitch(body, "更新内容の自動表示", "こうしんないようのじどうひょうじ",
         "Automatically show What's New after future updates.",
@@ -9379,9 +9399,7 @@ public final class MainActivity extends Activity {
       settingsLabel("権限と連携", "けんげんとれんけい", "Permissions and integrations");
       gap(body, 8);
     }
-    LinearLayout card = col();
-    card.setBackground(menuSurface(14));
-    card.setPadding(dp(14), dp(7), dp(14), dp(10));
+    LinearLayout card = settingsActionGroup();
     body.addView(settingsCaption("再生とAnkiDroidの連携は任意です。",
         "Choose Hikoboshi as the Home app in Android. Playback access and direct AnkiDroid export are optional.",
         14, muted), lp(-1, -2));
@@ -9408,6 +9426,7 @@ public final class MainActivity extends Activity {
     permissionRow(card, "再", "再生の通知アクセス", "さいせいのつうちアクセス",
         "Playback notification access. Open Playback settings to review or change this optional access.",
         notificationAccess() ? "許可済み" : "未許可・任意", () -> openSettingsTopic(5));
+    card.removeViewAt(card.getChildCount() - 1);
     body.addView(card, lp(-1, -2));
   }
 
@@ -9415,8 +9434,7 @@ public final class MainActivity extends Activity {
       String meaning, String state, Runnable action) {
     LinearLayout line = settingsActionRow(parent, icon, name, reading, meaning, action);
     line.setMinimumHeight(dp(72));
-    line.setPaddingRelative(dp(2), dp(10), dp(2), dp(10));
-    line.setBackground(controlSurface(utilityPlate(false)));
+    line.setPaddingRelative(dp(6), dp(10), dp(6), dp(10));
     LinearLayout words = (LinearLayout) line.getChildAt(2);
     gap(words, 4);
     String explanation;

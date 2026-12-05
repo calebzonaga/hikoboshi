@@ -15,7 +15,7 @@ javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
 java -cp "$OUT" dev.kotoba.launcher.UpdateCacheTest
 
 javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
-  app/src/main/java/dev/kotoba/launcher/{TrainMotionClock,TrainTapGesture}.java \
+  app/src/main/java/dev/kotoba/launcher/{TrainMotionClock,TrainTapGesture,TrainExpressStreaks}.java \
   tests/TrainExpressTest.java
 java -cp "$OUT" dev.kotoba.launcher.TrainExpressTest
 
@@ -23,5 +23,9 @@ javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
   app/src/main/java/dev/kotoba/launcher/{TrainRoster,TrainStaticArt}.java \
   tests/TrainStationTest.java
 java -cp "$OUT" dev.kotoba.launcher.TrainStationTest
+
+javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
+  app/src/main/java/dev/kotoba/launcher/TrainPixelSprites.java tests/TrainPixelSpritesTest.java
+java -cp "$OUT" dev.kotoba.launcher.TrainPixelSpritesTest
 
 python3 tests/verify-daily-word.py
