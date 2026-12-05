@@ -512,7 +512,20 @@ public final class MainActivity extends Activity {
   }
 
   @Override
+  protected void onStart() {
+    super.onStart();
+    if (savedWords != null) savedWords.retainIdentities(true);
+  }
+
+  @Override
+  public void onTrimMemory(int level) {
+    super.onTrimMemory(level);
+    if (savedWords != null) savedWords.clearIdentityCache();
+  }
+
+  @Override
   protected void onStop() {
+    if (savedWords != null) savedWords.retainIdentities(false);
     // Detached/hidden views should not keep originals (which can be many MiB) alive.
     releaseMediaArtwork();
     ShinkansenView.releaseCachedArtwork();
@@ -4223,18 +4236,12 @@ public final class MainActivity extends Activity {
       ((GlyphKey) key).paint.setColor(ink);
   }
 
-  private boolean isDefaultFavorite(AppEntry a) {
-    return a.pkg.contains("anki")
-        || a.pkg.contains("renshuu")
-        || a.pkg.equals("com.spotify.music")
-        || a.pkg.equals("com.android.chrome");
-  }
-
   private Set<String> favorites() {
     Set<String> fs = stringSet("favorites", null);
     if (fs != null) return new HashSet<>(fs);
     Set<String> out = new HashSet<>();
-    for (AppEntry a : apps) if (isDefaultFavorite(a)) out.add(a.component.flattenToString());
+    for (AppEntry a : apps)
+      if (HomePinPolicy.isDefaultPackage(a.pkg)) out.add(a.component.flattenToString());
     return out;
   }
 
@@ -5011,10 +5018,12 @@ public final class MainActivity extends Activity {
     gap(form, 8);
     form.addView(glossText("ホームのアイコン（空欄なら自動）", "ホームのアイコン（くうらんならじどう）", "Home icon. Leave blank to choose automatically.", 14, fg));
     form.addView(glyph);
+    String id = a.component.flattenToString();
+    boolean initiallyPinned = favorites().contains(id);
     CheckBox favorite = new CheckBox(this);
     favorite.setText("ホームに表示");
     explainLabel(favorite, "ホームに表示", "ホームにひょうじ", "Show on Home");
-    favorite.setChecked(favorites().contains(a.component.flattenToString()));
+    favorite.setChecked(initiallyPinned);
     form.addView(favorite);
     ScrollView editor = new ScrollView(this);
     editor.addView(form);
@@ -5044,7 +5053,6 @@ public final class MainActivity extends Activity {
         .setPositiveButton(
             "保存",
             (d, w) -> {
-              String id = a.component.flattenToString();
               String n = name.getText().toString().trim(), g = glyph.getText().toString().trim();
               SharedPreferences.Editor edits = prefs.edit();
               if (AppEditDefaults.shouldWriteName(a.label, n, resetName[0])) {
@@ -5058,15 +5066,20 @@ public final class MainActivity extends Activity {
               if (result.decision == AppReadingEdit.Decision.CLEAR) edits.remove("reading:" + id);
               else if (result.decision == AppReadingEdit.Decision.SET)
                 edits.putString("reading:" + id, result.reading);
-              Set<String> fs = favorites();
-              if (fs.contains(id) != favorite.isChecked()) {
-                String title = n.isEmpty() ? a.label : n;
-                handleShortcutPinChange(id, title, fs.contains(id), favorite.isChecked());
-                saveCurrentShortcutSlots(edits, id, title);
+              boolean requestedPin = favorite.isChecked();
+              if (requestedPin != initiallyPinned) {
+                Set<String> fs = favorites();
+                boolean currentlyPinned = fs.contains(id);
+                if (HomePinPolicy.shouldWriteEdit(initiallyPinned, requestedPin, currentlyPinned)) {
+                  String title = n.isEmpty() ? a.label : n;
+                  handleShortcutPinChange(id, title, currentlyPinned, requestedPin);
+                  saveCurrentShortcutSlots(edits, id, title);
+                  if (requestedPin) fs.add(id);
+                  else fs.remove(id);
+                  edits.putStringSet("favorites", fs);
+                }
               }
-              if (favorite.isChecked()) fs.add(id);
-              else fs.remove(id);
-              edits.putStringSet("favorites", fs).apply();
+              edits.apply();
               reloadApps(false);
               if (!page.equals("apps") || expanding) render();
               sound("complete");
@@ -7613,7 +7626,7 @@ public final class MainActivity extends Activity {
               wordResults.addView(glossText("オフライン辞書 · 日本語 ↔ 英語", "オフラインじしょ・にほんご・えいご", "Offline Japanese–English dictionary.", 15, muted));
               gap(wordResults, 8);
               addSearchHeading(wordResults, "例：よく使う言葉", "れい：よくつかうことば", "Examples: common words");
-              Set<String> savedIds = SavedWordIndex.identities(savedWords.get().values());
+              Set<String> savedIds = savedWords.identities();
               for (int i = 0; i < Math.min(8, Lexicon.WORDS.length); i++) {
                 Lexicon.Word word = Lexicon.WORDS[i];
                 wordRow(wordResults, word, savedIds.contains(SavedWordIndex.identity(word)));
@@ -7671,7 +7684,7 @@ public final class MainActivity extends Activity {
                       if (!result.isEmpty())
                         addSearchHeading(wordResults, "辞書の結果", "じしょのけっか", "Dictionary results");
                       Set<String> shown = new HashSet<>();
-                      Set<String> savedIds = SavedWordIndex.identities(savedWords.get().values());
+                      Set<String> savedIds = savedWords.identities();
                       for (Lexicon.Word w : result) {
                         if (shown.size() == 24) break;
                         String identity = SavedWordIndex.identity(w);

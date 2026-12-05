@@ -1,4 +1,4 @@
-0.2.27
+0.2.28
 
-• Canceling a TSV export now clears the pending export. Your saved words and the four-column Anki format are unchanged.
-• The media dock no longer asks the same player for playback state twice when choosing an active session. Playback controls and player priority are unchanged.
+• Editing an app's name, reading, or glyph no longer freezes your default Home shortcuts. Only supported apps are suggested automatically; your manually chosen pins are left alone.
+• Saved-word checks reuse a lightweight index while the launcher is open, reducing repeated parsing without changing which spelling and reading count as saved.

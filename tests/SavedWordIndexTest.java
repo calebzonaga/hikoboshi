@@ -122,7 +122,23 @@ public final class SavedWordIndexTest {
     check(!drill.reveal() && !drill.rate(false), "Completed queue cannot be rated twice");
     SavedWordIndex.QuickReview bounded = new SavedWordIndex.QuickReview(Arrays.asList(words));
     check(bounded.total == SavedWordIndex.QuickReview.MAX_WORDS, "Session is bounded to five unique cards");
-    System.out.println("56 Saved Words index, match, save, review, jump and undo checks passed");
+    SavedWordIndex.IdentityCache cache = new SavedWordIndex.IdentityCache();
+    HashSet<String> legacy = new HashSet<>(Set.of("旧"));
+    Set<String> before = Set.copyOf(SavedWordIndex.identities(List.of(daily, differentReading)));
+    check(cache.lookup("rows-A", legacy) == null, "The first identity lookup misses");
+    cache.remember("rows-A", legacy, before);
+    check(cache.lookup(new String("rows-A"), Set.of("旧")) == before,
+        "An equal raw value and an equal legacy set reuse the exact identity snapshot");
+    check(cache.lookup("rows-B", legacy) == null, "External restore replaces the raw row key");
+    legacy.add("新");
+    check(cache.lookup("rows-A", legacy) == null, "In-place mutation cannot change the cached legacy key");
+    check(cache.lookup("rows-A", Set.of("旧")) == before, "The recorded legacy input remains unchanged");
+    cache.remember("rows-B", legacy, Set.of(SavedWordIndex.identity(panda)));
+    check(cache.lookup("rows-B", Set.of("旧", "新")).equals(Set.of(SavedWordIndex.identity(panda))),
+        "Updated inputs return only the newly indexed spelling/reading");
+    cache.clear();
+    check(cache.lookup("rows-B", legacy) == null, "Lifecycle eviction drops the identity snapshot");
+    System.out.println("63 Saved Words index, match, save, review, jump and undo checks passed");
   }
 
   private static Lexicon.Word word(String title, String reading) {
