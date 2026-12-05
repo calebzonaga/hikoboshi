@@ -1,4 +1,5 @@
-0.2.25
-• Hikoboshi can now check GitHub Releases while the launcher is open. Use Settings → Data → App updates to check yourself or turn automatic checks off.
-• Downloads are verified before Android asks you to install. Official updates install over your existing copy without clearing your settings or words.
-• Hikoboshi now has a 16-bit Shinkansen launcher icon, inspired by its animated train.
+0.2.26
+
+• On a fresh install, Hikoboshi explains how to set it as your Home app and enable controls for the media dock. AnkiDroid access is offered only if AnkiDroid is installed.
+• Each choice uses Android’s own approval screen. You can skip setup and revisit it under Settings → Permissions and integrations.
+• Existing users can update in place without going through setup again.
