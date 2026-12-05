@@ -9,8 +9,7 @@
 <p align="center"><strong><a href="https://github.com/calebzonaga/hikoboshi/releases/latest">Download the signed APK</a></strong> · Android 10 or newer</p>
 
 <p align="center">
-  <img src="docs/demos/trains/tokyo-day.gif" width="262" alt="A train passing Mount Fuji in daylight">
-  <img src="docs/demos/trains/atlanta-night.gif" width="262" alt="A train passing the Atlanta skyline at night">
+  <img src="docs/demos/trains/daylight-rail.gif" width="540" alt="A pixel train travels through the Tokyo and Atlanta daylight scenes">
 </p>
 
 ## Install or update
@@ -22,8 +21,7 @@
 **Updating?** Install the new official APK over the old one. Don’t uninstall or clear data if you want to keep settings and saved words. A debug build or a build signed with a different key cannot replace the official APK. Use the in-app backup before changing variants.
 
 <p align="center">
-  <img src="docs/demos/trains/atlanta-day.gif" width="262" alt="Atlanta train scenery in daylight">
-  <img src="docs/demos/trains/tokyo-night-fog.gif" width="262" alt="Foggy Tokyo train scenery at night">
+  <img src="docs/demos/trains/night-rail.gif" width="470" alt="A pixel train traveling through clear, foggy, and stormy night scenes">
 </p>
 
 ## Your three screens
@@ -47,16 +45,6 @@ Swipe sideways to move between the three. The launcher, dictionary, saved words,
     <td align="center"><a href="docs/screenshots/app-drawer.png"><img src="docs/screenshots/app-drawer.png" width="178" alt="Hikoboshi’s kana-indexed app drawer in Light mode"></a><br><sub>App drawer</sub></td>
     <td align="center"><a href="docs/screenshots/words.png"><img src="docs/screenshots/words.png" width="178" alt="Hikoboshi saved words and study tools"></a><br><sub>Words</sub></td>
   </tr>
-  </tbody>
-</table>
-
-<p align="center">
-  <img src="docs/demos/trains/tokyo-snow.gif" width="262" alt="Snow falling over the Tokyo railway">
-  <img src="docs/demos/trains/atlanta-rain.gif" width="262" alt="Rain falling over the Atlanta railway">
-</p>
-
-<table>
-  <tbody>
   <tr>
     <td align="center"><a href="docs/screenshots/story.png"><img src="docs/screenshots/story.png" width="178" alt="The Seven O’Clock Mailbox open in the Hikoboshi story reader"></a><br><sub>Story reader</sub></td>
     <td align="center"><a href="docs/screenshots/home-oled.png"><img src="docs/screenshots/home-oled.png" width="178" alt="Hikoboshi home screen with OLED black mode turned on"></a><br><sub>Home · OLED black</sub></td>
@@ -68,8 +56,7 @@ Swipe sideways to move between the three. The launcher, dictionary, saved words,
 
 
 <p align="center">
-  <img src="docs/demos/trains/atlanta-clouds.gif" width="262" alt="Cloudy Atlanta train scene">
-  <img src="docs/demos/trains/tokyo-night.gif" width="262" alt="Tokyo train scenery at night">
+  <img src="docs/demos/trains/weather-rail.gif" width="510" alt="A pixel train passes through the Tokyo snow and Atlanta rain">
 </p>
 
 ## Build from source
@@ -82,11 +69,6 @@ KOTOBA_APPLICATION_ID=dev.kotoba.launcher.next ./build-apk.sh
 ```
 
 This is the [Android CI](.github/workflows/android-ci.yml) build path and produces a debug-signed APK, not an official update. The build reconstructs the bundled SQLite dictionary from the checked-in parts; there’s no separate dictionary download. See [GitHub release and signing instructions](docs/github-releases.md) for official builds and APK verification, and [in-app patch notes](app/src/main/assets/whats-new.txt) for the current change list.
-
-<p align="center">
-  <img src="docs/demos/trains/atlanta-night-storm.gif" width="262" alt="Storm over the Atlanta railway at night">
-  <img src="docs/demos/trains/tokyo-clouds.gif" width="262" alt="Cloudy Tokyo train scene">
-</p>
 
 ## License and credits
 
