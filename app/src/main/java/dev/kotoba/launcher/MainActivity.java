@@ -2814,11 +2814,12 @@ public final class MainActivity extends Activity {
     });
     split.addView(shell, new LinearLayout.LayoutParams(0, -1, 1f));
     gap(split, tight ? 4 : 7);
-    dailyTrain = new ShinkansenView(this, oledBlack);
+    dailyTrain = new ShinkansenView(this, oledBlack, lightNavigation);
     dailyTrain.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
     dailyTrain.setMotionEnabled(active && motion());
     dailyTrain.setStaticMode(flag(TRAIN_STATIC, false));
     dailyTrain.setExpress(trainExpress);
+    dailyTrain.setTrainModel(TrainRoster.read(get(TrainRoster.PREF, "")).model);
     ConsoleShellDrawable bezel = utilityPlate(false);
     FrameLayout trainCard = new FrameLayout(this) {
       @Override protected void dispatchDraw(android.graphics.Canvas canvas) {
@@ -2849,6 +2850,11 @@ public final class MainActivity extends Activity {
       describeTrainCard(trainCard, showStatic);
     }, "select", "列車と砂嵐", "れっしゃとすなあらし",
         "Train and TV static. Tap to switch between the moving landscape and a retro TV signal.");
+    setExamine(trainCard, opener -> {
+      showTrainStation(opener, train);
+      return true;
+    });
+    trainCard.setAccessibilityDelegate(examineAction("駅で列車を選ぶ · Choose a train at the station"));
     trainCard.setOnTouchListener(new TrainCardTouch(trainCard, examineTouch,
         () -> performWithFeedback("select", () -> {
           boolean wasStatic = flag(TRAIN_STATIC, false);
@@ -2868,10 +2874,58 @@ public final class MainActivity extends Activity {
 
   private void describeTrainCard(View card, boolean staticMode) {
     card.setSelected(staticMode);
-    card.setContentDescription(staticMode
+    TrainRoster.Choice choice = TrainRoster.read(get(TrainRoster.PREF, ""));
+    String scenery = staticMode
         ? "テレビの砂嵐 · TV static. Tap to show the train."
         : trainExpress ? "特急列車 · Express train. Tap to show TV static."
-            : "列車 · Train scenery. Tap to show TV static.");
+            : "列車 · Train scenery. Tap to show TV static.";
+    card.setContentDescription(scenery
+        + (choice == TrainRoster.Choice.AUTO ? "" : " " + choice.title + " · " + choice.english + ".")
+        + " Hold to open the train station.");
+  }
+
+  private void showTrainStation(View opener, ShinkansenView train) {
+    if (dailyTrain != train || !opener.isAttachedToWindow()) return;
+    TrainRoster.Choice current = TrainRoster.read(get(TrainRoster.PREF, ""));
+    TrainRoster.Choice[] roster = TrainRoster.Choice.values();
+    CharSequence[] boards = new CharSequence[roster.length];
+    for (int i = 0; i < roster.length; i++) {
+      TrainRoster.Choice choice = roster[i];
+      boards[i] = (choice == current ? "✓  " : "") + show(choice.title, choice.reading);
+    }
+    sound("open");
+    showConsole(dialogBuilder()
+        .returnFocusTo(opener).pinActions()
+        .inspectHeading((heading, title) -> explainLabel(heading, "列車の駅", "れっしゃのえき",
+            "Train station. Choose which train runs on the scenery card."))
+        .setMessage(show("乗り場から列車を選ぶ。", "のりばかられっしゃをえらぶ。")
+            + "\nChoose a train from the platform.")
+        .setItems(boards, (dialog, i) -> {
+          if (dailyTrain != train || !opener.isAttachedToWindow()) return;
+          TrainRoster.Choice choice = roster[i];
+          if (choice != current) put(TrainRoster.PREF, choice.stored);
+          train.setTrainModel(choice.model);
+          describeTrainCard(opener, flag(TRAIN_STATIC, false));
+        })
+        .inspectListItems((option, i) -> {
+          TrainRoster.Choice choice = roster[i];
+          boolean selected = choice == current;
+          option.setSelected(selected);
+          option.setContentDescription(choice.title + " · " + choice.english
+              + (selected ? " · 選択中 · Selected" : ""));
+          explainLabel(option, choice.title, choice.reading, choice.explanation);
+          option.setAccessibilityDelegate(ENGLISH_MEANING_ACTION);
+          if (option instanceof TextView) {
+            android.graphics.drawable.BitmapDrawable sprite = new android.graphics.drawable.BitmapDrawable(
+                getResources(), ShinkansenView.trainBitmap(choice.model));
+            sprite.setFilterBitmap(false);
+            sprite.setBounds(0, 0, dp(39), dp(11));
+            TextView button = (TextView) option;
+            button.setCompoundDrawablePadding(dp(8));
+            button.setCompoundDrawablesRelative(sprite, null, null, null);
+          }
+        })
+        .setNegativeButton("閉じる", null), "列車の駅 · Train station");
   }
 
   private void syncDailyWordDay(long day) {

@@ -25,14 +25,15 @@ final class ShinkansenView extends View {
   private static final android.util.LruCache<Integer, Bitmap> TRACKS =
       new android.util.LruCache<>(2);
   private static Bitmap staticAtlas;
-  private static Bitmap trainArt;
+  private static boolean staticAtlasLight;
+  private static final Bitmap[] TRAIN_ART = new Bitmap[TrainRoster.Model.values().length];
 
   // Derived sprites only; the view keeps the route, weather, mode and progression clock.
   static void releaseCachedArtwork() {
     PANORAMAS.evictAll();
     TRACKS.evictAll();
     staticAtlas = null;
-    trainArt = null;
+    java.util.Arrays.fill(TRAIN_ART, null);
     TrainWeatherOverlay.releaseRasterCache();
   }
 
@@ -40,7 +41,8 @@ final class ShinkansenView extends View {
   private final RectF trainDestination = new RectF();
   private final android.graphics.Rect noiseSource = new android.graphics.Rect();
   private final RectF noiseTarget = new RectF();
-  private final boolean oled;
+  private final boolean oled, lightStatic;
+  private TrainRoster.Model model = TrainRoster.Model.BLUE_BULLET;
   private final TrainWeatherOverlay weatherOverlay = new TrainWeatherOverlay();
   private HomeWeather.Condition weather;
   private boolean tokyo = true, night, staticMode;
@@ -62,21 +64,40 @@ final class ShinkansenView extends View {
   private final TrainMotionClock travel = new TrainMotionClock(CYCLE_MS);
   private long staticResumedAt = -1, staticElapsed;
 
-  ShinkansenView(Context context, boolean oledBlack) {
+  ShinkansenView(Context context, boolean oledBlack, boolean lightAppearance) {
     super(context);
     oled = oledBlack;
+    lightStatic = lightAppearance;
     setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     ink.setAntiAlias(false);
     ink.setFilterBitmap(false);
   }
 
-  private static Bitmap trainBitmap() {
-    if (trainArt != null) return trainArt;
-    trainArt = Bitmap.createBitmap(65, 18, Bitmap.Config.ARGB_8888);
+  static Bitmap trainBitmap(TrainRoster.Model model) {
+    Bitmap cached = TRAIN_ART[model.ordinal()];
+    if (cached != null) return cached;
+    Bitmap trainArt = Bitmap.createBitmap(65, 18, Bitmap.Config.ARGB_8888);
     trainArt.setDensity(Bitmap.DENSITY_NONE);
     Canvas art = new Canvas(trainArt);
     Paint ink = new Paint();
     art.scale(GRID, GRID);
+    if (model == TrainRoster.Model.COPPER_DIESEL) {
+      dieselTrain(art, ink, model);
+    } else {
+      bulletTrain(art, ink, model);
+    }
+    TRAIN_ART[model.ordinal()] = trainArt;
+    return trainArt;
+  }
+
+  void setTrainModel(TrainRoster.Model next) {
+    if (model == next) return;
+    model = next;
+    // Reuse the current frame placement and animation clock. A hidden train need not redraw.
+    if (!staticMode) invalidate();
+  }
+
+  private static void bulletTrain(Canvas art, Paint ink, TrainRoster.Model model) {
     // End car on the left, aerodynamic nose in the direction of travel on the right.
     Path carriage = new Path();
     carriage.moveTo(0, 12);
@@ -100,8 +121,7 @@ final class ShinkansenView extends View {
     windshield.quadTo(81, 9, 87, 14);
     windshield.lineTo(78, 14);
     windshield.close();
-    train(art, ink, carriage, stripe, windshield);
-    return trainArt;
+    train(art, ink, carriage, stripe, windshield, model);
   }
 
   /** Region and light follow the selected clock; change the scenery without resetting its phase. */
@@ -262,7 +282,7 @@ final class ShinkansenView extends View {
     if (staticMode) {
       int top = (int) (-1L - lastDrawnPhase) * PIXEL_HEIGHT;
       noiseSource.set(0, top, STATIC_WIDTH, top + PIXEL_HEIGHT);
-      Bitmap signal = staticPicture();
+      Bitmap signal = staticPicture(lightStatic);
       for (int x = 0; x < sampleWidth; x += STATIC_WIDTH) {
         noiseTarget.set(x, 0, x + STATIC_WIDTH, PIXEL_HEIGHT);
         canvas.drawBitmap(signal, noiseSource, noiseTarget, ink);
@@ -272,7 +292,7 @@ final class ShinkansenView extends View {
     }
     Bitmap picture = landscape(tokyo, night, oled);
     Bitmap track = trackBitmap(tokyo, night, oled);
-    Bitmap train = trainBitmap();
+    Bitmap train = trainBitmap(model);
     for (int x = -panoramaOffset; x < sampleWidth; x += PIXEL_LOOP)
       canvas.drawBitmap(picture, x, 0, ink);
     weatherOverlay.draw(canvas, sampleWidth, night, oled);
@@ -285,29 +305,13 @@ final class ShinkansenView extends View {
     canvas.restoreToCount(save);
   }
 
-  private static Bitmap staticPicture() {
-    if (staticAtlas != null) return staticAtlas;
-    int[] colors = new int[STATIC_WIDTH * PIXEL_HEIGHT * STATIC_COUNT];
-    int pixel = 0;
-    for (int frame = 0; frame < STATIC_COUNT; frame++) {
-      int seed = 0x4f1bbcdc ^ ((frame + 1) * 0x169de581);
-      for (int y = 0; y < PIXEL_HEIGHT; y++) {
-        int background = (y & 1) == 0 ? 46 : 33;
-        // A narrow sweep, not a full-screen flicker; no frame has a bright luminance spike.
-        int band = Math.floorMod(y - frame * 5, PIXEL_HEIGHT);
-        if (band < 3) background += 7 - band * 2;
-        for (int x = 0; x < STATIC_WIDTH; x++, pixel++) {
-          seed ^= seed << 13;
-          seed ^= seed >>> 17;
-          seed ^= seed << 5;
-          int gray = background + (seed >>> 27) / 2 - 8;
-          colors[pixel] = 0xff000000 | ((gray - 4) << 16) | (gray << 8) | (gray + 6);
-        }
-      }
-    }
+  private static Bitmap staticPicture(boolean light) {
+    if (staticAtlas != null && staticAtlasLight == light) return staticAtlas;
+    int[] colors = TrainStaticArt.pixels(STATIC_WIDTH, PIXEL_HEIGHT, STATIC_COUNT, light);
     staticAtlas = Bitmap.createBitmap(colors, STATIC_WIDTH, PIXEL_HEIGHT * STATIC_COUNT,
         Bitmap.Config.ARGB_8888);
     staticAtlas.setDensity(Bitmap.DENSITY_NONE);
+    staticAtlasLight = light;
     return staticAtlas;
   }
 
@@ -345,14 +349,15 @@ final class ShinkansenView extends View {
     rect(canvas, paint, 0, y, PIXEL_LOOP, y + 1, color);
   }
 
-  private static void train(Canvas c, Paint ink, Path carriage, Path stripe, Path windshield) {
+  private static void train(Canvas c, Paint ink, Path carriage, Path stripe, Path windshield,
+      TrainRoster.Model model) {
     ink.setColor(0x82000000);
     c.drawOval(3, 21, 103, 27, ink);
     ink.setColor(0xff33445a);
     c.drawRoundRect(6, 18, 90, 24, 2, 2, ink);
-    ink.setColor(0xffeeeade);
+    ink.setColor(model.bodyColor);
     c.drawPath(carriage, ink);
-    ink.setColor(0xff3074a5);
+    ink.setColor(model.stripeColor);
     c.drawPath(stripe, ink);
     ink.setColor(0xff233f58);
     c.drawPath(windshield, ink);
@@ -363,6 +368,25 @@ final class ShinkansenView extends View {
     ink.setColor(0xff9db0bb);
     c.drawRect(29, 8, 29.6f, 20, ink);
     c.drawRect(63, 8, 63.6f, 20, ink);
+  }
+
+  private static void dieselTrain(Canvas c, Paint ink, TrainRoster.Model model) {
+    ink.setColor(0x82000000);
+    c.drawOval(3, 21, 103, 27, ink);
+    rect(c, ink, 4, 19, 98, 24, 0xff304054);
+    // A square silver coach and a separate, tall cab above a short copper bonnet.
+    rect(c, ink, 2, 8, 48, 22, 0xffb3c2c5);
+    rect(c, ink, 4, 6, 46, 9, 0xffdbe1df);
+    rect(c, ink, 2, 16, 48, 19, 0xff597b91);
+    for (int x = 6; x < 45; x += 10) rect(c, ink, x, 10, x + 6, 15, 0xff263d53);
+    rect(c, ink, 48, 17, 53, 21, 0xff27384a);
+    rect(c, ink, 52, 10, 97, 22, model.bodyColor);
+    rect(c, ink, 73, 5, 91, 15, model.bodyColor);
+    rect(c, ink, 70, 4, 92, 7, 0xff53302b);
+    rect(c, ink, 77, 8, 89, 13, 0xff2a4155);
+    rect(c, ink, 54, 16, 96, 19, model.stripeColor);
+    rect(c, ink, 94, 12, 98, 15, 0xfffbe2a1);
+    rect(c, ink, 96, 20, 102, 23, 0xff53302b);
   }
 
   private static Bitmap landscape(boolean tokyo, boolean night, boolean oled) {

@@ -13,3 +13,8 @@ javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
   app/src/main/java/dev/kotoba/launcher/{TrainMotionClock,TrainTapGesture}.java \
   tests/TrainExpressTest.java
 java -cp "$OUT" dev.kotoba.launcher.TrainExpressTest
+
+javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
+  app/src/main/java/dev/kotoba/launcher/{TrainRoster,TrainStaticArt}.java \
+  tests/TrainStationTest.java
+java -cp "$OUT" dev.kotoba.launcher.TrainStationTest

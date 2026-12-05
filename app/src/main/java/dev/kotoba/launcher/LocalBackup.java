@@ -23,6 +23,7 @@ final class LocalBackup {
           "name",
           "note",
           HomeWeather.City.HOME_PREF,
+          TrainRoster.PREF,
           SerialStory.BOOKMARK,
           "saved_words_v2",
           "favoriteOrder");
@@ -138,6 +139,7 @@ final class LocalBackup {
     for (String key : prefs.getAll().keySet()) {
       // Older backups had no home-city chooser; importing one is not a city reset.
       if (HomeWeather.City.HOME_PREF.equals(key) && !entries.has(key)) continue;
+      if (TrainRoster.PREF.equals(key) && !entries.has(key)) continue;
       if (isText(key) || FLAGS.contains(key) || INTS.contains(key) || SETS.contains(key))
         out.remove(key);
     }
@@ -150,6 +152,7 @@ final class LocalBackup {
         // round trips and can slice a supplementary character in half.
         if (key.startsWith("glyph:") && !v.isEmpty())
           v = v.substring(0, v.offsetByCodePoints(0, 1));
+        if (TrainRoster.PREF.equals(key)) v = TrainRoster.read(v).stored;
         out.putString(key, v);
       } else if (FLAGS.contains(key))
         out.putBoolean(key, (Boolean) value);
