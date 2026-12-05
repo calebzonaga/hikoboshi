@@ -267,6 +267,7 @@ public final class MainActivity extends Activity {
 
   private static final class AppEntry {
     String label, kana, glyph, pkg, customReading, iconOverride, katakanaGlyph;
+    String gameGlyph = "";
     String displayReading = "";
     String searchableReading = "";
     String originalName;
@@ -4022,6 +4023,7 @@ public final class MainActivity extends Activity {
     for (int i = 0; i < before.size(); i++) {
       AppEntry a = before.get(i), b = after.get(i);
       if (!a.component.equals(b.component) || !a.label.equals(b.label) || !a.glyph.equals(b.glyph)
+          || !a.gameGlyph.equals(b.gameGlyph)
           || !a.katakanaGlyph.equals(b.katakanaGlyph) || !a.customReading.equals(b.customReading)
           || !a.kana.equals(b.kana) || !a.originalName.equals(b.originalName)
           || !a.displayReading.equals(b.displayReading) || !a.iconOverride.equals(b.iconOverride))
@@ -4032,6 +4034,7 @@ public final class MainActivity extends Activity {
 
   private List<AppEntry> queryApps(int generation) {
     List<AppEntry> found = new ArrayList<>();
+    Set<String> gamePackages = new HashSet<>();
     CatalogLocaleResources<Context, Resources, PackageManager.NameNotFoundException> localeResources =
         new CatalogLocaleResources<>(pkg -> createPackageContext(pkg, 0), (context, locale) -> {
           Configuration config = new Configuration(context.getResources().getConfiguration());
@@ -4043,18 +4046,30 @@ public final class MainActivity extends Activity {
     // The PackageManager call itself is synchronous. Once it returns, do not spend
     // resources localizing and sorting a result already superseded by a newer scan.
     if (!appScans.visit(generation, pm.queryIntentActivities(query, 0),
-        activity -> collectLauncherEntry(activity, pm, localeResources, found))) return null;
+        activity -> collectLauncherEntry(activity, pm, localeResources, found, gamePackages))) return null;
+    if (!gamePackages.isEmpty()) {
+      Map<String, String> gameIcons = GameKanjiIcons.assign(gamePackages);
+      for (AppEntry app : found) {
+        String marker = gameIcons.get(app.pkg);
+        if (marker == null) continue;
+        app.gameGlyph = marker;
+        if (app.iconOverride.isEmpty()) app.glyph = marker;
+      }
+    }
     found.sort(Comparator.comparing(app -> app.label, java.text.Collator.getInstance(Locale.JAPANESE)));
     return found;
   }
 
   private void collectLauncherEntry(ResolveInfo ri, PackageManager pm,
       CatalogLocaleResources<Context, Resources, PackageManager.NameNotFoundException> localeResources,
-      List<AppEntry> found) {
+      List<AppEntry> found, Set<String> gamePackages) {
     if (ri == null || ri.activityInfo == null || !ri.activityInfo.enabled) return;
     String p = ri.activityInfo.packageName, activity = ri.activityInfo.name;
     if (p == null || activity == null || p.equals(getPackageName())
         || p.equals("dev.kotoba.launcher") || p.equals("dev.kotoba.launcher.next")) return;
+    ApplicationInfo info = ri.activityInfo.applicationInfo;
+    if (info != null && (info.category == ApplicationInfo.CATEGORY_GAME
+        || (info.flags & ApplicationInfo.FLAG_IS_GAME) != 0)) gamePackages.add(p);
     ComponentName component = new ComponentName(p, activity);
     String raw = p;
     try {
@@ -4243,6 +4258,7 @@ public final class MainActivity extends Activity {
   }
 
   private String drawerGlyph(AppEntry app) {
+    if (!app.gameGlyph.isEmpty()) return app.gameGlyph;
     return AppNames.drawerIcon(app.pkg, app.label, app.katakanaGlyph);
   }
 
