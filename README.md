@@ -4,17 +4,10 @@ Hikoboshi is a Japanese-immersion home screen for Android. Open your apps as usu
 
 **[Download the signed APK](https://github.com/calebzonaga/hikoboshi/releases/latest)** · Android 10 or newer
 
-## See it in motion
-
-**Media dock** · The glowing progress wave and animated mini visualizer with an original demo track playing.
-
-<img src="docs/demos/media-dock.gif" alt="Hikoboshi media dock playing Midnight Rail, with a moving progress wave, animated visualizer, and pixel-art album cover" width="600">
-
-**Pixel train** · A looping landscape beside the word of the day.
-
-<img src="docs/demos/pixel-train.gif" alt="The pixel-art train travels through changing scenery next to the word of the day" width="600">
-
-*Recorded in Hikoboshi 0.2.24 on an Android 10 emulator. GIFs are silent.*
+<p align="center">
+  <img src="docs/demos/pixel-train.gif" width="540" alt="Pixel-art train moving across a landscape"><br>
+  <img src="docs/demos/media-dock.gif" width="540" alt="Hikoboshi’s animated media dock playing Midnight Rail">
+</p>
 
 ## Install or update
 
