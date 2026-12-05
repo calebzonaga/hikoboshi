@@ -32,3 +32,16 @@ You can also dispatch the workflow manually for a request already on main.
 
 For public releases also review third-party attribution and update the
 JMdict snapshot as described in [Third-party notices](../THIRD_PARTY_NOTICES.md).
+
+## Android in-app updates
+
+Official standalone builds check the GitHub latest-release endpoint at most
+once per day after a usable result, while Hikoboshi is in the foreground.
+Temporary network failures back off; checking can be disabled in Settings →
+Data → App updates. Manual check/download/install is always user initiated. No scheduled background work or silent installs are used.
+The release must be public for anonymous app checks to work. Never embed a
+GitHub access token in the APK. Keep the exact standalone asset name and
+SHA256SUMS, and retain the official package ID and release signing key.
+The updater uses the release digest or checksum, the pinned signing
+certificate, and a strictly newer APK version before invoking Android’s
+installer, which still requires user confirmation.
