@@ -83,7 +83,12 @@ public final class MainActivity extends Activity {
   private final BroadcastReceiver screenPower = new BroadcastReceiver() {
     @Override public void onReceive(Context context, Intent intent) {
       if (!active) return;
-      boolean next = Intent.ACTION_SCREEN_ON.equals(intent.getAction());
+      String action = intent.getAction();
+      if (Intent.ACTION_TIME_CHANGED.equals(action) || Intent.ACTION_TIMEZONE_CHANGED.equals(action)) {
+        reconcileClockTick();
+        return;
+      }
+      boolean next = Intent.ACTION_SCREEN_ON.equals(action);
       if (next == screenInteractive) return;
       screenInteractive = next;
       if (next) scheduleAppUpdateCheck();
@@ -91,9 +96,8 @@ public final class MainActivity extends Activity {
       if (!next) fastUntil = 0;
       syncDisplayRefresh();
       updateAmbientMotion();
-      handler.removeCallbacks(tick);
+      reconcileClockTick();
       if (next) {
-        if (minuteTickNeeded()) handler.post(tick);
         updateMedia();
         connectionIndicators.refreshNow();
       } else {
@@ -292,9 +296,14 @@ public final class MainActivity extends Activity {
       new Runnable() {
         public void run() {
           if (!minuteTickNeeded()) return;
-          if (timeAppearanceNeedsRefresh()) render();
-          else updateClock();
-          syncMinuteTick();
+          if (timeAppearanceNeedsRefresh()
+              && !touchInProgress && !seeking && !(getCurrentFocus() instanceof EditText)
+              && !LauncherDialog.isShowing(MainActivity.this)) {
+            render(); // Render owns re-arming, including a possible page change.
+          } else {
+            updateClock();
+            syncMinuteTick();
+          }
         }
       };
 
@@ -304,11 +313,20 @@ public final class MainActivity extends Activity {
             ? get("mode", AppearanceMode.DEFAULT) : null);
   }
 
+  private void reconcileClockTick() {
+    handler.removeCallbacks(tick);
+    if (minuteTickNeeded()) handler.post(tick);
+  }
+
   private void syncMinuteTick() {
-    if (!minuteTickNeeded()) handler.removeCallbacks(tick);
-    else if (!handler.hasCallbacks(tick)) {
-      handler.postDelayed(tick, MinuteTickPolicy.nextDelayMs(System.currentTimeMillis()));
-    }
+    handler.removeCallbacks(tick);
+    if (!minuteTickNeeded()) return;
+    long wallTime = System.currentTimeMillis();
+    long delay = date != null ? MinuteTickPolicy.nextDelayMs(wallTime)
+        : MinuteTickPolicy.nextThemeDelayMs(wallTime,
+            AppearanceMode.clockZone(AppearanceMode.DAY_NIGHT, flag("tokyo", false),
+                ZoneId.systemDefault()), lightNavigation);
+    handler.postDelayed(tick, delay);
   }
 
   private final BroadcastReceiver appChange =
@@ -432,6 +450,8 @@ public final class MainActivity extends Activity {
       if (screenReceiverRegistered) return;
       IntentFilter screen = new IntentFilter(Intent.ACTION_SCREEN_ON);
       screen.addAction(Intent.ACTION_SCREEN_OFF);
+      screen.addAction(Intent.ACTION_TIME_CHANGED);
+      screen.addAction(Intent.ACTION_TIMEZONE_CHANGED);
       if (Build.VERSION.SDK_INT >= 33)
         registerReceiver(screenPower, screen, Context.RECEIVER_NOT_EXPORTED);
       else registerReceiver(screenPower, screen);
@@ -469,8 +489,7 @@ public final class MainActivity extends Activity {
     updateMedia();
     cancelMediaConnectionRetry();
     if (root != null) handler.postDelayed(refreshMediaSession, 180L);
-    handler.removeCallbacks(tick);
-    if (minuteTickNeeded()) handler.post(tick);
+    reconcileClockTick();
     scheduleReleaseNotes();
     updateForeground = true;
     scheduleAppUpdateCheck();
@@ -717,8 +736,6 @@ public final class MainActivity extends Activity {
 
   private boolean timeAppearanceNeedsRefresh() {
     return AppearanceMode.DAY_NIGHT.equals(get("mode", AppearanceMode.DEFAULT))
-        && !touchInProgress && !seeking && !(getCurrentFocus() instanceof EditText)
-        && !LauncherDialog.isShowing(this)
         && AppearanceMode.isLight(AppearanceMode.DAY_NIGHT, false, now().getHour())
             != lightNavigation;
   }
