@@ -26,6 +26,14 @@ final class EnglishGuide {
     add("Edit", "編集");
     add("Edit Home", "ホーム編集");
     add("Settings", "設定");
+    add("Phone", "電話");
+    add("Contacts", "連絡先");
+    add("Camera", "カメラ");
+    add("Calendar", "カレンダー");
+    add("Gallery", "ギャラリー");
+    add("Clock", "時計");
+    add("Files", "ファイル");
+    add("Messages", "メッセージ");
     add("Back to Settings", "設定に戻る");
     add("Back to Search", "検索に戻る");
     add("Back to Words", "言葉に戻る");

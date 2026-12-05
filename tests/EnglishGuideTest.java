@@ -7,6 +7,8 @@ final class EnglishGuideTest {
     expect("辞書", null, "Dictionary");
     expect("編集", "Edit shortcuts and reorder them.", "Edit");
     expect("設定", "Open the Home launcher settings.", "Settings");
+    expect("電話", "電話", "Phone");
+    expect("カメラ", "カメラ", "Camera");
     expect("バックアップを復元", "Replace your settings and notes from a backup.", "Restore backup");
     expect(" ‹  設定に戻る", null, "Back to Settings");
     expect("★ 復習", "Practice starred words only.", "Review");
