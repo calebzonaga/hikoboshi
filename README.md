@@ -1,28 +1,40 @@
 # 彦星 / Hikoboshi
 
-A Japanese immersion launcher for Android 10 and newer, designed around the Galaxy A16. The launcher, saved words, notes, story, and bundled dictionary work offline. Weather uses fixed Atlanta and Tokyo locations; playback control and AnkiDroid integration are optional.
+Hikoboshi is a Japanese-immersion home screen for Android. Open your apps as usual, then look up a word, read a short chapter, or review vocabulary without leaving the launcher.
 
-## Current standalone: 0.2.24
+**[Download the signed APK](https://github.com/calebzonaga/hikoboshi/releases/latest)** · Android 10 or newer
 
-The supported standalone package is `dev.kotoba.launcher.next` (version code 26). Update with the signed standalone APK over 0.2.23 without clearing data or uninstalling. Debug and locally signed builds do not replace the signed app. Back up locally before switching packages or signing keys. This repository does not contain the release key or private APK downloads.
+<img src="docs/screenshots/home.png" alt="Hikoboshi Home with a Japanese date, digital clock, word of the day, pixel-art train, and shortcuts" width="270"> <img src="docs/screenshots/words.png" alt="Hikoboshi Words with dictionary, Reader, review and export buttons, a kana index, and an example saved word" width="270">
 
-Swipe between Words, Home, and Apps. Pull down from the middle of Home to search. Home's **読む** opens *The Seven O’Clock Mailbox*; **文章を読む** in Words opens the copy-and-paste Reader. In Words you can also look up Japanese offline, review starred words, and export vocabulary.
+*Home and Words, captured on an Android 10 emulator.*
 
-- [Current in-app release notes](app/src/main/assets/whats-new.txt)
-- [Third-party notices and dictionary provenance](THIRD_PARTY_NOTICES.md)
-- [Historical project notes](docs/legacy-project-notes.md)
+## Your three screens
 
-## Build and verify
+- **Words · ことば:** Look words up offline, paste Japanese into the Reader, review starred words, and export vocabulary. Long-press supported Japanese labels to see their reading or meaning.
+- **Home · ホーム:** Launch your favorites, see the daily word and train scene, or tap **読む** to continue *The Seven O’Clock Mailbox*. Pull down from the middle of Home to search.
+- **Apps · アプリ:** Find apps with the kana index. You can place the index on either side for one-handed use.
 
-Use JDK 17 or 21, Python 3.9 or newer, Android SDK Platform 35, and Build Tools 35.0.0. Both build paths reconstruct the byte-identical offline SQLite asset from the gzip parts in `dictionary/`; no dictionary download is needed. Run:
+Swipe sideways to move between the three. The launcher, dictionary, saved words, notes, and story work offline. Weather is optional and uses fixed Atlanta and Tokyo locations rather than GPS. Media controls and direct AnkiDroid export are optional.
+
+## Install or update
+
+1. Open the [latest release](https://github.com/calebzonaga/hikoboshi/releases/latest) and download `Hikoboshi-*-standalone.apk` under **Assets**, not the source code ZIP.
+2. Open the APK on your Android device. If Android asks, allow **Install unknown apps** for the browser or file manager opening it. You can turn that permission off again after installation.
+3. To use it as your launcher, choose **Hikoboshi** in Android’s **Settings → Apps → Default apps → Home app**. The menu name may vary by phone. You can switch back anytime.
+
+**Updating?** Install the new official APK over the old one. Don’t uninstall or clear data if you want to keep settings and saved words. A debug build or a build signed with a different key cannot replace the official APK. Use the in-app backup before changing variants.
+
+## Build from source
+
+Use JDK 17 or 21, Python 3.9+, Android SDK Platform 35, and Build Tools 35.0.0.
 
 ```sh
 ./test-core.sh
 KOTOBA_APPLICATION_ID=dev.kotoba.launcher.next ./gradlew :app:assembleDebug :app:lintDebug
 ```
 
-For independent release verification, run `tests/verify-standalone-update.sh previous.apk candidate.apk` with `ANDROID_HOME` set. It checks package identity, signing certificate, version-code order, alignment, and bundled English patch notes. Sign production APKs only in the release environment with the existing signing identity. Before shipping, test in-place upgrades and saved data, Reader, drawer and Home gestures, and media controls in Android. Battery and 90 Hz frame pacing need physical A16 measurements.
+The build reconstructs the bundled SQLite dictionary from the checked-in parts; there’s no separate dictionary download. See [GitHub release and signing instructions](docs/github-releases.md) for official builds and APK verification, and [in-app patch notes](app/src/main/assets/whats-new.txt) for the current change list.
 
-## License
+## License and credits
 
-Hikoboshi’s original code and assets are under the [MIT License](LICENSE). The bundled JMdict data, DotGothic16 font, and Gradle wrapper keep their own licenses; see [Third-party notices](THIRD_PARTY_NOTICES.md).
+Hikoboshi’s original code and assets are released under the [MIT License](LICENSE). JMdict, DotGothic16, and the Gradle wrapper retain their own licenses. See [third-party notices](THIRD_PARTY_NOTICES.md) for attribution and dictionary provenance.
