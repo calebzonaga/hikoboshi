@@ -29,6 +29,9 @@ final class OfficialUpdates {
   private static final int SIGNING = PackageManager.GET_SIGNING_CERTIFICATES;
   private static final int META_MAX = 384 * 1024;
   private static final int SUM_MAX = 24 * 1024;
+  // Activities can be replaced while a worker is stopping. Serialize across their executors
+  // so a new startup sweep never unlinks the previous worker's in-flight partial.
+  private static final Object CACHE_LOCK = new Object();
 
   static final class FeedUnavailable extends IOException { }
   static final class InvalidPackage extends IOException { }
@@ -124,7 +127,43 @@ final class OfficialUpdates {
     return result;
   }
 
+  static void cleanCache(Context context) {
+    synchronized (CACHE_LOCK) {
+      cleanCacheLocked(context);
+    }
+  }
+
+  private static void cleanCacheLocked(Context context) {
+    try {
+      PackageManager packages = context.getPackageManager();
+      long installedCode = 0L;
+      try {
+        installedCode = packages.getPackageInfo(context.getPackageName(), 0).getLongVersionCode();
+      } catch (PackageManager.NameNotFoundException unavailable) {
+        // The version is unknown; only our abandoned transfers are eligible.
+      }
+      UpdateCache.prune(UpdateFileProvider.directory(context), installedCode, file -> {
+        // Cleanup needs only the archive package and version; it does not trust or
+        // expose a file. Downloads still verify SHA-256 and signer independently.
+        PackageInfo archive = packages.getPackageArchiveInfo(file.getPath(), 0);
+        return archive != null && UpdatePolicy.PACKAGE.equals(archive.packageName)
+            ? archive.getLongVersionCode() : 0L;
+      });
+    } catch (RuntimeException unavailable) {
+      // Cleanup is best-effort. Unknown versions and failed deletes never block updates.
+    }
+  }
+
   static String download(Context context, Release release, BooleanSupplier cancelled) throws IOException {
+    synchronized (CACHE_LOCK) {
+      cancellation(cancelled);
+      cleanCacheLocked(context);
+      return downloadLocked(context, release, cancelled);
+    }
+  }
+
+  private static String downloadLocked(Context context, Release release, BooleanSupplier cancelled)
+      throws IOException {
     String sha = release.sha256;
     if (sha == null) sha = checksum(small(release.checksums, false, SUM_MAX, cancelled), release.version);
     File target = UpdateFileProvider.file(context, sha);
@@ -132,11 +171,8 @@ final class OfficialUpdates {
     if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("Update storage unavailable");
     if (target.isFile() && target.length() == release.size && sha.equals(hashFile(target, cancelled))) {
       verifyArchive(context, target, release.version);
+      cancellation(cancelled);
       return sha;
-    }
-    File[] old = directory.listFiles();
-    if (old != null) for (File file : old) {
-      if (file.getName().endsWith(".apk") || file.getName().endsWith(".partial")) file.delete();
     }
     if (directory.getUsableSpace() < release.size + 8L * 1024 * 1024)
       throw new IOException("Insufficient space for update");

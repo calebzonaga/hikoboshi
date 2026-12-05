@@ -37,6 +37,10 @@ public final class MainActivity extends Activity {
   private OfflineDictionary dictionary;
   private SavedWords savedWords;
   private final java.util.concurrent.ThreadPoolExecutor io = IdleWorker.serial("Hikoboshi-storage");
+  private final java.util.concurrent.ThreadPoolExecutor renshuuIo =
+      IdleWorker.serial("Hikoboshi-renshuu", 3_000L);
+  private boolean renshuuBusy;
+
   private final java.util.concurrent.ThreadPoolExecutor appIo = IdleWorker.serial("Hikoboshi-apps");
   private Runnable pendingSearch;
   private volatile int searchGeneration;
@@ -129,7 +133,8 @@ public final class MainActivity extends Activity {
   private ScrollView scroll;
   private KanaRail kanaRail;
   private final Map<String, View> kanaAnchors = new LinkedHashMap<>();
-  private TextView date, weekday, season, dayPart, greet, status, mediaTitle, mediaSub;
+  private TextView date, weekday, season, dayPart, status, mediaTitle, mediaSub;
+  private GreetingTickerView greet;
   private SegmentClockView clock;
   private TextView notchWifi, notchBattery;
   private TextView weatherMarker, localWeather, tokyoWeather;
@@ -473,6 +478,7 @@ public final class MainActivity extends Activity {
     if (minuteTickNeeded()) handler.post(tick);
     scheduleReleaseNotes();
     updateForeground = true;
+    scheduleUpdateCacheCleanup();
     scheduleAppUpdateCheck();
   }
 
@@ -553,6 +559,7 @@ public final class MainActivity extends Activity {
     coverIo.shutdownNow();
     weatherIo.shutdownNow();
     updateIo.shutdownNow();
+    renshuuIo.shutdownNow();
     io.execute(dictionary::close);
     io.shutdown();
     super.onDestroy();
@@ -1087,7 +1094,10 @@ public final class MainActivity extends Activity {
   }
 
   private TextView text(CharSequence s, float size, int color) {
-    TextView v = new TextView(this);
+    return styleText(new TextView(this), s, size, color);
+  }
+
+  private <T extends TextView> T styleText(T v, CharSequence s, float size, int color) {
     v.setText(s);
     v.setTextSize(size);
     v.setTextColor(color);
@@ -1181,6 +1191,18 @@ public final class MainActivity extends Activity {
     return explainLabel(text(japanese, size, color), japanese, reading, english);
   }
 
+  private boolean englishGuides() {
+    return get("language", "ruby").equals("english");
+  }
+
+  private CharSequence englishGuideText(String japanese, String meaning, int ink) {
+    String guide = EnglishGuide.caption(japanese, meaning);
+    if (guide.isEmpty() || japanese.isEmpty()) return japanese;
+    SpannableString text = new SpannableString(japanese);
+    text.setSpan(new RubySpan(guide, ink, true), 0, japanese.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    return text;
+  }
+
   private boolean ruby() {
     return get("language", "ruby").equals("ruby");
   }
@@ -1190,18 +1212,25 @@ public final class MainActivity extends Activity {
   }
 
   private LinearLayout label(String k, String r, int size) {
-    return label(k, r, size, fg, muted);
+    return label(k, r, size, fg, muted, null);
   }
 
-  private LinearLayout label(String k, String r, int size, int ink, int readingInk) {
+  private LinearLayout label(String k, String r, int size, String meaning) {
+    return label(k, r, size, fg, muted, meaning);
+  }
+
+  private LinearLayout label(String k, String r, int size, int ink, int readingInk, String meaning) {
     LinearLayout c = col();
-    if (!r.isEmpty() && !r.equals(k)) {
-      TextView small = readingGuide(r, Math.max(10, size * .55f), readingInk);
-      small.setVisibility(ruby() && !known(k + "|" + r) ? View.VISIBLE : View.GONE);
+    boolean english = englishGuides();
+    String guide = english ? EnglishGuide.caption(k, meaning) : r;
+    if (!guide.isEmpty() && !guide.equals(k)) {
+      TextView small = english ? fitText(guide, Math.max(10, Math.round(size * .55f)), 9, 1, readingInk)
+          : readingGuide(guide, Math.max(10, size * .55f), readingInk);
+      small.setVisibility(english || ruby() && !known(k + "|" + r) ? View.VISIBLE : View.GONE);
       c.addView(small, lp(-1, -2));
     }
     c.addView(text(show(k, r), size, ink), lp(-1, -2));
-    c.setContentDescription(k);
+    c.setContentDescription(english && !guide.isEmpty() ? k + " · " + guide : k);
     return c;
   }
 
@@ -1242,7 +1271,7 @@ public final class MainActivity extends Activity {
   }
 
   private TextView button(String k, String r, String meaning, Runnable action) {
-    TextView v = text(show(k, r), 16, fg);
+    TextView v = text(englishGuides() ? englishGuideText(k, meaning, muted) : show(k, r), 16, fg);
     v.setGravity(Gravity.CENTER);
     v.setPadding(dp(9), dp(8), dp(9), dp(8));
     v.setMinHeight(dp(48));
@@ -1263,7 +1292,7 @@ public final class MainActivity extends Activity {
   }
 
   private void heading(String japanese, String reading, String english) {
-    LinearLayout title = explainLabel(label(japanese, reading, 24), japanese, reading, english);
+    LinearLayout title = explainLabel(label(japanese, reading, 24, english), japanese, reading, english);
     title.setAccessibilityHeading(true);
     body.addView(title, lp(-1, -2));
     gap(body, 16);
@@ -1432,7 +1461,9 @@ public final class MainActivity extends Activity {
         && MainPageSwipe.isMainPage(oldPage) && MainPageSwipe.isMainPage(page)
         && dock != null && navigation != null && dock.getParent() instanceof ViewGroup
         && priorBackground == bg && priorAccent == accent && priorTypeface == uiTypeface;
-    date = weekday = season = dayPart = greet = status = dailyLabel = null;
+    date = weekday = season = dayPart = status = dailyLabel = null;
+    if (greet != null) greet.setAmbientActive(false);
+    greet = null;
     dailySavedMark = null;
     dailyMeaning = null;
     dailyCard = null;
@@ -1895,9 +1926,12 @@ public final class MainActivity extends Activity {
     explainLabel(hint, "長押しで英訳", "ながおしでえいやく", "Hold for the English translation");
     header.addView(hint, lp(-2, -1));
     panel.addView(header, lp(-1, 15));
-    greet = fitText("", compact ? 16 : 19, 11, 2, fg);
-    greet.setLineSpacing(dp(1), 1);
-    panel.addView(greet, new LinearLayout.LayoutParams(-1, 0, 1f));
+    GreetingTickerView ticker = styleText(new GreetingTickerView(this), "", compact ? 16 : 19, fg);
+    greet = ticker;
+    fitText(ticker, compact ? 16 : 19, 11, 2);
+    ticker.setLineSpacing(dp(1), 1);
+    ticker.setTickerPreferred(flag("motion", true));
+    panel.addView(ticker, new LinearLayout.LayoutParams(-1, 0, 1f));
     View.OnLongClickListener explain = v -> {
       int wordOffset = v == greet ? greetingOffset : -1;
       greetingOffset = -1;
@@ -1932,10 +1966,14 @@ public final class MainActivity extends Activity {
     greet.setSoundEffectsEnabled(false);
     greet.setTag(R.id.examine_touch_custom, true);
     greet.setOnTouchListener((v, e) -> {
-      if (e.getActionMasked() == MotionEvent.ACTION_DOWN)
-        greetingOffset = greet.getOffsetForPosition(e.getX(), e.getY());
-      else if (e.getActionMasked() == MotionEvent.ACTION_UP
-          || e.getActionMasked() == MotionEvent.ACTION_CANCEL) greetingOffset = -1;
+      if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+        ticker.holdPosition(true);
+        greetingOffset = ticker.greetingOffsetAt(e.getX(), e.getY());
+      } else if (e.getActionMasked() == MotionEvent.ACTION_UP
+          || e.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+        greetingOffset = -1;
+        ticker.holdPosition(false);
+      }
       return examineTouch.onTouch(v, e);
     });
     setExamine(greet, explain);
@@ -1944,13 +1982,15 @@ public final class MainActivity extends Activity {
       lastGreeting = "";
       updateClock();
       sound("navigate");
-      enter(greet, 3, 180);
     });
     return panel;
   }
 
-  private TextView fitText(String value, int preferred, int floor, int lines, int color) {
-    TextView v = text(value, preferred, color);
+  private TextView fitText(CharSequence value, int preferred, int floor, int lines, int color) {
+    return fitText(text(value, preferred, color), preferred, floor, lines);
+  }
+
+  private <T extends TextView> T fitText(T v, int preferred, int floor, int lines) {
     v.setMaxLines(lines);
     v.setEllipsize(TextUtils.TruncateAt.END);
     v.setAutoSizeTextTypeUniformWithConfiguration(floor, preferred, 1,
@@ -1959,7 +1999,9 @@ public final class MainActivity extends Activity {
   }
 
   private TextView miniButton(String title, String kana, String description, Runnable action) {
-    TextView v = fitText(show(title, kana), 15, 9, 1, fg);
+    String guide = englishGuides() ? EnglishGuide.caption(title, description) : "";
+    TextView v = fitText(guide.isEmpty() ? show(title, kana) : englishGuideText(title, guide, muted),
+        15, 9, 1, fg);
     v.setGravity(Gravity.CENTER);
     v.setPadding(dp(3), 0, dp(3), 0);
     v.setBackground(controlSurface(utilityPlate(true)));
@@ -2713,12 +2755,14 @@ public final class MainActivity extends Activity {
     Runnable[] actions = {this::openStory, () -> go("dictionary", "open"),
         () -> launchLearning(true), () -> go("notes", "open")};
     String[] glyphs = {"本", "字", "学", "記"};
+    String[] guides = {"Read", "Dictionary", "Study", "Notes"};
+    boolean english = englishGuides();
     for (int i = 0; i < names.length; i++) {
       LinearLayout block = col();
       block.setGravity(Gravity.CENTER);
       block.setBackground(quickActionPlate(tight, COLOR_ID[i]));
       int glyphColor = readableSecondary(blend(COLOR_ID[i], fg, .30f), hi, lo);
-      int iconBox = tight ? 24 : 28;
+      int iconBox = english ? (tight ? 18 : 23) : tight ? 24 : 28;
       // Use one font, optical weight, and baseline for the four kanji, including the dense 記.
       TextView icon = fitText(glyphs[i], tight ? 18 : 22, 10, 1, glyphColor);
       if (uiTypeface == null) icon.setTypeface(icon.getTypeface(), Typeface.BOLD);
@@ -2726,9 +2770,15 @@ public final class MainActivity extends Activity {
       icon.setIncludeFontPadding(true);
       icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
       block.addView(icon, lp(iconBox, iconBox));
+      if (english) {
+        TextView hint = fitText(guides[i], 9, 7, 1, readableSecondary(muted, hi, lo));
+        hint.setGravity(Gravity.CENTER);
+        hint.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        block.addView(hint, lp(-1, 10));
+      }
       TextView buttonText = fitText(show(names[i], kana[i]), tight ? 11 : 13, 8, 1, fg);
       buttonText.setGravity(Gravity.CENTER);
-      block.addView(buttonText, lp(-1, tight ? 17 : 20));
+      block.addView(buttonText, lp(-1, english ? (tight ? 15 : 18) : tight ? 17 : 20));
       block.setContentDescription(names[i] + " · " + help[i]);
       press(block, actions[i], "open", names[i], kana[i], help[i]);
       if (i > 0) gap(quick, 5);
@@ -2997,7 +3047,8 @@ public final class MainActivity extends Activity {
           rd.setSpan(new RubySpan(parts[1], muted), divide, ds.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         date.setText(rd);
-      } else date.setText(show(ds, dr));
+      } else if (englishGuides()) date.setText(englishGuideText(ds, t.format(HOME_ENGLISH_DATE), muted));
+      else date.setText(show(ds, dr));
       explainLabel(date, ds, dr, t.format(HOME_ENGLISH_DATE));
       String wd = CalendarText.weekday(t.toLocalDate());
       String wr =
@@ -3008,7 +3059,8 @@ public final class MainActivity extends Activity {
         reading.setSpan(new RubySpan(wr, weekday.getCurrentTextColor()), 0, wd.length(),
             Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         weekday.setText(reading);
-      } else weekday.setText(show(wd, wr));
+      } else if (englishGuides()) weekday.setText(englishGuideText(wd, t.format(HOME_ENGLISH_WEEKDAY), muted));
+      else weekday.setText(show(wd, wr));
       explainLabel(weekday, wd, wr, t.format(HOME_ENGLISH_WEEKDAY));
       String s = homeSeason(t);
       Lexicon.Word w = Lexicon.get(s);
@@ -3033,11 +3085,14 @@ public final class MainActivity extends Activity {
             tokyo,
             get("name", ""),
             salt,
-            flag("simpleGreeting", false));
+            flag("simpleGreeting", false),
+            homeCity().lat < 0);
     if (!lastGreeting.equals(greeting) || greet.length() == 0) {
       greetingOffset = -1;
       lastGreeting = greeting;
-      greet.setText(annotate(greeting));
+      greet.setText(englishGuides()
+          ? englishGuideText(greeting, GreetingEnglish.translate(greeting), muted)
+          : annotate(greeting));
     }
     updateDeviceIndicators();
     updateHomeWeather();
@@ -3740,10 +3795,16 @@ public final class MainActivity extends Activity {
   private final class RubySpan extends ReplacementSpan {
     final String reading;
     final int color;
+    final boolean useUiTypeface;
 
     RubySpan(String r, int c) {
+      this(r, c, false);
+    }
+
+    RubySpan(String r, int c, boolean useUiTypeface) {
       reading = r;
       color = c;
+      this.useUiTypeface = useUiTypeface;
     }
 
     @Override
@@ -3755,8 +3816,8 @@ public final class MainActivity extends Activity {
         android.graphics.Paint.FontMetricsInt fm) {
       float old = p.getTextSize(), a = p.measureText(t, start, end);
       Typeface face = p.getTypeface();
-      if (uiTypeface != null && uiTypeface.equals(face)) p.setTypeface(Typeface.DEFAULT);
-      p.setTextSize(old * .45f);
+      if (!useUiTypeface && uiTypeface != null && uiTypeface.equals(face)) p.setTypeface(Typeface.DEFAULT);
+      p.setTextSize(old * (useUiTypeface ? .55f : .45f));
       float b = p.measureText(reading);
       p.setTypeface(face);
       p.setTextSize(old);
@@ -3786,8 +3847,8 @@ public final class MainActivity extends Activity {
       float width = getSize(p, t, start, end, null);
       c.drawText(t, start, end, x + (width - p.measureText(t, start, end)) / 2, y, p);
       Typeface face = p.getTypeface();
-      if (uiTypeface != null && uiTypeface.equals(face)) p.setTypeface(Typeface.DEFAULT);
-      p.setTextSize(sz * .45f);
+      if (!useUiTypeface && uiTypeface != null && uiTypeface.equals(face)) p.setTypeface(Typeface.DEFAULT);
+      p.setTextSize(sz * (useUiTypeface ? .55f : .45f));
       p.setColor(color);
       c.drawText(reading, x + (width - p.measureText(reading)) / 2, y - sz * .9f, p);
       p.setTypeface(face);
@@ -3915,7 +3976,7 @@ public final class MainActivity extends Activity {
 
   private LinearLayout actionRow(
       LinearLayout parent, View key, String k, String r, String meaning, Runnable action) {
-    return actionRow(parent, key, k, r, meaning, action, label(k, r, 17));
+    return actionRow(parent, key, k, r, meaning, action, label(k, r, 17, meaning));
   }
 
   private LinearLayout actionRow(
@@ -4076,7 +4137,7 @@ public final class MainActivity extends Activity {
 
   private AppEntry localizeApp(ResolveInfo ri, String p, ComponentName component, String raw,
       CatalogLocaleResources<Context, Resources, PackageManager.NameNotFoundException> localeResources) {
-      String name = "", glyph = "";
+      String name = "", glyph = AppNames.knownKanjiIcon(p);
       String english = localizedAppLabel(ri, Locale.US, appEn, raw, localeResources);
       String japanese = localizedAppLabel(ri, Locale.JAPAN, appJa, name, localeResources);
       switch (p) {
@@ -4149,7 +4210,6 @@ public final class MainActivity extends Activity {
         case "com.google.android.documentsui":
         case "com.android.documentsui":
           name = "ファイル";
-          glyph = "文";
           break;
         case "com.samsung.android.calendar":
         case "com.google.android.calendar":
@@ -4244,7 +4304,7 @@ public final class MainActivity extends Activity {
   }
 
   private String drawerGlyph(AppEntry app) {
-    return AppNames.drawerInitial(app.label, app.katakanaGlyph);
+    return AppNames.drawerIcon(app.pkg, app.label, app.katakanaGlyph);
   }
 
   private AppIconPalette.Face appKeyColors(int color) {
@@ -4710,10 +4770,12 @@ public final class MainActivity extends Activity {
     display.setSingleLine();
     display.setEllipsize(TextUtils.TruncateAt.END);
     View title = display;
-    if (style.showReading(app.label, reading)) {
+    String englishName = englishGuides() ? EnglishGuide.caption(app.label, app.originalName) : "";
+    if (!englishName.isEmpty() || style.showReading(app.label, reading)) {
       LinearLayout name = col();
       name.setGravity(Gravity.CENTER_VERTICAL);
-      TextView phonetic = readingGuide(reading, 10, muted);
+      TextView phonetic = englishName.isEmpty() ? readingGuide(reading, 10, muted)
+          : fitText(englishName, 10, 9, 1, muted);
       phonetic.setSingleLine();
       phonetic.setEllipsize(TextUtils.TruncateAt.END);
       if (style.growForText) phonetic.setMinHeight(dp(15));
@@ -4734,8 +4796,9 @@ public final class MainActivity extends Activity {
       mark.setGravity(Gravity.CENTER);
       line.addView(mark, lp(20, -1));
     }
-    line.setContentDescription(reading.isEmpty() || reading.equals(app.label)
-        ? app.label : app.label + " · " + reading);
+    String spokenGuide = englishGuides() ? englishName : reading;
+    line.setContentDescription(spokenGuide.isEmpty() || spokenGuide.equals(app.label)
+        ? app.label : app.label + " · " + spokenGuide);
     if (pinned == null) {
       pressDrawerRow(line, () -> {
         if (editing) editApp(app);
@@ -5279,7 +5342,9 @@ public final class MainActivity extends Activity {
         meanings = {"Saved words", "Home", "Apps"};
     for (int i = 0; i < pages.length; i++) {
       final String p = pages[i];
-      TextView n = text(glyphs[i] + "  " + names[i], 14, fg);
+      String name = glyphs[i] + "  " + names[i];
+      String guide = englishGuides() ? meanings[i] : "";
+      TextView n = text(guide.isEmpty() ? name : englishGuideText(name, guide, muted), 14, fg);
       n.setContentDescription(names[i] + " · " + meanings[i]);
       n.setSingleLine();
       n.setSelected(page.equals(p) && !expanding);
@@ -6132,7 +6197,7 @@ public final class MainActivity extends Activity {
     // pinned footer on a small window or at large font sizes.
     labels[presets.length] = "Keep defaults";
     showConsole(dialogBuilder()
-        .setMessage("Set your starting reading aids. All content stays available.")
+        .setMessage("Choose help for Japanese menus. Reading content stays the same. You can switch anytime in Settings.")
         .setItems(labels, (d, index) ->
             finishFirstReadingPreset(index == presets.length ? null : presets[index])),
         "日本語のレベル · Japanese reading level");
@@ -6349,6 +6414,11 @@ public final class MainActivity extends Activity {
       panel.addView(text(annotate(word.example), 16, muted));
     }
     if (copyWord) addWordCopyActions(panel, k, r);
+    if (copyWord && !quickReview && word != null && !word.kana.isEmpty()) {
+      gap(panel, 8);
+      panel.addView(inspectableMenuButton("Renshuuに送る", "れんしゅうにおくる", "Send to Renshuu",
+          () -> startRenshuuExport(panel, word.kanji, word.kana)), lp(-1, -2));
+    }
     ScrollView box = new ScrollView(this);
     box.setFillViewport(true);
     box.addView(panel);
@@ -6377,6 +6447,133 @@ public final class MainActivity extends Activity {
       });
     }
     showConsole(dialog, word == null ? "ことばの案内" : "辞書");
+  }
+
+  private interface RenshuuWork<T> { T run() throws java.io.IOException, RenshuuClient.Failure; }
+
+  private <T> void runRenshuu(RenshuuWork<T> work,
+      java.util.function.Consumer<T> success, boolean sending) {
+    if (renshuuBusy) { toast("A Renshuu action is already in progress."); return; }
+    renshuuBusy = true;
+    renshuuIo.execute(() -> {
+      T result = null;
+      String error = null;
+      try {
+        result = work.run();
+      } catch (RenshuuClient.Failure failure) {
+        switch (failure.reason) {
+          case AUTH: case FORBIDDEN: error = "Check your Renshuu API key in Settings."; break;
+          case RATE_LIMITED: error = "Renshuu's API limit was reached. Try later."; break;
+          case NOT_FOUND: error = "That Renshuu destination is no longer available."; break;
+          case SEARCH_LIMIT: error = "Too many Renshuu matches to confirm the exact word."; break;
+          case UNKNOWN_WRITE: error = "Renshuu did not confirm the send. Check the destination before retrying."; break;
+          default: error = sending ? "Renshuu did not confirm the send. Check the destination before retrying."
+              : "Couldn't reach or read Renshuu."; break;
+        }
+      } catch (java.io.IOException failure) {
+        error = "Couldn't use the Renshuu key. Reconnect in Settings if this continues.";
+      } catch (RuntimeException failure) {
+        error = sending ? "Renshuu did not confirm the send. Check the destination before retrying."
+            : "Couldn't complete the Renshuu action.";
+      }
+      final T value = result;
+      final String message = error;
+      handler.post(() -> {
+        renshuuBusy = false;
+        if (!active || isDestroyed() || isFinishing()) return;
+        if (message != null) toast(message);
+        else success.accept(value);
+      });
+    });
+  }
+
+  private void showRenshuuSettings() {
+    EditText key = input("Renshuu API key");
+    key.setSaveEnabled(false);
+    key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+    key.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+        | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+    key.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        | android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+    key.setSingleLine(true);
+    key.setContentDescription("Renshuu API key");
+    showConsole(dialogBuilder().allowNested().setView(key)
+        .setMessage("Get a personal key in Renshuu → Tools → Renshuu API. Hikoboshi stores it on this device and connects only when you send a word.")
+        .setNegativeButton("Cancel", null)
+        .setNeutralButton("Disconnect", (d, which) -> {
+          key.setText("");
+          showConsole(dialogBuilder().allowNested()
+              .setMessage("Remove the Renshuu key from this device? Words already sent to Renshuu stay there.")
+              .setNegativeButton("Cancel", null).setPositiveButton("Remove key", (confirm, button) ->
+                  runRenshuu(() -> { new RenshuuKeyStore(this).clear(); return true; },
+                      done -> toast("Renshuu disconnected."), false)), "Disconnect Renshuu");
+        })
+        .validatePositiveButton(() -> {
+          if (RenshuuKeyStore.validToken(key.getText().toString().trim())) return true;
+          key.setError("Enter a valid Renshuu API key.");
+          return false;
+        })
+        .setPositiveButton("Save key", (d, which) -> {
+          String value = key.getText().toString().trim();
+          key.setText("");
+          runRenshuu(() -> { new RenshuuKeyStore(this).save(value); return true; },
+              done -> toast("Renshuu key saved on this device."), false);
+        }), "Renshuu連携 · Renshuu integration");
+  }
+
+  private static final class RenshuuPreview {
+    final RenshuuContract.Match match;
+    final List<RenshuuClient.Choice> destinations;
+    RenshuuPreview(RenshuuContract.Match match, List<RenshuuClient.Choice> destinations) {
+      this.match = match;
+      this.destinations = destinations;
+    }
+  }
+
+  private void startRenshuuExport(View opener, String spelling, String reading) {
+    runRenshuu(() -> {
+      String key = new RenshuuKeyStore(this).read();
+      if (key == null) return null;
+      RenshuuClient client = new RenshuuClient();
+      RenshuuContract.Match match = RenshuuContract.match(spelling, reading, client.search(key, spelling));
+      ArrayList<RenshuuClient.Choice> choices = new ArrayList<>();
+      if (match.status == RenshuuContract.Status.UNIQUE) {
+        choices.addAll(client.lists(key));
+        choices.addAll(client.schedules(key));
+      }
+      return new RenshuuPreview(match, choices);
+    }, preview -> {
+      if (!opener.isAttachedToWindow()) return;
+      if (preview == null) { showRenshuuSettings(); return; }
+      if (preview.match.status != RenshuuContract.Status.UNIQUE) {
+        toast(preview.match.status == RenshuuContract.Status.AMBIGUOUS
+            ? "Multiple exact Renshuu matches. Nothing was sent."
+            : "No Renshuu match for both spelling and reading. Nothing was sent.");
+        return;
+      }
+      if (preview.destinations.isEmpty()) { toast("No vocabulary lists or schedules in Renshuu."); return; }
+      CharSequence[] labels = new CharSequence[preview.destinations.size()];
+      for (int i = 0; i < labels.length; i++) {
+        RenshuuClient.Choice choice = preview.destinations.get(i);
+        labels[i] = (choice.destination.kind == RenshuuContract.Kind.LIST ? "List: " : "Schedule: ")
+            + choice.title;
+      }
+      showConsole(dialogBuilder().allowNested().setMessage(spelling + " · " + reading)
+          .setItems(labels, (dialog, index) -> {
+            RenshuuClient.Choice target = preview.destinations.get(index);
+            showConsole(dialogBuilder().allowNested()
+                .setMessage("Send " + spelling + " (" + reading + ") to " + labels[index] + "?")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Send word", (confirm, which) ->
+                    runRenshuu(() -> {
+                      String key = new RenshuuKeyStore(this).read();
+                      if (key == null) throw new java.io.IOException();
+                      return new RenshuuClient().export(key, preview.match.wordId, target.destination);
+                    }, status -> toast(status == RenshuuClient.ExportStatus.ALREADY_PRESENT
+                        ? "Already in that Renshuu destination." : "Sent to Renshuu."), true)),
+                "Confirm Renshuu export");
+          }).setNegativeButton("Cancel", null), "Choose a Renshuu destination");
+    }, false);
   }
 
   private void addWordCopyActions(LinearLayout panel, String spelling, String reading) {
@@ -8014,7 +8211,7 @@ public final class MainActivity extends Activity {
   }
 
   private void settingsGroupTitle(String japanese, String reading, String english) {
-    LinearLayout title = inspectSetting(label(japanese, reading, 16, accent, muted),
+    LinearLayout title = inspectSetting(label(japanese, reading, 16, accent, muted, english),
         japanese, reading, english);
     title.setAccessibilityHeading(true);
     body.addView(title, lp(-1, -2));
@@ -8077,6 +8274,14 @@ public final class MainActivity extends Activity {
         }
       }
       visible = rubyText;
+    }
+    if (englishGuides() && english != null && !english.equals(japanese)
+        && english.length() <= 160 && !english.isEmpty()) {
+      SpannableStringBuilder bilingual = new SpannableStringBuilder(english);
+      bilingual.setSpan(new android.text.style.RelativeSizeSpan(.87f), 0, bilingual.length(),
+          Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+      bilingual.append('\n').append(japanese);
+      visible = bilingual;
     }
     TextView caption = text(visible, size, color);
     if (english != null) inspectSetting(caption, japanese, reading, english);
@@ -8331,6 +8536,16 @@ public final class MainActivity extends Activity {
           put("language", "kanji");
           render();
         });
+    choice(
+        body,
+        "英語ガイド",
+        "えいごガイド",
+        "Keep Japanese headings and use short English hints instead of furigana. Stories and Reader text stay in Japanese.",
+        get("language", "ruby").equals("english"),
+        () -> {
+          put("language", "english");
+          render();
+        });
     gap(body, 18);
     settingsGroupTitle("あいさつ", "", "Greetings");
     toggle(body, "やさしいあいさつ", "", "Use simpler Japanese for greetings", "simpleGreeting", false);
@@ -8461,11 +8676,20 @@ public final class MainActivity extends Activity {
   private volatile boolean updateCancelDownload;
   private OfficialUpdates.Release nextUpdate;
   private String verifiedUpdate;
+  private boolean updateCacheCleanupQueued;
   private String updateMessageJa = "端末内のデータを残したまま更新できます。";
   private String updateMessageEn = "Official updates keep your words and settings.";
 
   private SharedPreferences updatePrefs() {
     return getSharedPreferences(UPDATE_PREFS, MODE_PRIVATE);
+  }
+
+  private void scheduleUpdateCacheCleanup() {
+    if (updateCacheCleanupQueued || updateIo.isShutdown()
+        || !UpdatePolicy.PACKAGE.equals(getPackageName())) return;
+    updateCacheCleanupQueued = true;
+    Context application = getApplicationContext();
+    updateIo.execute(() -> OfficialUpdates.cleanCache(application));
   }
 
   private void scheduleAppUpdateCheck() {
@@ -8511,6 +8735,8 @@ public final class MainActivity extends Activity {
       return;
     }
     updateBusy = true;
+    OfficialUpdates.Release previouslyOffered = nextUpdate;
+    String previouslyVerified = verifiedUpdate;
     local.edit().putLong("attempt", now).apply();
     if (manual) updateStatus("更新を確認中…", "Checking GitHub Releases…");
     updateIo.execute(() -> {
@@ -8526,15 +8752,21 @@ public final class MainActivity extends Activity {
         }
         OfficialUpdates.Release result = OfficialUpdates.check(installed.versionName,
             () -> !updateForeground || (!manual && !updateAutomatic));
+        boolean available = result != null && previouslyOffered != null
+            && result.version.equals(previouslyOffered.version)
+            && UpdateCache.stillVerified(UpdateFileProvider.directory(this), previouslyVerified,
+                result.sha256, result.size);
         local.edit().putLong("success", System.currentTimeMillis()).apply();
         handler.post(() -> {
           updateBusy = false;
+          boolean keepVerified = available && previouslyVerified.equals(verifiedUpdate);
           nextUpdate = result;
-          verifiedUpdate = null;
+          if (!keepVerified) verifiedUpdate = null;
           if (result == null) {
             if (manual || updateSettingsVisible()) updateStatus("最新版を使用中です。", "You’re up to date.");
           } else {
-            updateStatus("更新できます： " + result.version, "Version " + result.version + " is available.");
+            if (keepVerified) updateStatus("検証が完了しました。", "Verified. Tap Install to continue.");
+            else updateStatus("更新できます： " + result.version, "Version " + result.version + " is available.");
             if (!manual && updateForeground && updateAutomatic && !updateSettingsVisible()
                 && !result.version.equals(local.getString("announced", ""))) {
               local.edit().putString("announced", result.version).apply();
@@ -8575,7 +8807,7 @@ public final class MainActivity extends Activity {
           if (enabled) scheduleAppUpdateCheck();
           else handler.removeCallbacks(updateOnOpen);
         });
-    body.addView(inspectSetting(label(updateMessageJa, "", 13, muted, muted),
+    body.addView(inspectSetting(label(updateMessageJa, "", 13, muted, muted, updateMessageEn),
         updateMessageJa, "", updateMessageEn), lp(-1, -2));
     if (updateDownloading) {
       body.addView(settingsButton("ダウンロードを中止", "ダウンロードをちゅうし",
@@ -8789,6 +9021,9 @@ public final class MainActivity extends Activity {
           else explanation.setPositiveButton("閉じる · Close", null);
           showConsole(explanation, "AnkiDroid");
         });
+    permissionRow(card, "練", "Renshuu連携", "れんしゅうれんけい",
+        "Optional. Send individually confirmed vocabulary to a Renshuu list or schedule.",
+        "任意", this::showRenshuuSettings);
     permissionRow(card, "再", "再生の通知アクセス", "さいせいのつうちアクセス",
         "Playback notification access. Open Playback settings to review or change this optional access.",
         notificationAccess() ? "許可済み" : "未許可・任意", () -> openSettingsTopic(5));
@@ -8866,7 +9101,7 @@ public final class MainActivity extends Activity {
   }
 
   private void settingsLabel(String k, String r, String meaning) {
-    LinearLayout title = inspectSetting(label(k, r, 17), k, r, meaning);
+    LinearLayout title = inspectSetting(label(k, r, 17, meaning), k, r, meaning);
     body.addView(title, lp(-1, -2));
   }
 
@@ -8900,7 +9135,7 @@ public final class MainActivity extends Activity {
     line.setBackground(controlSurface(plate));
     line.setPadding(dp(12), dp(8), dp(12), dp(8));
     if (page.equals("settings")) line.setMinimumHeight(dp(54));
-    line.addView(label(k, r, 16, ink, readingInk), new LinearLayout.LayoutParams(0, -2, 1));
+    line.addView(label(k, r, 16, ink, readingInk, meaning), new LinearLayout.LayoutParams(0, -2, 1));
     TextView check = text(checked ? "●" : "○", 18, markerColor);
     check.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
     line.addView(check, lp(24, 32));
@@ -8932,7 +9167,7 @@ public final class MainActivity extends Activity {
     LinearLayout line = row();
     line.setMinimumHeight(dp(56));
     line.setPaddingRelative(dp(11), dp(5), dp(3), dp(5));
-    line.addView(label(k, r, 16), new LinearLayout.LayoutParams(0, -2, 1));
+    line.addView(label(k, r, 16, meaning), new LinearLayout.LayoutParams(0, -2, 1));
     Switch sw = new Switch(this);
     sw.setHapticFeedbackEnabled(false);
     applyUiTypeface(sw);
@@ -8971,6 +9206,7 @@ public final class MainActivity extends Activity {
     favoritesShine.setEnabled(animate && page.equals("home") && !expanding);
     if (clock != null) clock.setColonPulseEnabled(animate);
     if (dailyTrain != null) dailyTrain.setMotionEnabled(animate);
+    if (greet != null) greet.setAmbientActive(animate && page.equals("home"));
     updateMediaVisualizer();
     updateMediaWave();
     syncDisplayRefresh();

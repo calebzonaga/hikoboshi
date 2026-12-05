@@ -260,6 +260,36 @@ final class AppNames {
     return false;
   }
 
+  /** Optional, curated icon art. Exact package matches never rename or reindex an app. */
+  static String knownKanjiIcon(String packageName) {
+    if (packageName == null) return "";
+    switch (packageName) {
+      case "com.Ringotan":
+        return "書"; // Kanji handwriting.
+      case "com.lagradost.cloudstream3":
+      case "com.lagradost.cloudstream3.prerelease":
+        return "流"; // Streaming.
+      case "com.brave.browser":
+      case "com.brave.browser_beta":
+      case "com.brave.browser_nightly":
+        return "勇"; // Brave.
+      case "com.zarz.mornye":
+        return "響"; // Resonance.
+      case "com.sec.android.app.myfiles":
+      case "com.google.android.apps.nbu.files":
+      case "com.google.android.documentsui":
+      case "com.android.documentsui":
+        return "文"; // Files and documents.
+      default:
+        return "";
+    }
+  }
+
+  static String drawerIcon(String packageName, String label, String kanaInitial) {
+    String icon = knownKanjiIcon(packageName);
+    return icon.isEmpty() ? drawerInitial(label, kanaInitial) : icon;
+  }
+
   // Kanji is a meaningful part of a native label, not a reading to turn into katakana.
   static String drawerInitial(String label, String kanaInitial) {
     String title = safeLabel(label);

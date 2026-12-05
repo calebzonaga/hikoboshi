@@ -43,7 +43,31 @@ public final class AppNamesRegression {
     check("カ", AppNames.indexInitial("Google フォト", AppNames.appReading("Google フォト", "カスタム")));
     check("ワ", AppNames.indexInitial("1Password", AppNames.appReading("1Password", "")));
     check("ド", AppNames.indexInitial("ドロップボックス", ""));
-    System.out.println("40 drawer locale, exact reading, index, and Favorites glyph checks passed");
+    checkKnownIcon("com.Ringotan", "リングタン", "リ", "書");
+    checkKnownIcon("com.lagradost.cloudstream3", "CloudStream", "ク", "流");
+    checkKnownIcon("com.lagradost.cloudstream3.prerelease", "CloudStream Beta", "ク", "流");
+    checkKnownIcon("com.brave.browser", "ブレイブ", "ブ", "勇");
+    checkKnownIcon("com.brave.browser_beta", "Brave Beta", "ブ", "勇");
+    checkKnownIcon("com.brave.browser_nightly", "Brave Nightly", "ブ", "勇");
+    checkKnownIcon("com.zarz.mornye", "Mornye", "モ", "響");
+    checkKnownIcon("com.sec.android.app.myfiles", "マイファイル", "マ", "文");
+    checkKnownIcon("com.google.android.apps.nbu.files", "Files by Google", "フ", "文");
+    checkKnownIcon("com.google.android.documentsui", "ファイル", "フ", "文");
+    checkKnownIcon("com.android.documentsui", "ファイル", "フ", "文");
+    check("", AppNames.knownKanjiIcon(null));
+    check("", AppNames.knownKanjiIcon("com.brave.browser.unofficial"));
+    check("", AppNames.knownKanjiIcon("com.lagradost.cloudstream3.clone"));
+    check("", AppNames.knownKanjiIcon("com.example.mornye"));
+    check("フ", AppNames.drawerIcon("com.example.files", "Files", "フ"));
+    check("文", AppNames.drawerIcon("com.example.viewer", "文書", "ブ"));
+    check("別", AppNames.favoriteGlyph("別", "リングタン", "リ"));
+    System.out.println("Drawer locale, exact reading, index and curated app icon checks passed");
+  }
+
+  private static void checkKnownIcon(String packageName, String label, String kana, String glyph) {
+    check(glyph, AppNames.knownKanjiIcon(packageName));
+    check(glyph, AppNames.drawerIcon(packageName, label, kana));
+    check(glyph, AppNames.favoriteGlyph(AppNames.knownKanjiIcon(packageName), label, kana));
   }
 
   private static void check(String expected, String actual) {
