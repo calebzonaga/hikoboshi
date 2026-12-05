@@ -4076,7 +4076,7 @@ public final class MainActivity extends Activity {
 
   private AppEntry localizeApp(ResolveInfo ri, String p, ComponentName component, String raw,
       CatalogLocaleResources<Context, Resources, PackageManager.NameNotFoundException> localeResources) {
-      String name = "", glyph = "";
+      String name = "", glyph = AppNames.knownKanjiIcon(p);
       String english = localizedAppLabel(ri, Locale.US, appEn, raw, localeResources);
       String japanese = localizedAppLabel(ri, Locale.JAPAN, appJa, name, localeResources);
       switch (p) {
@@ -4149,7 +4149,6 @@ public final class MainActivity extends Activity {
         case "com.google.android.documentsui":
         case "com.android.documentsui":
           name = "ファイル";
-          glyph = "文";
           break;
         case "com.samsung.android.calendar":
         case "com.google.android.calendar":
@@ -4244,7 +4243,7 @@ public final class MainActivity extends Activity {
   }
 
   private String drawerGlyph(AppEntry app) {
-    return AppNames.drawerInitial(app.label, app.katakanaGlyph);
+    return AppNames.drawerIcon(app.pkg, app.label, app.katakanaGlyph);
   }
 
   private AppIconPalette.Face appKeyColors(int color) {
