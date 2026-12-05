@@ -1,6 +1,7 @@
 package dev.kotoba.launcher;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 public final class MediaDockStatusTest {
@@ -39,7 +40,61 @@ public final class MediaDockStatusTest {
         || MediaDockStatus.redrawControls(false, 0, 0L, false, 5, 7L)) {
       throw new AssertionError("Only position-only reports may bypass full dock refresh");
     }
+    selection();
     System.out.println("Media dock status passed; 120 position-only events need no full refresh.");
+  }
+
+  private static void selection() {
+    if (MediaDockStatus.selectSession(null, Sample::read) != null
+        || MediaDockStatus.selectSession(List.of(), Sample::read) != null) {
+      throw new AssertionError("Missing session list must clear the selection");
+    }
+
+    Sample playing = new Sample(MediaDockStatus.PLAYING);
+    Sample laterPlaying = new Sample(MediaDockStatus.PLAYING);
+    eq(playing, MediaDockStatus.selectSession(List.of(playing, laterPlaying), Sample::read));
+    eq(1, playing.reads);
+    eq(0, laterPlaying.reads);
+
+    Sample paused = new Sample(MediaDockStatus.PAUSED);
+    Sample buffering = new Sample(MediaDockStatus.BUFFERING);
+    Sample unknown = new Sample(MediaDockStatus.UNKNOWN);
+    Sample error = new Sample(MediaDockStatus.ERROR);
+    eq(laterPlaying, MediaDockStatus.selectSession(
+        List.of(paused, unknown, buffering, laterPlaying, error), Sample::read));
+    eq(1, paused.reads);
+    eq(1, unknown.reads);
+    eq(1, buffering.reads);
+    eq(1, laterPlaying.reads);
+    eq(0, error.reads);
+
+    // Paused and buffering have equal priority: keep whichever Android listed first.
+    Sample firstBuffering = new Sample(MediaDockStatus.BUFFERING);
+    Sample nextPaused = new Sample(MediaDockStatus.PAUSED);
+    eq(firstBuffering, MediaDockStatus.selectSession(
+        List.of(error, firstBuffering, nextPaused), Sample::read));
+    eq(1, error.reads);
+    eq(1, firstBuffering.reads);
+    eq(1, nextPaused.reads);
+
+    Sample connecting = new Sample(MediaDockStatus.CONNECTING);
+    Sample stopped = new Sample(MediaDockStatus.STOPPED);
+    eq(connecting, MediaDockStatus.selectSession(List.of(connecting, stopped), Sample::read));
+    eq(1, connecting.reads);
+    eq(1, stopped.reads);
+    System.out.println("Media session selection passed; first controller sampled once, not twice.");
+  }
+
+  private static final class Sample {
+    private final MediaDockStatus state;
+    private int reads;
+
+    Sample(MediaDockStatus state) { this.state = state; }
+
+    MediaDockStatus read() {
+      if (++reads != 1) throw new AssertionError("Controller sampled more than once");
+      return state;
+    }
   }
 
   private static void eq(Object want, Object got) {
