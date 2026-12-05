@@ -39,11 +39,12 @@ def dictionaryParts = rootProject.layout.projectDirectory.dir('dictionary')
 def dictionaryScript = rootProject.layout.projectDirectory.file('scripts/assemble_dictionary.py')
 def dictionaryAssets = layout.buildDirectory.dir('generated/hikoboshi/dictionary')
 def dictionaryDb = dictionaryAssets.map { it.file('jmdict-v1.db') }
+def dictionaryDailyIndex = dictionaryAssets.map { it.file('daily-word-index.bin') }
 def assembleDictionary = tasks.register('assembleDictionary', Exec) {
     inputs.dir(dictionaryParts)
     inputs.file(dictionaryScript)
-    outputs.file(dictionaryDb)
-    commandLine 'python3', dictionaryScript.asFile, dictionaryDb.get().asFile
+    outputs.files(dictionaryDb, dictionaryDailyIndex)
+    commandLine 'python3', dictionaryScript.asFile, dictionaryDb.get().asFile, dictionaryDailyIndex.get().asFile
 }
 android.sourceSets.main.assets.srcDir(dictionaryAssets)
 tasks.configureEach {

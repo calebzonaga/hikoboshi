@@ -1,3 +1,4 @@
 <resources>
     <item name="home_search_action" type="id"/>
+    <item name="daily_next_word_action" type="id"/>
 </resources>

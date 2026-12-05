@@ -1,5 +1,6 @@
 0.2.30
 • Home has 52 new greetings. The line scrolls like a station board, pauses for readability, and stays still with reduced motion. Tap for another greeting or hold for its translation.
+• Word of the Day draws from the full offline dictionary. Tap to Examine, double-tap for another word, or hold to Examine as before.
 • English Guides is an optional reading style. It keeps Japanese labels and adds compact English hints instead of furigana without changing stories or pasted Japanese text.
 • Remap all four Home quick actions under Settings → Home layout. Choose a built-in action or an installed app, and reset each tile independently.
 • Ringotan, CloudStream Beta, Brave, Mornye, and Files have curated kanji icons. Apps Android identifies as games get individual kanji icons, without replacing your custom Home icons.
