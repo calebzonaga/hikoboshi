@@ -199,8 +199,7 @@ final class OfficialUpdates {
 
   private static String downloadLocked(Context context, Release release, BooleanSupplier cancelled)
       throws IOException {
-    String sha = release.sha256;
-    if (sha == null) sha = checksum(small(release.checksums, false, SUM_MAX, cancelled), release.version);
+    String sha = releaseDigest(release, cancelled);
     File target = UpdateFileProvider.file(context, sha);
     File directory = target.getParentFile();
     if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("Update storage unavailable");
@@ -233,6 +232,22 @@ final class OfficialUpdates {
       }
     } finally {
       temp.delete();
+    }
+  }
+
+  static String releaseDigest(Release release, BooleanSupplier cancelled) throws IOException {
+    return release.sha256 != null ? release.sha256
+        : checksum(small(release.checksums, false, SUM_MAX, cancelled), release.version);
+  }
+
+  static boolean reverify(Context context, VerifiedUpdateTicket ticket, BooleanSupplier cancelled)
+      throws IOException {
+    synchronized (CACHE_LOCK) {
+      cancellation(cancelled);
+      boolean valid = ticket.verify(UpdateFileProvider.file(context, ticket.digest),
+          file -> hashFile(file, cancelled), file -> verifyArchive(context, file, ticket.tag.version));
+      cancellation(cancelled);
+      return valid;
     }
   }
 

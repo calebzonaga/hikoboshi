@@ -1,4 +1,4 @@
-0.2.42
+0.2.43
 
-• Reader lookups work the same way before and after you turn furigana off.
-• The Home media dock skips waveform redraws while the full player covers it and catches up when you return.
+• If Hikoboshi closes after downloading an update, it can now verify the saved file offline and show Install again.
+• The updater identifies the saved version and its release track. Android still asks before installing.
