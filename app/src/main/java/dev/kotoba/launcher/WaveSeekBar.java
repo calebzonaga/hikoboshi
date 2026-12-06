@@ -17,10 +17,11 @@ import android.widget.SeekBar;
 final class WaveSeekBar extends SeekBar {
   private static final int WAVE_COLUMNS = 12;
   private static final float TAU = (float) (2.0 * Math.PI);
-  private final Paint paint = new Paint();
+  private Paint[] waveStrokes;
+  private boolean strokesEnabled;
   private final Path wave = new Path();
   private final float[] samples = new float[WAVE_COLUMNS];
-  private final float density;
+  private final int pixel;
   private final int accent;
   private final boolean pixelStyle;
   private ColorStateList straightTint;
@@ -49,11 +50,7 @@ final class WaveSeekBar extends SeekBar {
     super(context);
     this.accent = accent;
     this.pixelStyle = pixelStyle;
-    density = getResources().getDisplayMetrics().density;
-    paint.setStyle(Paint.Style.STROKE);
-    paint.setStrokeCap(Paint.Cap.BUTT);
-    paint.setStrokeJoin(pixelStyle ? Paint.Join.MITER : Paint.Join.ROUND);
-    paint.setAntiAlias(!pixelStyle);
+    pixel = Math.max(1, Math.round(2f * getResources().getDisplayMetrics().density));
   }
 
   void setWaveState(boolean enabled, boolean animate) {
@@ -151,7 +148,6 @@ final class WaveSeekBar extends SeekBar {
       return;
     }
 
-    int pixel = Math.max(1, Math.round(2f * density));
     float y = pixelStyle ? Math.round(center - .5f * pixel) + .5f * pixel : center;
     float amplitude = Math.min(1.7f * pixel, Math.max(0f, 0.5f * (getHeight()
         - getPaddingTop() - getPaddingBottom()) - 2.5f * pixel));
@@ -160,14 +156,8 @@ final class WaveSeekBar extends SeekBar {
     int save = canvas.save();
     // Keep the halo on the played side and put the circle back above the joint.
     canvas.clipRect(Math.min(start, end), 0, Math.max(start, end), getHeight());
-    paint.setColor(accent);
-    int baseAlpha = Color.alpha(accent);
-    float opacity = isEnabled() ? 1f : .45f;
-    for (int halo = 0; halo < 3; halo++) {
-      paint.setStrokeWidth((halo == 0 ? 5f : halo == 1 ? 3f : 1f) * pixel);
-      paint.setAlpha(Math.round(baseAlpha * opacity * (halo == 0 ? .09f : halo == 1 ? .22f : 1f)));
-      canvas.drawPath(wave, paint);
-    }
+    if (waveStrokes == null || strokesEnabled != isEnabled()) prepareWaveStrokes(isEnabled());
+    for (Paint stroke : waveStrokes) canvas.drawPath(wave, stroke);
     if (hasThumb) {
       // super drew the native thumb before the overlay. Repaint only its overlap with the
       // connector so the tip stays round; the unplayed side keeps its native drawing.
@@ -180,6 +170,27 @@ final class WaveSeekBar extends SeekBar {
         ? AmbientCadence.pixelWaveCanMove(length, pixel, amplitude) : amplitude > 0f;
     if (shouldAnimate() && visibleMotion) scheduleTick();
     else stopTicks();
+  }
+
+  private void prepareWaveStrokes(boolean enabled) {
+    if (waveStrokes == null) {
+      waveStrokes = new Paint[3];
+      for (int pass = 0; pass < waveStrokes.length; pass++) {
+        Paint stroke = new Paint();
+        stroke.setStyle(Paint.Style.STROKE);
+        stroke.setStrokeCap(Paint.Cap.BUTT);
+        stroke.setStrokeJoin(pixelStyle ? Paint.Join.MITER : Paint.Join.ROUND);
+        stroke.setAntiAlias(!pixelStyle);
+        stroke.setColor(accent);
+        stroke.setStrokeWidth((pass == 0 ? 5f : pass == 1 ? 3f : 1f) * pixel);
+        waveStrokes[pass] = stroke;
+      }
+    }
+    strokesEnabled = enabled;
+    int baseAlpha = Color.alpha(accent);
+    float opacity = enabled ? 1f : .45f;
+    for (int pass = 0; pass < waveStrokes.length; pass++)
+      waveStrokes[pass].setAlpha(Math.round(baseAlpha * opacity * (pass == 0 ? .09f : pass == 1 ? .22f : 1f)));
   }
 
   private void updatePath(float start, float direction, float length, float end,

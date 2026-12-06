@@ -23,7 +23,33 @@ public final class PixelShellGeometryTest {
         "inner fractional bounds retained");
     List<float[]> flat = stepped(0, 0, 780, 360, 0, 0, 780, 0, 780, 360, 0, 360, 0, 0);
     check(flat.size() == 5, "large rectangles add no points");
+    repeatedGeometry();
     System.out.println("Pixel shell geometry: stepped corners, flat edges, and fractional bounds passed.");
+  }
+
+  private static void repeatedGeometry() {
+    PixelShellGeometry.Contours<Object> cache = new PixelShellGeometry.Contours<>(4);
+    int builds = 0;
+    for (int frame = 0; frame < 100; frame++) {
+      for (int shape = 0; shape < 4; shape++) {
+        PixelShellGeometry.ContourKey key = new PixelShellGeometry.ContourKey(shape, 0, 0, 100, 48, 10);
+        if (cache.get(key) == null) {
+          cache.put(key, new Object());
+          builds++;
+        }
+      }
+    }
+    check(builds == 4, "400 equal-size requests require only four traces");
+    PixelShellGeometry.ContourKey recent = new PixelShellGeometry.ContourKey(0, 0, 0, 100, 48, 10);
+    Object path = cache.get(recent);
+    PixelShellGeometry.ContourKey shifted = new PixelShellGeometry.ContourKey(0, .25f, 0, 100.25f, 48, 10);
+    check(cache.get(shifted) == null, "fractional positions must not alias");
+    cache.put(shifted, new Object());
+    check(cache.size() == 4 && cache.get(recent) == path, "least recently used contour is evicted");
+    check(cache.get(new PixelShellGeometry.ContourKey(1, 0, 0, 100, 48, 10)) == null,
+        "older existing shape was evicted");
+    check(cache.get(new PixelShellGeometry.ContourKey(0, 0, 0, 100, 48, 9.99f)) == null,
+        "bevel/radius strokes do not alias");
   }
 
   private static List<float[]> stepped(float l, float t, float r, float b, float... points) {

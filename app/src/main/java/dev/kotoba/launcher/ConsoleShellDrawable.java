@@ -19,6 +19,16 @@ import android.os.Build;
 final class ConsoleShellDrawable extends Drawable {
   private enum Shape { BOWED, CHAMFERED, CAPSULE, ROUNDED }
 
+  // Geometry repeats across buttons, app tiles and recreated pages, even when tint changes.
+  // The cap evicts transient sizes after rotation; no bitmap or per-view color lives here.
+  private static final PixelShellGeometry.Contours<CachedContour> PIXEL_CONTOURS =
+      new PixelShellGeometry.Contours<>(96);
+
+  private static final class CachedContour {
+    final Path outline, pixels;
+    CachedContour(Path outline, Path pixels) { this.outline = outline; this.pixels = pixels; }
+  }
+
   private final Shape shape;
   private final float cornerPx, bevelPx;
   private final int topColor, bottomColor, edgeColor;
@@ -36,7 +46,7 @@ final class ConsoleShellDrawable extends Drawable {
   private final RectF shell = new RectF(), center = new RectF();
   private final Path outer = new Path(), inner = new Path();
   private boolean ready, hasBevel, pixelEdges;
-  private Path smoothOuter, smoothScratch, transparentRim;
+  private Path smoothOuter, transparentRim;
   private int alpha = 255;
 
   static ConsoleShellDrawable bowed(float radiusPx, float bevelPx, int top, int bottom, int edge) {
@@ -203,21 +213,34 @@ final class ConsoleShellDrawable extends Drawable {
       createSmoothShape(path, r, corner);
       return;
     }
-    // Keep the unstepped outer path for the platform's convex outline/shadow. The
-    // visible faces, inner clipping and neon contour use the cached one-pixel steps.
-    Path smooth;
-    if (path == outer) {
-      if (smoothOuter == null) smoothOuter = new Path();
-      smooth = smoothOuter;
-    } else {
-      if (smoothScratch == null) smoothScratch = new Path();
-      smooth = smoothScratch;
+    float effectiveCorner = shape == Shape.CAPSULE ? 0f
+        : Math.min(corner, Math.min(r.width(), r.height()) * .38f);
+    if (shape != Shape.CAPSULE && effectiveCorner < .5f) {
+      path.addRect(r, Path.Direction.CW);
+      if (path == outer) smoothOuter = outer;
+      return;
     }
-    smooth.rewind();
-    createSmoothShape(smooth, r, corner);
-    PixelShellGeometry.trace(smooth.approximate(.20f), r.left, r.top, r.right, r.bottom,
-        path::moveTo, path::lineTo);
-    path.close();
+    PixelShellGeometry.ContourKey key = new PixelShellGeometry.ContourKey(
+        shape.ordinal(), r.left, r.top, r.right, r.bottom, effectiveCorner);
+    CachedContour cached;
+    synchronized (PIXEL_CONTOURS) {
+      cached = PIXEL_CONTOURS.get(key);
+    }
+    if (cached == null) {
+      Path smooth = new Path(), stepped = new Path();
+      createSmoothShape(smooth, r, effectiveCorner);
+      PixelShellGeometry.trace(smooth.approximate(.20f), r.left, r.top, r.right, r.bottom,
+          stepped::moveTo, stepped::lineTo);
+      stepped.close();
+      cached = new CachedContour(smooth, stepped);
+      synchronized (PIXEL_CONTOURS) {
+        PIXEL_CONTOURS.put(key, cached);
+      }
+    }
+    // Path.set shares native geometry copy-on-write; only the drawable's own path
+    // can be rewound. Keep the original smooth convex outline for Android 10.
+    path.set(cached.pixels);
+    if (path == outer) smoothOuter = cached.outline;
   }
 
   private void createSmoothShape(Path path, RectF r, float corner) {

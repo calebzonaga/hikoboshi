@@ -59,7 +59,7 @@ public final class MainActivity extends Activity {
     handler.removeCallbacks(closeIdleDictionary);
     handler.postDelayed(closeIdleDictionary, millis);
   }
-  private boolean appsLoaded, appReceiverRegistered, soundInitialized, degraded;
+  private boolean appsLoaded, appReceiverRegistered, degraded;
   private boolean appCatalogVerified, appCatalogFailed;
   private boolean appCatalogUiDirty, invalidateAppLabelsOnResume;
   private final CatalogScanGate appScans = new CatalogScanGate();
@@ -214,7 +214,10 @@ public final class MainActivity extends Activity {
   private boolean compactFavorites, landscapeFavorites;
   private String lastGreeting = "";
   private ZonedDateTime lastTime;
-  private UiSounds uiSounds;
+  private final java.util.concurrent.ThreadPoolExecutor soundIo = IdleWorker.serial("Hikoboshi-audio", 2_000L);
+  private final UiSoundLane uiAudio = new UiSoundLane(this::dispatchUiAudio,
+      () -> new UiSounds(this, this::dispatchUiAudio),
+      failure -> android.util.Log.w(LOG_TAG, "Sound effects unavailable", failure));
   private final ActionFeedback pressFeedback = new ActionFeedback();
   private static final String LAUNCHER_HAPTICS = "launcherHaptics";
   private static final String HAPTIC_STRENGTH = "hapticStrength";
@@ -284,6 +287,7 @@ public final class MainActivity extends Activity {
   private static final class AppEntry {
     String label, kana, glyph, pkg, customReading, iconOverride, katakanaGlyph;
     String gameGlyph = "";
+    String drawerGlyph = "", drawerEnglishGuide = "";
     String displayReading = "";
     String searchableReading = "";
     String originalName;
@@ -556,7 +560,7 @@ public final class MainActivity extends Activity {
     // The drawer projection holds only primitive catalog indices, not views or resource tables.
     // Grace periods preserve rapid app switches and let the launch cue finish.
     if (dictionaryWarm) keepDictionaryWarmFor(5_000L);
-    if (uiSounds != null) {
+    if (uiAudio.requested()) {
       handler.removeCallbacks(releaseIdleSounds);
       handler.postDelayed(releaseIdleSounds, 15_000L);
     }
@@ -573,6 +577,7 @@ public final class MainActivity extends Activity {
     handler.removeCallbacksAndMessages(null);
     if (appReceiverRegistered) optionalStartup("Unregister app listener", () -> unregisterReceiver(appChange));
     releaseUiSounds();
+    soundIo.shutdown(); // Let the queued worker-owned release finish.
     appIo.shutdownNow();
     coverIo.shutdownNow();
     weatherIo.shutdownNow();
@@ -5469,6 +5474,14 @@ public final class MainActivity extends Activity {
         if (found == null || !appScans.canContinue(generation)) return;
         changed = !sameAppCatalog(before, found);
         exact = (changed || firstLoad) ? buildExactAppSearchIndex(found) : null;
+        if (changed || firstLoad) for (AppEntry app : found) {
+          if (!appScans.canContinue(generation)) return;
+          // These strings depend on the immutable catalog entry, not the current theme
+          // or language setting. Do normalization once on the catalog worker.
+          app.drawerGlyph = app.gameGlyph.isEmpty()
+              ? AppNames.drawerIcon(app.pkg, app.label, app.katakanaGlyph) : app.gameGlyph;
+          app.drawerEnglishGuide = EnglishGuide.caption(app.label, app.originalName);
+        }
         projection = (changed || firstLoad) ? DrawerCatalogProjection.build(found,
             app -> AppDrawerIndex.sectionFor(app.pkg, app.customReading, app.displayReading,
                 app.label, app.katakanaGlyph),
@@ -5767,11 +5780,6 @@ public final class MainActivity extends Activity {
     return AppIconPalette.accent(app.pkg);
   }
 
-  private String drawerGlyph(AppEntry app) {
-    if (!app.gameGlyph.isEmpty()) return app.gameGlyph;
-    return AppNames.drawerIcon(app.pkg, app.label, app.katakanaGlyph);
-  }
-
   private AppIconPalette.Face appKeyColors(int color) {
     AppIconPalette.Face colors = appKeyPalette.get(color);
     if (colors == null) {
@@ -5978,7 +5986,7 @@ public final class MainActivity extends Activity {
     boolean drawer = page.equals("apps");
     View v =
         tile(
-            drawer ? drawerGlyph(a) : a.glyph,
+            drawer ? a.drawerGlyph : a.glyph,
             a.label,
             appReading(a),
             drawer ? appColor(a) : accent,
@@ -6011,7 +6019,7 @@ public final class MainActivity extends Activity {
       caption.addView(guide, lp(-1, -2));
       caption.setContentDescription(a.label + " · " + reading);
     } else caption = label(a.label, reading, 17);
-    View key = iconKey(drawerGlyph(a), accent, 23);
+    View key = iconKey(a.drawerGlyph, accent, 23);
     LinearLayout app = actionRow(l, key, a.label, reading, a.kana, () -> {
       if (editing) editApp(a);
       else launch(a);
@@ -6273,7 +6281,9 @@ public final class MainActivity extends Activity {
     boolean festival = !pickingShortcuts && festivalLandscapeDrawer(config);
     boolean paired = festival && DrawerRowStyle.canPairInLandscape(
         config.screenWidthDp, drawerHorizontalInsetsDp(), config.fontScale);
-    DrawerRowStyle style = new DrawerRowStyle(get("language", "ruby"), motion(), config.fontScale);
+    String language = get("language", "ruby");
+    DrawerRowStyle style = new DrawerRowStyle(language, motion(), config.fontScale);
+    boolean english = EnglishGuide.MODE.equals(language);
     DrawerFacePool<Drawable> iconFaces = new DrawerFacePool<>(this::createDrawerIconFace);
     int dividerColor = oledBlack ? NightPalette.oledDivider(edge) : blend(edge, bg, .55f);
     int dividerHeight = dp(1);
@@ -6300,10 +6310,10 @@ public final class MainActivity extends Activity {
           for (int i = start; i < end;) {
             DrawerPair pair = new DrawerPair();
             AppEntry left = apps.get(drawerApps.catalogIndex(i++));
-            drawerEntry(pair, left, appReading(left), pinned, style, iconFaces);
+            drawerEntry(pair, left, pinned, style, english, iconFaces);
             if (i < end) {
               AppEntry right = apps.get(drawerApps.catalogIndex(i++));
-              drawerEntry(pair, right, appReading(right), pinned, style, iconFaces);
+              drawerEntry(pair, right, pinned, style, english, iconFaces);
             } else {
               Space spacer = new Space(this);
               spacer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -6313,7 +6323,7 @@ public final class MainActivity extends Activity {
           }
         } else for (int i = start; i < end; i++) {
           AppEntry app = apps.get(drawerApps.catalogIndex(i));
-          drawerEntry(rows, app, appReading(app), pinned, style, iconFaces);
+          drawerEntry(rows, app, pinned, style, english, iconFaces);
         }
         body.addView(rows, lp(-1, -2));
       }
@@ -6420,12 +6430,13 @@ public final class MainActivity extends Activity {
     }
   }
 
-  private void drawerEntry(LinearLayout rows, AppEntry app, String reading, Set<String> pinned,
-      DrawerRowStyle style, DrawerFacePool<Drawable> iconFaces) {
+  private void drawerEntry(LinearLayout rows, AppEntry app, Set<String> pinned,
+      DrawerRowStyle style, boolean english, DrawerFacePool<Drawable> iconFaces) {
+    String reading = appReading(app);
     LinearLayout line = row();
     line.setPadding(dp(6), 0, dp(7), 0);
     int color = appColor(app);
-    View glyph = iconKey(drawerGlyph(app), color, 25);
+    View glyph = iconKey(app.drawerGlyph, color, 25);
     glyph.setBackground(new SharedDrawerIconFace(iconFaces.get(color)));
     setAppKeyInk(glyph, appKeyColors(color).ink);
     glyph.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -6434,7 +6445,7 @@ public final class MainActivity extends Activity {
     display.setSingleLine();
     display.setEllipsize(TextUtils.TruncateAt.END);
     View title = display;
-    String englishName = englishGuides() ? EnglishGuide.caption(app.label, app.originalName) : "";
+    String englishName = english ? app.drawerEnglishGuide : "";
     if (!englishName.isEmpty() || style.showReading(app.label, reading)) {
       LinearLayout name = col();
       name.setGravity(Gravity.CENTER_VERTICAL);
@@ -6460,7 +6471,7 @@ public final class MainActivity extends Activity {
       mark.setGravity(Gravity.CENTER);
       line.addView(mark, lp(20, -1));
     }
-    String spokenGuide = englishGuides() ? englishName : reading;
+    String spokenGuide = english ? englishName : reading;
     line.setContentDescription(spokenGuide.isEmpty() || spokenGuide.equals(app.label)
         ? app.label : app.label + " · " + spokenGuide);
     if (pinned == null) {
@@ -7726,18 +7737,18 @@ public final class MainActivity extends Activity {
     }
   }
 
-  private void releaseUiSounds() {
-    handler.removeCallbacks(releaseIdleSounds);
-    UiSounds retired = uiSounds;
-    uiSounds = null;
-    soundInitialized = false;
-    if (retired != null) optionalStartup("Close sounds", retired::close);
+  private void dispatchUiAudio(Runnable task) {
+    if (soundIo.isShutdown()) return;
+    try {
+      soundIo.execute(task);
+    } catch (java.util.concurrent.RejectedExecutionException stopped) {
+      // Android can deliver a final playback completion as the activity shuts down.
+    }
   }
 
-  private void ensureUiSounds() {
-    if (soundInitialized || isDestroyed()) return;
-    soundInitialized = true;
-    optionalStartup("Sound effects", () -> uiSounds = new UiSounds(this));
+  private void releaseUiSounds() {
+    handler.removeCallbacks(releaseIdleSounds);
+    uiAudio.release();
   }
 
   private void cancelLauncherHaptics() {
@@ -7779,9 +7790,7 @@ public final class MainActivity extends Activity {
     if (name == null || name.isEmpty() || !flag("sounds", true)) return;
     int volume = Math.max(0, Math.min(100, integer("volume", 65)));
     if (volume == 0) return;
-    ensureUiSounds();
-    if (uiSounds != null)
-      optionalStartup("Play cue", () -> uiSounds.play(name, volume / 100f));
+    if (!isDestroyed()) uiAudio.play(name, volume / 100f, null);
   }
 
   private int dialogueTop() {
@@ -10704,10 +10713,11 @@ public final class MainActivity extends Activity {
         toast("端末のメディア音量を上げてください。Raise Android media volume.");
       else {
         pressFeedback.audioHandledDirectly();
-        ensureUiSounds();
-        if (uiSounds == null || !uiSounds.play("complete",
-            Math.max(0, Math.min(100, integer("volume", 65))) / 100f))
-          toast("試聴できませんでした。Could not play the test sound.");
+        uiAudio.play("complete", Math.max(0, Math.min(100, integer("volume", 65))) / 100f,
+            () -> handler.post(() -> {
+              if (active && !isDestroyed() && flag("sounds", true))
+                toast("試聴できませんでした。Could not play the test sound.");
+            }));
       }
     }), lp(-1, -2));
   }

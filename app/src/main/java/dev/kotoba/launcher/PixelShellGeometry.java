@@ -1,10 +1,54 @@
 package dev.kotoba.launcher;
 
+import java.util.LinkedHashMap;
+
 /** Cached outline raster geometry; uses the drawable's physical-pixel coordinates. */
 final class PixelShellGeometry {
   interface Point { void at(float x, float y); }
 
   private PixelShellGeometry() {}
+
+  static final class ContourKey {
+    private final int shape, left, top, right, bottom, radius;
+
+    ContourKey(int shape, float left, float top, float right, float bottom, float radius) {
+      this.shape = shape;
+      this.left = Float.floatToIntBits(left);
+      this.top = Float.floatToIntBits(top);
+      this.right = Float.floatToIntBits(right);
+      this.bottom = Float.floatToIntBits(bottom);
+      this.radius = Float.floatToIntBits(radius);
+    }
+
+    @Override public boolean equals(Object other) {
+      if (!(other instanceof ContourKey)) return false;
+      ContourKey k = (ContourKey) other;
+      return shape == k.shape && left == k.left && top == k.top && right == k.right
+          && bottom == k.bottom && radius == k.radius;
+    }
+
+    @Override public int hashCode() {
+      int hash = shape * 31 + left;
+      hash = hash * 31 + top;
+      hash = hash * 31 + right;
+      hash = hash * 31 + bottom;
+      return hash * 31 + radius;
+    }
+  }
+
+  /** Small access-ordered cache: clients publish immutable contour data only. */
+  static final class Contours<T> extends LinkedHashMap<ContourKey, T> {
+    private final int limit;
+
+    Contours(int limit) {
+      super(16, .75f, true);
+      this.limit = limit;
+    }
+
+    @Override protected boolean removeEldestEntry(java.util.Map.Entry<ContourKey, T> eldest) {
+      return size() > limit;
+    }
+  }
 
   /** Receives a single closed smooth contour as Path.approximate() triples. */
   static void trace(float[] points, float left, float top, float right, float bottom,
