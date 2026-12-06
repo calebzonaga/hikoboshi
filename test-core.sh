@@ -43,3 +43,7 @@ java -cp "$OUT" dev.kotoba.launcher.MemoTimelineDataTest
 javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
   app/src/main/java/dev/kotoba/launcher/{EpubParser,EpubLibraryData}.java tests/EpubLibraryTest.java
 java -cp "$OUT" dev.kotoba.launcher.EpubLibraryTest
+
+javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
+  app/src/main/java/dev/kotoba/launcher/ConfigurationRenderPolicy.java tests/ConfigurationRenderPolicyTest.java
+java -cp "$OUT" dev.kotoba.launcher.ConfigurationRenderPolicyTest

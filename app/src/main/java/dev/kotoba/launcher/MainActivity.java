@@ -398,6 +398,7 @@ public final class MainActivity extends Activity {
     });
     // Paint Home before reading other APKs, making audio tracks, or talking to optional services.
     render();
+    rememberRenderedConfiguration();
   }
 
   private void optionalStartup(String area, Runnable action) {
@@ -648,8 +649,30 @@ public final class MainActivity extends Activity {
     }
   }
 
+  private Configuration renderedConfiguration;
+  private boolean renderedInMultiWindow;
+
+  private void rememberRenderedConfiguration() {
+    if (degraded || root == null) return;
+    Configuration current = getResources().getConfiguration();
+    if (renderedConfiguration == null) renderedConfiguration = new Configuration(current);
+    else renderedConfiguration.setTo(current);
+    renderedInMultiWindow = isInMultiWindowMode();
+  }
+
   @Override
   public void onConfigurationChanged(Configuration c) {
+    Configuration current = getResources().getConfiguration();
+    int changed = renderedConfiguration == null ? 0 : renderedConfiguration.diff(current);
+    int keyboardOnly = ActivityInfo.CONFIG_KEYBOARD | ActivityInfo.CONFIG_KEYBOARD_HIDDEN;
+    if (!ConfigurationRenderPolicy.rebuild(renderedConfiguration != null,
+        renderedInMultiWindow != isInMultiWindowMode(), changed, keyboardOnly)) {
+      // A duplicate dispatch or hardware-keyboard change does not invalidate our layout.
+      // The existing root still receives real keyboard/cutout insets from Android.
+      super.onConfigurationChanged(c);
+      syncDisplayRefresh();
+      return;
+    }
     String previousPage = page;
     RotationEditText previous = configurationEditor();
     // This state belongs to the live view rebuild only. Do not put the Reader draft or
@@ -659,11 +682,16 @@ public final class MainActivity extends Activity {
     int end = previous == null ? -1 : previous.beforeRotation(false);
     boolean focused = previous != null && previous.hasFocus();
     boolean imeVisible = focused && configurationImeVisible(previous);
+    // Landscape can change the number of columns, so a raw pixel offset could
+    // land in a different kana group. Keep the currently visible apps as anchors.
+    DrawerViewport<ComponentName> drawerAnchor = previousPage.equals("apps") && !expanding
+        ? captureDrawerViewport() : null;
     super.onConfigurationChanged(c);
-    syncDisplayRefresh();
     editorRotation = draft == null ? null : new EditorRotation(previousPage, draft, start, end);
     try {
-      render();
+      // updateAmbientMotion() synchronizes the display preference for the new views.
+      render(false, drawerAnchor);
+      rememberRenderedConfiguration();
     } finally {
       editorRotation = null;
     }
@@ -722,6 +750,7 @@ public final class MainActivity extends Activity {
     if (page.equals("search") || page.equals("dictionary"))
       return body.findViewWithTag("searchInput");
     if (page.equals("notes")) return workspace == null ? null : workspace.findViewWithTag("memoComposer");
+    if (page.equals("vocab")) return body.findViewWithTag(SAVED_WORD_SEARCH_FIELD);
     return page.equals("reader") ? body.findViewWithTag("readerDraftInput") : null;
   }
 
@@ -1124,17 +1153,25 @@ public final class MainActivity extends Activity {
       if (status != null) status.setVisibility(View.VISIBLE);
       return;
     }
-    FrameLayout.LayoutParams wifi = new FrameLayout.LayoutParams(-1, top, Gravity.TOP);
-    wifi.leftMargin = left + dp(10);
-    wifi.rightMargin = width - camera.left + dp(10);
-    notchWifi.setLayoutParams(wifi);
-    FrameLayout.LayoutParams battery = new FrameLayout.LayoutParams(-1, top, Gravity.TOP);
-    battery.leftMargin = camera.right + dp(10);
-    battery.rightMargin = right + dp(10);
-    notchBattery.setLayoutParams(battery);
+    int margin = dp(10);
+    placeNotchIndicator(notchWifi, top, left + margin, width - camera.left + margin);
+    placeNotchIndicator(notchBattery, top, camera.right + margin, right + margin);
     notchWifi.setVisibility(View.VISIBLE);
     notchBattery.setVisibility(View.VISIBLE);
     if (status != null) status.setVisibility(View.INVISIBLE);
+  }
+
+  private void placeNotchIndicator(View indicator, int height, int left, int right) {
+    FrameLayout.LayoutParams existing = (FrameLayout.LayoutParams) indicator.getLayoutParams();
+    if (!ConfigurationRenderPolicy.notchChanged(existing.width, existing.height, existing.gravity,
+        existing.leftMargin, existing.rightMargin, -1, height, Gravity.TOP, left, right)) return;
+    // Keep the same params object and request a layout only when the geometry changes.
+    existing.width = -1;
+    existing.height = height;
+    existing.gravity = Gravity.TOP;
+    existing.leftMargin = left;
+    existing.rightMargin = right;
+    indicator.setLayoutParams(existing);
   }
 
   private TextView newNotchIndicator(int gravity) {
@@ -8794,7 +8831,7 @@ public final class MainActivity extends Activity {
     Drawable searchIdle = surface(false, 8);
     Drawable searchFocused = surface(false, 8, 2, accent);
     searchRow.setBackground(searchIdle);
-    EditText find = input("保存語を検索");
+    RotationEditText find = styleInput(new RotationEditText(), "保存語を検索");
     find.setBackground(null);
     find.setOnFocusChangeListener((view, focused) ->
         searchRow.setBackground(focused ? searchFocused : searchIdle));
@@ -8810,6 +8847,7 @@ public final class MainActivity extends Activity {
     });
     find.setText(savedWordsQuery);
     find.setSelection(find.length());
+    seedConfigurationEditor(find);
     searchRow.addView(find, new LinearLayout.LayoutParams(0, -2, 1f));
     gap(searchRow, 6);
     TextView clear = kotobaControl("×", "", "Clear saved-word search", () -> find.setText(""));
