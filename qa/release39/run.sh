@@ -45,4 +45,4 @@ adb shell wm dismiss-keyguard
 adb shell wm size 360x780
 adb shell wm density 160
 adb install --no-streaming build/direct/kotoba-next.apk
-python3 -u qa/release39/smoke.py | tee "$E/results.txt"
+bash qa/release39/instrument/run.sh

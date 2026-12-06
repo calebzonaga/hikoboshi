@@ -42,7 +42,8 @@ jobs:
           path: |
             qa-evidence/*.txt
             qa-evidence/*.log
-            qa-evidence/*.png
+            qa-evidence/**/*.png
+            qa-evidence/layout39-proof/*.txt
             qa-evidence/*.xml
           if-no-files-found: ignore
           retention-days: 5

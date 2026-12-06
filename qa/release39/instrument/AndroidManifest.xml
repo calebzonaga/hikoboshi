@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="qa.hikoboshi.layout39">
+    <application android:label="Disposable Hikoboshi QA" />
+    <instrumentation android:name=".StationPlayerTest"
+        android:targetPackage="dev.kotoba.launcher.next" />
+</manifest>
