@@ -1989,6 +1989,7 @@ public final class MainActivity extends Activity {
     dailyTrainCard = null;
     libraryShelf = null;
     libraryList = null;
+    addEpubControl = null;
     clock = null;
     indicatorsRenderedFor = null;
     weatherMarker = localWeather = tokyoWeather = null;
@@ -5048,7 +5049,13 @@ public final class MainActivity extends Activity {
   private static final String YOMU_STORY_ENGLISH = "The Acorns and the Wildcat";
   private LibraryShelfView libraryShelf;
   private LinearLayout libraryList;
+  private TextView addEpubControl;
   private boolean importingEpub;
+  private String removingEpubId;
+  private String yomuFocusBookId;
+  private boolean restoreYomuShelfFocus, restoreYomuAccessibilityFocus;
+  private String yomuShelfStatusJa, yomuShelfStatusEn;
+  private boolean yomuShelfFull;
   private EpubLibrary.Book yomuBook;
   private boolean bundledYomu, loadingYomu;
   private int yomuChapter, yomuPart, yomuEpoch;
@@ -5070,7 +5077,9 @@ public final class MainActivity extends Activity {
     controls.addView(glossText("端末のEPUBと日本語の童話", "たんまつのいーぱぶとにほんごのどうわ",
         "Read your EPUB files and a Japanese children's story, offline.", 14, muted), lp(-1, -2));
     gap(controls, 10);
-    controls.addView(settingsButton("EPUBを追加", "いーぱぶをついか", "Add a local EPUB", this::pickEpub), lp(-1, 48));
+    addEpubControl = settingsButton("EPUBを追加", "いーぱぶをついか", "Add a local EPUB", this::pickEpub);
+    addEpubControl.setEnabled(!importingEpub && removingEpubId == null);
+    controls.addView(addEpubControl, lp(-1, 48));
     LinearLayout local = libraryList = col();
     if (shortcutControls == null) {
       gap(body, 12);
@@ -5113,22 +5122,116 @@ public final class MainActivity extends Activity {
       handler.post(() -> {
         if (!ownsYomuShelf(local)) return;
         local.removeAllViews();
+        boolean empty = books == null || books.isEmpty();
+        String statusJa = yomuShelfStatusJa, statusEn = yomuShelfStatusEn;
+        yomuShelfStatusJa = yomuShelfStatusEn = null;
+        if (yomuShelfFull) {
+          yomuShelfFull = false;
+          statusJa = empty ? "本棚の空き容量が足りません。"
+              : "本棚がいっぱいです。本の横の「外す」で空きを作れます。";
+          statusEn = empty ? "There is not enough room in the local library for this EPUB."
+              : "Your library is full. Use Remove beside an imported book to make room.";
+        }
+        if (statusJa != null) {
+          String announcement = englishGuides() ? statusEn : statusJa;
+          View message = glossText(statusJa, "", statusEn, 14, muted);
+          local.addView(message, lp(-1, -2));
+          gap(local, 5);
+          message.post(() -> {
+            if (ownsYomuShelf(local) && message.isAttachedToWindow())
+              message.announceForAccessibility(announcement);
+          });
+        }
         if (books == null || books.isEmpty()) {
           local.addView(glossText(books == null ? "本棚を開けませんでした" : "追加した本はありません", "",
               books == null ? "Could not load the local shelf." : "No imported books yet.", 14, muted), lp(-1, -2));
+          finishYomuShelfFocus(local, null);
           return;
         }
         settingsLabelIn(local, "追加した本", "ついかしたほん", "Imported books");
         gap(local, 5);
-        for (EpubLibrary.Book book : books) {
-          TextView title = button(book.title, "", "Open this local EPUB", () -> openEpubBook(book));
+        TextView focus = null;
+        for (int i = 0; i < books.size(); i++) {
+          EpubLibrary.Book book = books.get(i);
+          String neighbor = i + 1 < books.size() ? books.get(i + 1).id : i > 0 ? books.get(i - 1).id : null;
+          LinearLayout entry = row();
+          entry.setGravity(Gravity.CENTER_VERTICAL);
+          TextView title = button(book.title, "", "Open this local EPUB", () -> {
+            if (removingEpubId == null) openEpubBook(book);
+          });
           title.setSingleLine(false);
           title.setMinHeight(dp(48));
           title.setContentDescription(book.title + " · Local EPUB");
-          local.addView(title, lp(-1, -2));
+          entry.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+          gap(entry, 6);
+          TextView remove = settingsButton("外す", "はずす", "Remove this imported copy", null);
+          remove.setMinWidth(dp(52));
+          remove.setMinHeight(dp(48));
+          remove.setEnabled(removingEpubId == null && !importingEpub);
+          remove.setContentDescription(book.title + " · 本棚から外す · Remove from library");
+          remove.setOnClickListener(v -> confirmEpubRemoval(local, remove, book, neighbor));
+          entry.addView(remove, lp(-2, -2));
+          local.addView(entry, lp(-1, -2));
+          if (book.id.equals(yomuFocusBookId)) focus = title;
           gap(local, 5);
         }
+        finishYomuShelfFocus(local, focus);
       });
+    });
+  }
+
+  private void confirmEpubRemoval(LinearLayout local, View opener, EpubLibrary.Book book, String neighbor) {
+    if (!ownsYomuShelf(local) || importingEpub || removingEpubId != null || io.isShutdown()) return;
+    boolean keyboardFocus = opener.hasFocus(), accessibilityFocus = opener.isAccessibilityFocused();
+    showConsole(dialogBuilder().returnFocusTo(opener).pinActions()
+        .setMessage("「" + book.title + "」を本棚から外しますか？\n\n"
+            + "Hikoboshiに取り込んだコピーだけを削除します。元のEPUBファイルは削除されません。\n\n"
+            + "Remove “" + book.title + "” from your bookshelf?\n"
+            + "Only this imported copy is removed. Your original EPUB stays where it is.")
+        .setNegativeButton("戻る", null)
+        .setPositiveButton("外す", (dialog, which) -> removeYomuCopy(local, opener, book, neighbor, keyboardFocus, accessibilityFocus)),
+        "本棚から外す");
+  }
+
+  private void removeYomuCopy(LinearLayout local, View opener, EpubLibrary.Book book, String neighbor,
+      boolean keyboardFocus, boolean accessibilityFocus) {
+    if (!ownsYomuShelf(local) || importingEpub || removingEpubId != null || io.isShutdown()) return;
+    removingEpubId = book.id;
+    opener.setEnabled(false);
+    if (addEpubControl != null) addEpubControl.setEnabled(false);
+    Context application = getApplicationContext();
+    io.execute(() -> {
+      boolean ok = false;
+      try {
+        new EpubLibrary(application).removeBook(book);
+        ok = true; // Already absent is also safe and the shelf needs a refresh.
+      } catch (java.io.IOException | RuntimeException ignored) { }
+      boolean removed = ok;
+      handler.post(() -> {
+        if (!book.id.equals(removingEpubId)) return;
+        removingEpubId = null;
+        if (!ownsYomuShelf(libraryList)) return;
+        if (addEpubControl != null) addEpubControl.setEnabled(!importingEpub);
+        yomuShelfStatusJa = removed ? "本棚から外しました。" : "本棚から外せませんでした。";
+        yomuShelfStatusEn = removed ? "Removed from your bookshelf." : "Could not remove this copy.";
+        yomuFocusBookId = removed ? neighbor : book.id;
+        restoreYomuShelfFocus = keyboardFocus && local == libraryList;
+        restoreYomuAccessibilityFocus = accessibilityFocus && local == libraryList;
+        refreshYomuShelf(libraryList);
+      });
+    });
+  }
+
+  private void finishYomuShelfFocus(LinearLayout owner, View preferred) {
+    boolean restore = restoreYomuShelfFocus, accessibility = restoreYomuAccessibilityFocus;
+    restoreYomuShelfFocus = restoreYomuAccessibilityFocus = false;
+    yomuFocusBookId = null;
+    View target = preferred != null ? preferred : addEpubControl;
+    if ((restore || accessibility) && target != null) target.post(() -> {
+      if (!ownsYomuShelf(owner) || !target.isAttachedToWindow()) return;
+      if (restore) target.requestFocus();
+      if (accessibility) target.performAccessibilityAction(
+          android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
     });
   }
 
@@ -5139,7 +5242,7 @@ public final class MainActivity extends Activity {
   }
 
   private void pickEpub() {
-    if (importingEpub) return;
+    if (importingEpub || removingEpubId != null) return;
     try {
       Intent select = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
           .setType("*/*")
@@ -5152,24 +5255,31 @@ public final class MainActivity extends Activity {
   }
 
   private void importEpub(Uri item) {
-    if (importingEpub || io.isShutdown() || !"content".equals(item.getScheme())) return;
+    if (importingEpub || removingEpubId != null || io.isShutdown() || !"content".equals(item.getScheme())) return;
     importingEpub = true;
+    yomuShelfStatusJa = yomuShelfStatusEn = null;
+    yomuShelfFull = false;
+    if (addEpubControl != null) addEpubControl.setEnabled(false);
     if (ownsYomuShelf(libraryList)) {
       libraryList.removeAllViews();
       libraryList.addView(glossText("EPUBを読み込み中…", "", "Importing EPUB…", 14, muted));
     }
     io.execute(() -> {
-      boolean imported = false;
+      boolean imported = false, full = false;
       try (java.io.InputStream input = getContentResolver().openInputStream(item)) {
         if (input != null) imported = new EpubLibrary(this).importBook(input, epubDisplayName(item)) != null;
+      } catch (EpubLibrary.LibraryFull limit) {
+        full = true;
       } catch (java.io.IOException | RuntimeException rejected) {
         // Invalid input or a lost read grant must never leave a partial shelf entry.
       }
-      boolean success = imported;
+      boolean success = imported, shelfFull = full;
       handler.post(() -> {
         importingEpub = false;
         if (!ownsYomuShelf(libraryList)) return;
-        toast(success ? "本棚に追加しました · Book added to your local shelf."
+        if (addEpubControl != null) addEpubControl.setEnabled(removingEpubId == null);
+        yomuShelfFull = shelfFull;
+        if (!shelfFull) toast(success ? "本棚に追加しました · Book added to your local shelf."
             : "EPUBを追加できませんでした · Could not add this EPUB.");
         refreshYomuShelf(libraryList);
       });

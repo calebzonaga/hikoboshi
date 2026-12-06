@@ -14,6 +14,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -28,6 +29,11 @@ class EpubLibraryData {
   private static final int INDEX_MAGIC = 0x48455031, BOOK_BYTES_MAX = 6 * 1024 * 1024;
   private static final int LIBRARY_BYTES_MAX = 96 * 1024 * 1024, INDEX_BYTES_MAX = 512 * 1024;
   private static final String INDEX = "index", CONTENT = "text";
+  private static final String REMOVED = ".epub-remove-";
+
+  static final class LibraryFull extends IOException {
+    LibraryFull() { super("EPUB library is full"); }
+  }
   private final File root;
 
   EpubLibraryData(File root) { this.root = root; }
@@ -78,11 +84,15 @@ class EpubLibraryData {
         if (bookId(child.getName()) && child.isDirectory()) {
           used += new File(child, CONTENT).length();
           count++;
+        } else if (isRemoval(child)) {
+          purgeRemoval(child);
+          // A deferred cleanup still takes up disk space until its owned files are gone.
+          used += new File(child, CONTENT).length();
         } else if (child.isDirectory() && child.getName().startsWith(".epub-import-")) {
           removeStage(child);
         }
       }
-      if (count >= MAX_BOOKS || used >= LIBRARY_BYTES_MAX) throw new IOException("EPUB library is full");
+      if (count >= MAX_BOOKS || used >= LIBRARY_BYTES_MAX) throw new LibraryFull();
       String id = UUID.randomUUID().toString();
       File expected = new File(root, id);
       File stage = new File(root, ".epub-import-" + id);
@@ -100,7 +110,10 @@ class EpubLibraryData {
             int bytes;
             @Override public void section(String title, String body) throws IOException {
               byte[] data = body.getBytes(StandardCharsets.UTF_8);
-              if (data.length > effectiveMax - bytes) throw new IOException("EPUB text limit exceeded");
+              if (data.length > effectiveMax - bytes) {
+                if (effectiveMax < BOOK_BYTES_MAX) throw new LibraryFull();
+                throw new IOException("EPUB text limit exceeded");
+              }
               text.write(data);
               bytes += data.length;
               titles.add(title);
@@ -124,6 +137,52 @@ class EpubLibraryData {
         if (stage.exists()) removeStage(stage);
       }
     }
+  }
+
+  /** Removes only the selected imported copy, never its original share-provider file. */
+  boolean removeBook(Book book) throws IOException {
+    if (book == null || !bookId(book.id)) return false;
+    synchronized (LOCK) {
+      File directory = new File(root, book.id);
+      if (!Files.exists(directory.toPath(), LinkOption.NOFOLLOW_LINKS)) return false;
+      if (!Files.isDirectory(root.toPath(), LinkOption.NOFOLLOW_LINKS) || !onlyOwnedFiles(directory))
+        throw new IOException("Unexpected EPUB record contents");
+      // A selectable entry must still be an intact local record before committing removal.
+      readBook(directory);
+      File retired = new File(root, REMOVED + book.id);
+      if (Files.exists(retired.toPath(), LinkOption.NOFOLLOW_LINKS))
+        throw new IOException("An EPUB removal is already staged");
+      Files.move(directory.toPath(), retired.toPath(), StandardCopyOption.ATOMIC_MOVE);
+      // Once moved, neither the shelf nor a retry can see a half-removed book. If process
+      // death or a transient delete interrupts cleanup, a later import retries the tombstone.
+      purgeRemoval(retired);
+      return true;
+    }
+  }
+
+  private static boolean isRemoval(File directory) {
+    String name = directory.getName();
+    return name.startsWith(REMOVED) && bookId(name.substring(REMOVED.length()))
+        && Files.isDirectory(directory.toPath(), LinkOption.NOFOLLOW_LINKS);
+  }
+
+  private static boolean onlyOwnedFiles(File directory) {
+    if (!Files.isDirectory(directory.toPath(), LinkOption.NOFOLLOW_LINKS)) return false;
+    File[] contents = directory.listFiles();
+    if (contents == null) return false;
+    for (File file : contents) {
+      String name = file.getName();
+      if ((!INDEX.equals(name) && !CONTENT.equals(name))
+          || !Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)) return false;
+    }
+    return true;
+  }
+
+  private static void purgeRemoval(File directory) {
+    if (!isRemoval(directory) || !onlyOwnedFiles(directory)) return;
+    new File(directory, INDEX).delete();
+    new File(directory, CONTENT).delete();
+    directory.delete();
   }
 
   String readChapter(Book book, int index) throws IOException {

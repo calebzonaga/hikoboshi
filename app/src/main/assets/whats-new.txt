@@ -1,4 +1,4 @@
-0.2.44
+0.2.45
 
-• Saved Words search recognizes matching hiragana and katakana repeat marks without confusing voiced and unvoiced forms.
-• The media progress timer stops when the position cannot move and restarts when the player reports a moving position again.
+• You can remove an imported EPUB from the Yomu bookshelf to make room for another. The original file is untouched, and removal asks for confirmation.
+• Yomu tells you when an import needs more shelf space.
