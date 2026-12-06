@@ -35,11 +35,21 @@ public final class ActionFeedbackTest {
     feedback.begin("");
     feedback.captureSound("bad-cue");
     check(feedback.finish(), null, null);
+    feedback.begin("navigate");
+    feedback.captureHaptic("tap");
+    check(feedback.finish(), "navigate", "tap");
     for (int i = 0; i < 3; i++) {
       feedback.begin("select");
       check(feedback.finish(), "select", "select");
     }
-    System.out.println("ActionFeedbackTest: sound/haptic action arbitration passed");
+    ActionFeedback.Detents wheel = new ActionFeedback.Detents();
+    if (wheel.allows(false, 100) || !wheel.allows(true, 100)
+        || wheel.allows(true, 100) || wheel.allows(true, 130)
+        || wheel.allows(true, 164) || !wheel.allows(true, 165)
+        || wheel.allows(false, 230) || !wheel.allows(true, 230)
+        || !wheel.allows(true, 5))
+      throw new AssertionError("Wheel feedback follows only meaningful, rate-limited detents");
+    System.out.println("ActionFeedbackTest: single activation cues and bounded wheel detents passed");
   }
 
   private static void check(ActionFeedback.Cues cues, String expectedSound, String expectedHaptic) {

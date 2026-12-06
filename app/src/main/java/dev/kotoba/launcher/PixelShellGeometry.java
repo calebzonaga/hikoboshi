@@ -55,6 +55,17 @@ final class PixelShellGeometry {
     }
   }
 
+  /** One logical 16-bit pixel, converted once from the display's density. */
+  static int designGrid(float density) {
+    return Float.isFinite(density) && density > 0f ? Math.max(1, Math.round(3f * density)) : 1;
+  }
+
+  static int contourGrid(float cornerPx, float shortestSide, boolean capsule, int nominalGrid) {
+    // A capsule has a half-height radius even though it has no explicit corner parameter.
+    float radius = capsule ? shortestSide * .5f : Math.min(cornerPx, shortestSide * .38f);
+    return controlGrid(radius, nominalGrid);
+  }
+
   static int controlGrid(float cornerPx, int nominalGrid) {
     // Keep a readable stair even on miniature controls, rather than collapsing
     // a short corner into a single block or changing the external dimensions.

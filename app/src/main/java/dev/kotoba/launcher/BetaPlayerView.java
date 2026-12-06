@@ -8,6 +8,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -32,29 +33,37 @@ import java.util.List;
 /** A local console-style player face. Audio, file access and route ownership live with its host. */
 final class BetaPlayerView extends LinearLayout {
   enum Action { PREVIOUS_TRACK, PLAY_PAUSE, NEXT_TRACK, PICK_MP3, USE_EXTERNAL, CLOSE }
+  enum Feedback { DETENT, OPEN, BACK }
   interface Listener {
     void onAction(Action action);
     default void onTrackSelected(int index) {}
+    default void onSeekBy(long deltaMs) {}
+    default void onFeedback(Feedback feedback) {}
   }
 
   private static final double STEP = Math.PI / 7d;
-  private static final int PLAY = 0, QUEUE = 1, IMPORT = 2, EXTERNAL = 3, CLOSE = 4;
+  private static final int QUEUE = 0, IMPORT = 1, EXTERNAL = 2, CLOSE = 3;
+  private static final long SEEK_STEP_MS = 10_000;
+  private static final int EDGE = 8, GAP = 8;
   private final Listener listener;
+  private final ActionFeedback.Detents detents = new ActionFeedback.Detents();
   private final boolean dark;
-  private final LinearLayout console, glass, readout;
+  private final LinearLayout console, glass, header, readout, track, trackText;
   private final FrameLayout wheelWell, album;
   private final ImageView cover;
   private final TextView albumGlyph;
   private Bitmap artwork;
   private final Wheel wheel;
-  private final TextView caption, title, artist, time, center, play, previous, next, menu;
+  private final TextView caption, title, artist, time, center, previous, next, menu, confirm, close;
   private final WaveSeekBar progress;
   private final ListView choices;
   private final PlayerAdapter adapter;
   private List<String> tracks = Collections.emptyList();
-  private int actualTrack = -1, focused = PLAY, menuFocus = PLAY;
+  private int actualTrack = -1, focused = QUEUE, menuFocus = QUEUE;
   private long lastElapsedSecond = -1, lastDurationSecond = -2;
-  private boolean queue, playing, local, layoutKnown, wide;
+  private boolean menuOpen, queue, local, wide;
+  private boolean canSeek, pixelStyle;
+  private int measuredFace = -1, measuredGlass = -1, measuredScreenHeight = -1;
   private int background, well, foreground, muted, accent;
   private Typeface typeface;
 
@@ -71,7 +80,7 @@ final class BetaPlayerView extends LinearLayout {
 
     console = new LinearLayout(context);
     console.setGravity(Gravity.CENTER_HORIZONTAL);
-    console.setPadding(dp(12), dp(12), dp(12), dp(12));
+    console.setPadding(dp(EDGE), dp(EDGE), dp(EDGE), dp(EDGE));
     viewport.addView(console, new ScrollView.LayoutParams(-1, -2));
     glass = new LinearLayout(context);
     glass.setOrientation(VERTICAL);
@@ -79,32 +88,41 @@ final class BetaPlayerView extends LinearLayout {
     glass.setForeground(new CrtOverlayDrawable(CrtFilterStyle.periodPixels(getResources().getDisplayMetrics().density)));
     console.addView(glass, new LayoutParams(-1, -2));
 
+    header = new LinearLayout(context);
+    header.setGravity(Gravity.CENTER_VERTICAL);
+    glass.addView(header, new LayoutParams(-1, dp(48)));
     caption = text("", 13);
+    caption.setSingleLine(true);
+    caption.setEllipsize(TextUtils.TruncateAt.END);
     caption.setAccessibilityHeading(true);
-    glass.addView(caption, new LayoutParams(-1, -2));
+    header.addView(caption, new LayoutParams(0, -2, 1));
+    close = wheelButton("×", "閉じる · Close player", () -> emit(Action.CLOSE));
+    LayoutParams closeParams = new LayoutParams(dp(48), dp(48));
+    closeParams.setMarginStart(dp(5));
+    header.addView(close, closeParams);
     readout = new LinearLayout(context);
     readout.setOrientation(VERTICAL);
     readout.setPadding(0, dp(4), 0, dp(4));
-    glass.addView(readout, new LayoutParams(-1, -2));
-    LinearLayout track = new LinearLayout(context);
+    glass.addView(readout, new LayoutParams(-1, 0, 1));
+    track = new LinearLayout(context);
     track.setGravity(Gravity.CENTER_VERTICAL);
     track.setBaselineAligned(false);
-    readout.addView(track, new LayoutParams(-1, -2));
+    readout.addView(track, new LayoutParams(-1, 0, 1));
     album = new FrameLayout(context);
     album.setClipToOutline(true);
     album.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-    track.addView(album, new LayoutParams(dp(58), dp(58)));
-    albumGlyph = text("音", 20);
+    track.addView(album);
+    albumGlyph = text("音", 30);
     albumGlyph.setGravity(Gravity.CENTER);
     album.addView(albumGlyph, new FrameLayout.LayoutParams(-1, -1));
     cover = new ImageView(context);
     cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
     cover.setVisibility(GONE);
     album.addView(cover, new FrameLayout.LayoutParams(-1, -1));
-    LinearLayout trackText = new LinearLayout(context);
+    trackText = new LinearLayout(context);
     trackText.setOrientation(VERTICAL);
     trackText.setPaddingRelative(dp(8), 0, 0, 0);
-    track.addView(trackText, new LayoutParams(0, -2, 1));
+    track.addView(trackText);
     title = text("", 22);
     title.setMaxLines(2);
     title.setEllipsize(TextUtils.TruncateAt.END);
@@ -133,6 +151,8 @@ final class BetaPlayerView extends LinearLayout {
     choices.setVerticalFadingEdgeEnabled(false);
     choices.setItemsCanFocus(false);
     choices.setFocusable(true);
+    choices.setSoundEffectsEnabled(false);
+    choices.setHapticFeedbackEnabled(false);
     choices.setOnKeyListener((v, key, event) -> {
       if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
       if (key == KeyEvent.KEYCODE_DPAD_DOWN) { step(1, true); return true; }
@@ -155,23 +175,30 @@ final class BetaPlayerView extends LinearLayout {
         choices.requestDisallowInterceptTouchEvent(false);
       return false;
     });
-    glass.addView(choices, new LayoutParams(-1, dp(144)));
+    glass.addView(choices, new LayoutParams(-1, 0, 1));
 
     wheelWell = new FrameLayout(context);
     console.addView(wheelWell, new LayoutParams(-1, -2));
     wheel = new Wheel(context);
     FrameLayout.LayoutParams wheelParams = new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER);
     wheelWell.addView(wheel, wheelParams);
-    center = wheelButton("●", "Select highlighted item", this::selectFocused);
-    previous = wheelButton("‹‹", "Previous track", () -> emit(Action.PREVIOUS_TRACK));
-    next = wheelButton("››", "Next track", () -> emit(Action.NEXT_TRACK));
-    play = wheelButton("▶", "Play or pause", () -> emit(Action.PLAY_PAUSE));
-    menu = wheelButton("≡", "Toggle local track list", () -> setQueue(!queue));
-    putWheelButton(center, 62, Gravity.CENTER);
-    putWheelButton(previous, 48, Gravity.LEFT | Gravity.CENTER_VERTICAL);
-    putWheelButton(next, 48, Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-    putWheelButton(play, 48, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-    putWheelButton(menu, 48, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+    center = wheelButton("▶", "再生 · Play", () -> emit(Action.PLAY_PAUSE));
+    previous = wheelButton("◀◀", "前の曲 · Previous track", () -> emit(Action.PREVIOUS_TRACK));
+    next = wheelButton("▶▶", "次の曲 · Next track", () -> emit(Action.NEXT_TRACK));
+    menu = wheelButton("MENU", "メニュー · Open menu", this::toggleMenu);
+    confirm = wheelButton("OK", "選択 · Select", this::selectFocused);
+    menu.setTextSize(12);
+    confirm.setTextSize(14);
+    previous.setTextSize(14);
+    next.setTextSize(14);
+    configureSeekButton(previous, -SEEK_STEP_MS);
+    configureSeekButton(next, SEEK_STEP_MS);
+    putWheelButton(center, 64, Gravity.CENTER);
+    // Transport placement indicates time direction, independent of the text direction.
+    putWheelButton(previous, 52, Gravity.LEFT | Gravity.CENTER_VERTICAL);
+    putWheelButton(next, 52, Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+    putWheelButton(menu, 52, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+    putWheelButton(confirm, 52, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
     setPalette(dark ? 0xff151c26 : 0xffe2eaf0, dark ? 0xff0b1019 : 0xfff0f4f7,
         dark ? 0xffeef6ff : 0xff243540, dark ? 0xffb0c1cc : 0xff445c69,
         dark ? 0xff5dc6ed : 0xff256a89);
@@ -179,15 +206,22 @@ final class BetaPlayerView extends LinearLayout {
     refreshFocus(false);
   }
 
-  /** The dock-to-player transition lands at the wheel center; Play is its initial selection. */
+  /** The dock-to-player transition lands at the wheel center; its only function is Play/Pause. */
   View playPauseControl() { return center; }
+
+  View dismissGestureHeader() { return header; }
 
   void setTypeface(Typeface value) {
     if (value == typeface) return;
     typeface = value;
-    for (TextView text : new TextView[] {caption, title, artist, time, albumGlyph, center, previous, next, play, menu})
+    for (TextView text : new TextView[] {caption, title, artist, time, albumGlyph, center, previous, next, menu, confirm, close})
       text.setTypeface(value);
     adapter.notifyDataSetChanged();
+  }
+
+  void setPixelStyle(boolean enabled) {
+    pixelStyle = enabled;
+    wheel.invalidate();
   }
 
   void setPalette(int background, int well, int foreground, int muted, int accent) {
@@ -197,11 +231,13 @@ final class BetaPlayerView extends LinearLayout {
     this.muted = muted;
     this.accent = accent;
     setBackgroundColor(background);
-    ConsoleShellDrawable panel = ConsoleShellDrawable.roundedMenu(dp(13), dp(2), well, background, accent);
+    ConsoleShellDrawable panel = ConsoleShellDrawable.roundedMenu(dp(13), dp(2), well, background, accent)
+        .pixelControl(pixelStyle, getResources().getDisplayMetrics().density);
     if (dark) panel.neonOutline(accent, .46f);
     glass.setBackground(panel);
     album.setBackground(ConsoleShellDrawable.roundedMenu(dp(8), dp(1),
-        background, well, blend(background, accent, .36f)));
+        background, well, blend(background, accent, .36f))
+        .pixelControl(pixelStyle, getResources().getDisplayMetrics().density));
     albumGlyph.setTextColor(muted);
     title.setTextColor(foreground);
     caption.setTextColor(accent);
@@ -209,9 +245,10 @@ final class BetaPlayerView extends LinearLayout {
     time.setTextColor(muted);
     progress.setProgressTintList(ColorStateList.valueOf(accent));
     progress.setProgressBackgroundTintList(ColorStateList.valueOf(blend(well, muted, .26f)));
-    for (TextView button : new TextView[] {center, previous, next, play, menu}) {
+    for (TextView button : new TextView[] {center, previous, next, menu, confirm, close}) {
       ConsoleShellDrawable plate = ConsoleShellDrawable.bowed(dp(12), dp(1), background, well,
-          blend(background, accent, button == center ? .66f : .36f));
+          blend(background, accent, button == center ? .66f : .36f))
+          .pixelControl(pixelStyle, getResources().getDisplayMetrics().density);
       if (dark && button == center) plate.neonOutline(accent, .5f);
       button.setBackground(new ControlSurfaceDrawable(plate, dark ? accent : foreground, !dark));
       button.setTextColor(button == center ? accent : foreground);
@@ -222,16 +259,19 @@ final class BetaPlayerView extends LinearLayout {
 
   void setTrack(CharSequence trackTitle, CharSequence trackArtist, boolean isPlaying,
       long progressMs, long durationMs, boolean isLocal) {
-    boolean changePlayback = playing != isPlaying;
-    playing = isPlaying;
-    if (isLocal && !local) progress.setLiveWaveform(false, null);
     local = isLocal;
     updateText(title, TextUtils.isEmpty(trackTitle) ? "再生する項目なし · No track" : trackTitle);
     updateText(artist, TextUtils.isEmpty(trackArtist) ? (local ? "本体のMP3 · Local MP3" :
         "外部プレーヤー · External player") : trackArtist);
-    updateText(play, playing ? "Ⅱ" : "▶");
-    String playLabel = playing ? "一時停止 · Pause" : "再生 · Play";
-    if (!TextUtils.equals(play.getContentDescription(), playLabel)) play.setContentDescription(playLabel);
+    updateText(center, isPlaying ? "Ⅱ" : "▶");
+    String playLabel = isPlaying ? "一時停止 · Pause" : "再生 · Play";
+    if (!TextUtils.equals(center.getContentDescription(), playLabel)) center.setContentDescription(playLabel);
+    boolean seekable = durationMs > 0;
+    if (canSeek != seekable) {
+      canSeek = seekable;
+      previous.setLongClickable(canSeek);
+      next.setLongClickable(canSeek);
+    }
     int position = durationMs <= 0 ? 0 : (int) (Math.max(0, Math.min(progressMs, durationMs)) * 1000d / durationMs);
     if (progress.getProgress() != position) progress.setProgress(position);
     long elapsed = Math.max(0, progressMs) / 1000, length = durationMs <= 0 ? -1 : durationMs / 1000;
@@ -240,7 +280,6 @@ final class BetaPlayerView extends LinearLayout {
       lastDurationSecond = length;
       time.setText(format(elapsed) + " / " + (length < 0 ? "–:––" : format(length)));
     }
-    if (changePlayback && !queue) refreshFocus(false);
   }
 
   void setArtwork(Bitmap art) {
@@ -252,10 +291,14 @@ final class BetaPlayerView extends LinearLayout {
   }
 
   void setLiveWaveform(float[] samples) {
-    // Read only, and only with real external samples. The inset just shows playback
-    // progress when nothing is connected or a local file is selected.
-    boolean hasExternal = !local && samples != null && samples.length > 0;
-    progress.setLiveWaveform(hasExternal, hasExternal ? samples : null);
+    // A captured waveform is read-only; null/empty stays a plain progress bar.
+    boolean available = samples != null && samples.length > 0;
+    progress.setLiveWaveform(available, available ? samples : null);
+  }
+
+  void setWaveform(boolean decorative, boolean animate, boolean liveSelected, float[] samples) {
+    progress.setWaveState(decorative, animate);
+    progress.setLiveWaveform(liveSelected, samples);
   }
 
   void setLocalTracks(List<String> titles, int selectedIndex) {
@@ -270,21 +313,75 @@ final class BetaPlayerView extends LinearLayout {
     }
   }
 
+  // Calibrate both surfaces to the safe short edge. Orientation only changes the
+  // arrangement; very small windows can still scroll rather than shrinking targets.
+  static int faceSize(int shortEdge, int padding) {
+    return Math.min(272, Math.max(0, shortEdge - 2 * padding));
+  }
+
+  static int glassWidth(int available) {
+    return Math.max(0, Math.min(304, available));
+  }
+
+  static int glassHeight(int shortEdge, int padding) {
+    return Math.max(220, Math.min(304, shortEdge - 2 * padding));
+  }
+
+  static boolean horizontalFace(int width, int height, int face, int padding, int gap) {
+    return height > 0 && width > height && width - 2 * padding - gap - face >= 200;
+  }
+
   @Override protected void onMeasure(int widthSpec, int heightSpec) {
     int width = MeasureSpec.getSize(widthSpec), height = MeasureSpec.getSize(heightSpec);
-    boolean nextWide = width >= dp(520) && (height == 0 || width > height);
-    if (!layoutKnown || nextWide != wide) {
-      layoutKnown = true;
+    float density = getResources().getDisplayMetrics().density;
+    int innerWidth = Math.max(0, width - dp(2 * EDGE));
+    int safeShortEdge = Math.round((height > 0 ? Math.min(width, height) : width) / density);
+    int face = Math.min(innerWidth, dp(faceSize(safeShortEdge, EDGE)));
+    int wheelSize = Math.min(innerWidth, Math.max(dp(180), face));
+    int screenHeight = dp(glassHeight(safeShortEdge, EDGE));
+    boolean nextWide = horizontalFace(Math.round(width / density), Math.round(height / density),
+        Math.round(wheelSize / density), EDGE, GAP);
+    int glassWidth = Math.min(dp(glassWidth(Math.round(innerWidth / density))),
+        Math.max(0, innerWidth - (nextWide ? wheelSize + dp(GAP) : 0)));
+    if (measuredFace != face || wide != nextWide || measuredGlass != glassWidth
+        || measuredScreenHeight != screenHeight) {
+      measuredFace = face;
+      measuredGlass = glassWidth;
+      measuredScreenHeight = screenHeight;
       wide = nextWide;
       console.setOrientation(wide ? HORIZONTAL : VERTICAL);
-      console.setGravity(wide ? Gravity.CENTER_VERTICAL : Gravity.CENTER_HORIZONTAL);
-      glass.setLayoutParams(wide ? new LayoutParams(0, -2, 1) : new LayoutParams(-1, -2));
-      LayoutParams wheelParams = wide ? new LayoutParams(dp(224), dp(226)) : new LayoutParams(-1, dp(226));
-      if (wide) wheelParams.leftMargin = dp(8);
-      else wheelParams.topMargin = dp(8);
+      console.setGravity(Gravity.CENTER);
+      glass.setLayoutParams(new LayoutParams(glassWidth, screenHeight));
+      LayoutParams wheelParams = new LayoutParams(wheelSize, wheelSize);
+      if (wide) wheelParams.setMarginStart(dp(GAP));
+      else wheelParams.topMargin = dp(GAP);
       wheelWell.setLayoutParams(wheelParams);
+      wheel.setLayoutParams(new FrameLayout.LayoutParams(wheelSize, wheelSize, Gravity.CENTER));
+      track.setOrientation(wide ? HORIZONTAL : VERTICAL);
+      track.setGravity(wide ? Gravity.CENTER_VERTICAL : Gravity.CENTER_HORIZONTAL);
+      if (wide) {
+        album.setLayoutParams(new LayoutParams(Math.min(dp(176), Math.max(0, glassWidth - dp(24)) * 3 / 5), -1));
+        trackText.setLayoutParams(new LayoutParams(0, -2, 1));
+        trackText.setPaddingRelative(dp(8), 0, 0, 0);
+      } else {
+        album.setLayoutParams(new LayoutParams(Math.min(dp(198), Math.max(0, glassWidth - dp(24)) * 3 / 4), 0, 1));
+        trackText.setLayoutParams(new LayoutParams(-1, -2));
+        trackText.setPaddingRelative(0, dp(4), 0, 0);
+      }
+      title.setGravity(wide ? Gravity.START : Gravity.CENTER);
+      artist.setGravity(wide ? Gravity.START : Gravity.CENTER);
     }
     super.onMeasure(widthSpec, heightSpec);
+  }
+
+  private void toggleMenu() {
+    boolean returning = menuOpen || queue;
+    if (queue) setQueue(false);
+    else {
+      menuOpen = !menuOpen;
+      refreshFocus(false);
+    }
+    feedback(returning ? Feedback.BACK : Feedback.OPEN);
   }
 
   private void setQueue(boolean enabled) {
@@ -292,27 +389,35 @@ final class BetaPlayerView extends LinearLayout {
     if (enabled) menuFocus = focused;
     queue = enabled;
     focused = enabled && actualTrack >= 0 ? actualTrack : enabled ? 0 : menuFocus;
-    readout.setVisibility(queue ? GONE : VISIBLE);
     refreshFocus(false);
   }
 
   private void step(int direction, boolean announce) {
-    focused = Math.floorMod(focused + direction, adapter.getCount());
+    if (direction == 0) return;
+    boolean opening = !menuOpen;
+    menuOpen = true;
+    int count = adapter.getCount();
+    if (!opening && count <= 1) return;
+    if (!opening) focused = Math.floorMod(focused + direction, count);
     refreshFocus(announce);
+    if (detents.allows(true, SystemClock.uptimeMillis())) feedback(Feedback.DETENT);
   }
 
   private void choose(int index) {
     if (index < 0 || index >= adapter.getCount()) return;
     focused = index;
     if (queue) {
-      if (index == tracks.size()) { setQueue(false); return; }
+      if (index == tracks.size()) {
+        setQueue(false);
+        feedback(Feedback.BACK);
+        return;
+      }
       refreshFocus(false);
       if (listener != null) listener.onTrackSelected(index);
       return;
     }
     switch (index) {
-      case PLAY: emit(Action.PLAY_PAUSE); break;
-      case QUEUE: setQueue(true); break;
+      case QUEUE: setQueue(true); feedback(Feedback.OPEN); break;
       case IMPORT: emit(Action.PICK_MP3); break;
       case EXTERNAL: emit(Action.USE_EXTERNAL); break;
       case CLOSE: emit(Action.CLOSE); break;
@@ -325,12 +430,18 @@ final class BetaPlayerView extends LinearLayout {
     if (listener != null) listener.onAction(action);
   }
 
-  private void selectFocused() { choose(focused); }
+  private void feedback(Feedback feedback) {
+    if (listener != null) listener.onFeedback(feedback);
+  }
+
+  private void selectFocused() {
+    if (menuOpen) choose(focused);
+    else toggleMenu();
+  }
 
   private String option(int index) {
     if (queue) return index == tracks.size() ? "‹ メニューに戻る · Back to menu" : String.valueOf(tracks.get(index));
     switch (index) {
-      case PLAY: return playing ? "一時停止 · Pause" : "再生 · Play";
       case QUEUE: return "曲一覧 · Local tracks";
       case IMPORT: return "MP3を追加 · Add local MP3";
       case EXTERNAL: return "外部プレーヤー · Use external player";
@@ -339,11 +450,14 @@ final class BetaPlayerView extends LinearLayout {
   }
 
   private void refreshFocus(boolean announce) {
-    caption.setText(queue ? "曲一覧 · LOCAL TRACKS" : "再生中 · NOW PLAYING β");
-    caption.setContentDescription(queue ? "Local tracks" : "Now Playing beta");
-    updateText(center, !queue && focused == PLAY ? (playing ? "Ⅱ" : "▶") : "●");
-    center.setContentDescription("選択 · Select: " + option(focused));
-    menu.setContentDescription(queue ? "メニューに戻る · Back to menu" : "曲一覧 · Open local tracks");
+    readout.setVisibility(menuOpen ? GONE : VISIBLE);
+    choices.setVisibility(menuOpen ? VISIBLE : GONE);
+    caption.setText(queue ? "曲一覧 · LOCAL TRACKS"
+        : menuOpen ? "メニュー · PLAYER MENU" : "再生中 · NOW PLAYING β");
+    caption.setContentDescription(queue ? "Local tracks" : menuOpen ? "Player menu" : "Now Playing beta");
+    menu.setContentDescription(queue ? "メニューに戻る · Back to menu"
+        : menuOpen ? "再生画面に戻る · Back to now playing" : "メニュー · Open menu");
+    confirm.setContentDescription(menuOpen ? "選択 · Select: " + option(focused) : "選択 · Open menu");
     adapter.notifyDataSetChanged();
     if (focused < choices.getFirstVisiblePosition() || focused > choices.getLastVisiblePosition())
       choices.setSelection(focused);
@@ -364,8 +478,31 @@ final class BetaPlayerView extends LinearLayout {
     button.setGravity(Gravity.CENTER);
     button.setContentDescription(description);
     button.setFocusable(true);
+    button.setSoundEffectsEnabled(false);
+    button.setHapticFeedbackEnabled(false);
     button.setOnClickListener(v -> action.run());
     return button;
+  }
+
+  private void configureSeekButton(TextView button, long delta) {
+    String description = delta < 0 ? "10秒戻る · Rewind 10 seconds" : "10秒進む · Fast-forward 10 seconds";
+    button.setOnLongClickListener(v -> {
+      if (!canSeek || listener == null) return false;
+      listener.onSeekBy(delta);
+      return true;
+    });
+    button.setLongClickable(false);
+    button.setAccessibilityDelegate(new AccessibilityDelegate() {
+      @Override public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfo(host, info);
+        if (canSeek) {
+          info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK);
+          info.addAction(new AccessibilityNodeInfo.AccessibilityAction(
+              AccessibilityNodeInfo.ACTION_LONG_CLICK, description));
+        }
+      }
+    });
+    button.setTooltipText(button.getContentDescription() + " · " + description);
   }
 
   private void putWheelButton(TextView button, int size, int gravity) {
@@ -374,7 +511,7 @@ final class BetaPlayerView extends LinearLayout {
   }
 
   private final class PlayerAdapter extends BaseAdapter {
-    @Override public int getCount() { return queue ? tracks.size() + 1 : 5; }
+    @Override public int getCount() { return queue ? tracks.size() + 1 : CLOSE + 1; }
     @Override public String getItem(int index) { return option(index); }
     @Override public long getItemId(int index) { return index; }
     @Override public View getView(int index, View convert, ViewGroup parent) {
@@ -409,6 +546,8 @@ final class BetaPlayerView extends LinearLayout {
       super(context);
       setWillNotDraw(false);
       setFocusable(true);
+      setSoundEffectsEnabled(false);
+      setHapticFeedbackEnabled(false);
       setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
       setContentDescription("回転ホイール · Rotary navigation. Scroll to move the highlight, or activate to select.");
       setOnClickListener(v -> selectFocused());
@@ -432,27 +571,66 @@ final class BetaPlayerView extends LinearLayout {
     }
 
     @Override protected void onMeasure(int width, int height) {
-      int size = dp(218);
+      int size = dp(272);
       if (MeasureSpec.getMode(width) != MeasureSpec.UNSPECIFIED) size = Math.min(size, MeasureSpec.getSize(width));
       if (MeasureSpec.getMode(height) != MeasureSpec.UNSPECIFIED) size = Math.min(size, MeasureSpec.getSize(height));
       int square = MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY);
       super.onMeasure(square, square);
     }
 
+    private int pixelWheelWidth, pixelWheelHeight, pixelWheelStep;
+    private android.graphics.Path[] pixelWheelPaths;
+
+    private android.graphics.Path pixelCircle(float x, float y, float radius, int step) {
+      android.graphics.Path path = new android.graphics.Path();
+      int segments = Math.max(24, (int) Math.ceil(radius * 2d * Math.PI / step));
+      for (int i = 0; i <= segments; i++) {
+        double angle = 2d * Math.PI * i / segments;
+        float px = x + Math.round((float) (radius * Math.cos(angle)) / step) * step;
+        float py = y + Math.round((float) (radius * Math.sin(angle)) / step) * step;
+        if (i == 0) path.moveTo(px, py);
+        else {
+          // Each segment is a logical horizontal/vertical pixel step, not a smoothed chord.
+          float previousY = y + Math.round((float) (radius * Math.sin(
+              2d * Math.PI * (i - 1) / segments)) / step) * step;
+          path.lineTo(px, previousY);
+          path.lineTo(px, py);
+        }
+      }
+      path.close();
+      return path;
+    }
+
+    private void drawRim(Canvas canvas, int index, float x, float y, float radius) {
+      if (pixelStyle) canvas.drawPath(pixelWheelPaths[index], ink);
+      else canvas.drawCircle(x, y, radius, ink);
+    }
+
     @Override protected void onDraw(Canvas canvas) {
       super.onDraw(canvas);
       float x = getWidth() / 2f, y = getHeight() / 2f, radius = Math.min(x, y) - dp(1);
       if (radius <= 0) return;
+      int step = dp(3);
+      if (pixelStyle && (pixelWheelPaths == null || pixelWheelWidth != getWidth()
+          || pixelWheelHeight != getHeight() || pixelWheelStep != step)) {
+        pixelWheelWidth = getWidth();
+        pixelWheelHeight = getHeight();
+        pixelWheelStep = step;
+        pixelWheelPaths = new android.graphics.Path[] {pixelCircle(x, y, radius, step),
+            pixelCircle(x, y, radius - dp(6), step), pixelCircle(x, y, radius - dp(4), step),
+            pixelCircle(x, y, radius * .55f, step)};
+      }
+      ink.setAntiAlias(!pixelStyle);
       ink.setStyle(Paint.Style.FILL);
       ink.setColor(well);
-      canvas.drawCircle(x, y, radius, ink);
+      drawRim(canvas, 0, x, y, radius);
       ink.setColor(blend(well, background, .55f));
-      canvas.drawCircle(x, y, radius - dp(6), ink);
+      drawRim(canvas, 1, x, y, radius - dp(6));
       ink.setStyle(Paint.Style.STROKE);
       ink.setStrokeWidth(dp(1));
       ink.setColor(blend(well, accent, dark ? .52f : .27f));
-      canvas.drawCircle(x, y, radius - dp(4), ink);
-      canvas.drawCircle(x, y, radius * .55f, ink);
+      drawRim(canvas, 2, x, y, radius - dp(4));
+      drawRim(canvas, 3, x, y, radius * .55f);
       ink.setStyle(Paint.Style.FILL);
     }
 
@@ -460,7 +638,7 @@ final class BetaPlayerView extends LinearLayout {
       switch (event.getActionMasked()) {
         case MotionEvent.ACTION_DOWN:
           start(event);
-          if (ring) getParent().requestDisallowInterceptTouchEvent(true);
+          if (ring && getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
           return false;
         case MotionEvent.ACTION_MOVE:
           int at = event.findPointerIndex(pointer);
@@ -506,8 +684,12 @@ final class BetaPlayerView extends LinearLayout {
           return true;
         case MotionEvent.ACTION_UP:
           boolean consumed = ring || dragging;
+          int up = event.findPointerIndex(pointer);
+          boolean tap = ring && !dragging && up >= 0 && onRing(event.getX(up), event.getY(up))
+              && !moved(event.getX(up), event.getY(up));
           if (dragging) announceForAccessibility(option(focused));
           end();
+          if (tap) performClick();
           return consumed;
         case MotionEvent.ACTION_POINTER_DOWN:
         case MotionEvent.ACTION_CANCEL:

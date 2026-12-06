@@ -1,5 +1,6 @@
 package dev.kotoba.launcher;
 
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -10,8 +11,11 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.content.res.AssetFileDescriptor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -19,6 +23,7 @@ import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMetadata;
 import android.media.MediaPlayer;
+import android.media.audiofx.Visualizer;
 import android.media.session.MediaController;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -29,13 +34,20 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
 import android.os.Process;
 import android.os.SystemClock;
 import android.provider.OpenableColumns;
+import android.system.ErrnoException;
+import android.system.Os;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.util.Arrays;
 import java.util.Locale;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadPoolExecutor;
 
 /** Opt-in native playback of a single user-selected local MP3; no library scan or auto-resume. */
 public final class BetaMp3PlaybackService extends Service {
@@ -43,6 +55,7 @@ public final class BetaMp3PlaybackService extends Service {
     void onSessionChanged(MediaSession.Token token);
     default void onError(String message) {}
     default void onCompleted() {}
+    default void onWaveform(int state, float[] samples) {}
   }
 
   private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -52,6 +65,7 @@ public final class BetaMp3PlaybackService extends Service {
   private static final int NOTIFICATION = 20672;
   private static final long PAUSE_TIMEOUT_MS = 5 * 60_000L, OPEN_TIMEOUT_MS = 25_000L;
   private static final String DEFAULT_TITLE = "Local MP3";
+  private static final int COVER_SIDE = 320;
   private static final AudioAttributes MUSIC = new AudioAttributes.Builder()
       .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
       .build();
@@ -59,11 +73,14 @@ public final class BetaMp3PlaybackService extends Service {
   // Request selection, notifications, and public API are main-thread only.
   private static long nextId;
   private static volatile Request wanted;
+  private static volatile boolean localWaveformEnabled;
+  private static volatile long localWaveformGeneration;
   private static BetaMp3PlaybackService running;
   private static MediaSession.Token token;
   private static Listener listener;
   private HandlerThread audioThread;
   private Handler audio;
+  private final ThreadPoolExecutor artworkIo = IdleWorker.serial("Hikoboshi-mp3-cover", 2_000L);
   private AudioManager manager;
   private Request foreground;
   private final Runnable openTimeout = () -> {
@@ -80,7 +97,19 @@ public final class BetaMp3PlaybackService extends Service {
   static void setListener(Listener replacement) {
     requireMain();
     listener = replacement;
+    if (replacement == null) setWaveformEnabled(false);
     if (replacement != null) replacement.onSessionChanged(token);
+  }
+
+  static void setWaveformEnabled(boolean enabled) {
+    requireMain();
+    if (localWaveformEnabled == enabled) return;
+    localWaveformEnabled = enabled;
+    localWaveformGeneration++;
+    BetaMp3PlaybackService service = running;
+    if (service != null) service.audio.post(() -> {
+      if (service.playing != null) service.playing.syncWaveform();
+    });
   }
 
   static MediaSession.Token token() {
@@ -265,6 +294,7 @@ public final class BetaMp3PlaybackService extends Service {
   }
 
   @Override public void onDestroy() {
+    artworkIo.shutdownNow();
     MAIN.removeCallbacks(openTimeout);
     if (listeningNoisy) {
       listeningNoisy = false;
@@ -321,13 +351,24 @@ public final class BetaMp3PlaybackService extends Service {
   private final class Track {
     final Request request;
     final Runnable expiry = this::expirePaused;
+    final Runnable waveformTick = this::sampleWaveform;
     MediaSession session;
     MediaPlayer player;
+    Bitmap cover;
+    CoverSource coverSource;
+    Future<?> coverJob;
     AudioFocusRequest focus;
     boolean hasFocus, prepared, audible, wantsPlay = true, closed;
     String title = DEFAULT_TITLE;
     long duration;
     int focusGeneration;
+    Visualizer waveform;
+    byte[] waveformBuffer;
+    long lastWaveSignal, waveformGeneration = -1, pendingWaveGeneration;
+    boolean waveformFailed, receivedWaveSignal;
+    int waveState = LiveWaveformCapture.IDLE;
+    private boolean waveformDeliveryQueued;
+    private float[] waveformPending;
 
     Track(Request request) { this.request = request; }
 
@@ -366,6 +407,7 @@ public final class BetaMp3PlaybackService extends Service {
             updateMetadata();
             if (wantsPlay) resume();
             else state(PlaybackState.STATE_PAUSED);
+            if (inUse()) loadCover();
           });
           p.setOnCompletionListener(mp -> {
             if (inUse()) finish(null, true);
@@ -377,6 +419,9 @@ public final class BetaMp3PlaybackService extends Service {
           if (length >= 0) p.setDataSource(fd.getFileDescriptor(), fd.getStartOffset(), length);
           else if (fd.getStartOffset() == 0) p.setDataSource(fd.getFileDescriptor());
           else throw new IOException("Unknown MP3 length");
+          // Keep a duplicate of the already validated source; the optional reader
+          // uses pread, so it cannot move the MediaPlayer descriptor's file cursor.
+          coverSource = CoverSource.open(fd, length);
           state(PlaybackState.STATE_BUFFERING);
           p.prepareAsync();
         }
@@ -407,7 +452,32 @@ public final class BetaMp3PlaybackService extends Service {
           .putString(MediaMetadata.METADATA_KEY_ARTIST, "Local MP3 (Beta)")
           .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, Long.toString(request.id));
       if (duration > 0) metadata.putLong(MediaMetadata.METADATA_KEY_DURATION, duration);
+      if (cover != null) metadata.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, cover);
       session.setMetadata(metadata.build());
+    }
+
+    private void loadCover() {
+      CoverSource source = coverSource;
+      if (source == null || coverJob != null) return;
+      try {
+        coverJob = artworkIo.submit(() -> {
+          Bitmap found = source.read(request);
+          if (found == null) return;
+          if (!audio.post(() -> {
+            if (!inUse() || source != coverSource) {
+              found.recycle();
+              return;
+            }
+            cover = found;
+            try { updateMetadata(); } catch (RuntimeException unavailable) {
+              // Artwork is optional; playback and notification controls already work.
+              cover = null;
+            }
+          })) found.recycle();
+        });
+      } catch (RuntimeException unavailable) {
+        source.discard();
+      }
     }
 
     private void state(int value) {
@@ -418,6 +488,7 @@ public final class BetaMp3PlaybackService extends Service {
       PlaybackState state = new PlaybackState.Builder().setActions(actions)
           .setState(value, position(), audible ? 1f : 0f, SystemClock.elapsedRealtime()).build();
       session.setPlaybackState(state);
+      syncWaveform();
       final boolean shownAudible = audible;
       MediaSession.Token own = session.getSessionToken();
       MAIN.post(() -> {
@@ -531,6 +602,18 @@ public final class BetaMp3PlaybackService extends Service {
       if (playing == this) playing = null;
       audio.removeCallbacks(expiry);
       wantsPlay = audible = false;
+      if (coverJob != null) {
+        coverJob.cancel(true);
+        artworkIo.purge();
+        coverJob = null;
+      }
+      if (coverSource != null) {
+        coverSource.discard();
+        coverSource = null;
+      }
+      cover = null;
+      releaseWaveform();
+      synchronized (this) { waveformPending = null; }
       abandonFocus();
       if (player != null) {
         try { player.release(); } catch (RuntimeException ignored) {}
@@ -540,6 +623,218 @@ public final class BetaMp3PlaybackService extends Service {
         try { session.release(); } catch (RuntimeException ignored) {}
         session = null;
       }
+    }
+
+    private void syncWaveform() {
+      long generation = localWaveformGeneration;
+      if (waveformGeneration != generation) {
+        releaseWaveform();
+        waveformFailed = false;
+        waveformGeneration = generation;
+      }
+      boolean authorized = localWaveformEnabled
+          && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+      if (!inUse() || !authorized || !audible) {
+        releaseWaveform();
+        waveformFailed = false;
+        emitWaveform(authorized ? LiveWaveformCapture.WAITING : LiveWaveformCapture.IDLE, null);
+        return;
+      }
+      if (waveform != null || waveformFailed) return;
+      try {
+        int audioSession = player == null ? 0 : player.getAudioSessionId();
+        if (audioSession <= 0) throw new IllegalStateException("No local audio session");
+        // Never use session zero: it would monitor the device's output mix.
+        waveform = new Visualizer(audioSession);
+        int[] sizes = Visualizer.getCaptureSizeRange();
+        int size = sizes == null || sizes.length != 2 ? 0
+            : Math.max(sizes[0], Math.min(1024, sizes[1]));
+        if (size < LivePcmScope.POINTS || size > 4096 || (size & (size - 1)) != 0
+            || size > sizes[1] || waveform.setCaptureSize(size) != Visualizer.SUCCESS
+            || waveform.setEnabled(true) != Visualizer.SUCCESS) throw new IllegalStateException("No local waveform");
+        waveformBuffer = new byte[size];
+        lastWaveSignal = SystemClock.elapsedRealtime();
+        receivedWaveSignal = false;
+        emitWaveform(LiveWaveformCapture.WAITING, null);
+        audio.post(waveformTick);
+      } catch (RuntimeException unavailable) {
+        failWaveform();
+      }
+    }
+
+    private void sampleWaveform() {
+      if (!inUse() || !audible || !localWaveformEnabled || waveformGeneration != localWaveformGeneration
+          || waveform == null || waveformBuffer == null) {
+        releaseWaveform();
+        return;
+      }
+      try {
+        if (waveform.getWaveForm(waveformBuffer) != Visualizer.SUCCESS) {
+          failWaveform();
+          return;
+        }
+        float[] frame = LivePcmScope.frameFromUnsignedBytes(waveformBuffer);
+        long now = SystemClock.elapsedRealtime();
+        if (frame != null) {
+          lastWaveSignal = now;
+          receivedWaveSignal = true;
+          emitWaveform(LiveWaveformCapture.LIVE, frame);
+        } else if (LivePcmScope.quietDeadlineReached(now, lastWaveSignal, receivedWaveSignal)) {
+          failWaveform();
+          return;
+        } else if (LivePcmScope.silentFor(now, lastWaveSignal) >= LivePcmScope.HIDE_AFTER_MS) {
+          emitWaveform(LiveWaveformCapture.WAITING, null);
+        }
+        audio.postDelayed(waveformTick, LivePcmScope.SAMPLE_PERIOD_MS);
+      } catch (RuntimeException unavailable) {
+        failWaveform();
+      }
+    }
+
+    private void failWaveform() {
+      releaseWaveform();
+      waveformFailed = true;
+      emitWaveform(LiveWaveformCapture.UNAVAILABLE, null);
+    }
+
+    private void releaseWaveform() {
+      audio.removeCallbacks(waveformTick);
+      if (waveform != null) {
+        try { waveform.setEnabled(false); } catch (RuntimeException ignored) {}
+        try { waveform.release(); } catch (RuntimeException ignored) {}
+        waveform = null;
+      }
+      if (waveformBuffer != null) {
+        Arrays.fill(waveformBuffer, (byte) 0);
+        waveformBuffer = null;
+      }
+    }
+
+    private void emitWaveform(int state, float[] frame) {
+      synchronized (this) {
+        if (state == waveState && frame == null) return;
+        waveState = state;
+        pendingWaveGeneration = waveformGeneration;
+        waveformPending = frame;
+        if (waveformDeliveryQueued) return;
+        waveformDeliveryQueued = true;
+      }
+      MAIN.post(() -> {
+        int status;
+        long generation;
+        float[] samples;
+        synchronized (this) {
+          waveformDeliveryQueued = false;
+          status = waveState;
+          generation = pendingWaveGeneration;
+          samples = waveformPending;
+          waveformPending = null;
+        }
+        if (request.current() && localWaveformEnabled && generation == localWaveformGeneration && listener != null)
+          listener.onWaveform(status, samples);
+      });
+    }
+  }
+
+  private static final class CoverSource {
+    private ParcelFileDescriptor pending;
+    final long offset, length;
+
+    private CoverSource(ParcelFileDescriptor pending, long offset, long length) {
+      this.pending = pending;
+      this.offset = offset;
+      this.length = length;
+    }
+
+    static CoverSource open(AssetFileDescriptor source, long length) {
+      long offset = source.getStartOffset();
+      if (offset < 0 || offset > Long.MAX_VALUE - EmbeddedMp3Cover.MAX_SCAN_BYTES) return null;
+      try {
+        return new CoverSource(ParcelFileDescriptor.dup(source.getFileDescriptor()), offset,
+            length < 0 ? EmbeddedMp3Cover.MAX_SCAN_BYTES
+                : Math.min(length, EmbeddedMp3Cover.MAX_SCAN_BYTES));
+      } catch (IOException | RuntimeException unsupported) {
+        return null;
+      }
+    }
+
+    synchronized void discard() {
+      if (pending == null) return;
+      try { pending.close(); } catch (IOException ignored) {}
+      pending = null;
+    }
+
+    private synchronized ParcelFileDescriptor take() {
+      ParcelFileDescriptor fd = pending;
+      pending = null;
+      return fd;
+    }
+
+    Bitmap read(Request request) {
+      try (ParcelFileDescriptor fd = take()) {
+        if (fd == null || !request.current()) return null;
+        return boundedBitmap(EmbeddedMp3Cover.read(new InputStream() {
+          private long position;
+          private final byte[] single = new byte[1];
+
+          @Override public int read() throws IOException {
+            return read(single, 0, 1) == 1 ? single[0] & 255 : -1;
+          }
+
+          @Override public int read(byte[] dst, int index, int size) throws IOException {
+            if (size == 0) return 0;
+            if (position >= length || !request.current() || Thread.currentThread().isInterrupted()) return -1;
+            try {
+              int read = Os.pread(fd.getFileDescriptor(), dst, index,
+                  (int) Math.min(size, length - position), offset + position);
+              if (read <= 0) return -1;
+              position += read;
+              return read;
+            } catch (ErrnoException unsupported) {
+              throw new IOException("Embedded cover is unavailable");
+            }
+          }
+
+          @Override public long skip(long size) {
+            if (!request.current() || Thread.currentThread().isInterrupted()) return 0;
+            long skipped = Math.max(0, Math.min(size, length - position));
+            position += skipped;
+            return skipped;
+          }
+        }), request);
+      } catch (IOException | RuntimeException unsupported) {
+        // No picture fallback from a network, writable file, or second provider request.
+        return null;
+      }
+    }
+  }
+
+  private static Bitmap boundedBitmap(EmbeddedMp3Cover.Image image, Request request) {
+    if (image == null || !request.current() || Thread.currentThread().isInterrupted()) return null;
+    BitmapFactory.Options options = new BitmapFactory.Options();
+    options.inJustDecodeBounds = true;
+    BitmapFactory.decodeByteArray(image.data, image.offset, image.length, options);
+    int edge = Math.max(options.outWidth, options.outHeight);
+    if (options.outWidth <= 0 || options.outHeight <= 0 || edge > 16_384
+        || (long) options.outWidth * options.outHeight > 64_000_000L || !request.current()
+        || Thread.currentThread().isInterrupted()) return null;
+    options.inJustDecodeBounds = false;
+    options.inSampleSize = 1;
+    while (edge / options.inSampleSize > COVER_SIDE * 2) options.inSampleSize *= 2;
+    Bitmap decoded = BitmapFactory.decodeByteArray(image.data, image.offset, image.length, options);
+    if (decoded == null) return null;
+    if (!request.current() || Thread.currentThread().isInterrupted()) {
+      decoded.recycle();
+      return null;
+    }
+    int largest = Math.max(decoded.getWidth(), decoded.getHeight());
+    if (largest <= COVER_SIDE) return decoded;
+    try {
+      return Bitmap.createScaledBitmap(decoded,
+          Math.max(1, (int) Math.round(decoded.getWidth() * (double) COVER_SIDE / largest)),
+          Math.max(1, (int) Math.round(decoded.getHeight() * (double) COVER_SIDE / largest)), true);
+    } finally {
+      decoded.recycle();
     }
   }
 

@@ -1,5 +1,6 @@
 package dev.kotoba.launcher;
 
+import android.content.res.Resources;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
@@ -47,7 +48,7 @@ final class ConsoleShellDrawable extends Drawable {
   private final Path outer = new Path(), inner = new Path();
   private boolean ready, hasBevel, pixelEdges;
   private Path smoothOuter, transparentRim;
-  private int controlPixelGrid = 1;
+  private int designPixelGrid = 1;
   private int alpha = 255;
 
   static ConsoleShellDrawable bowed(float radiusPx, float bevelPx, int top, int bottom, int edge) {
@@ -80,23 +81,27 @@ final class ConsoleShellDrawable extends Drawable {
   }
 
   ConsoleShellDrawable pixelEdges(boolean enabled) {
-    if (pixelEdges != enabled) {
-      pixelEdges = enabled;
-      if (ready) onBoundsChange(getBounds());
-      invalidateSelf();
-    }
-    return this;
+    return setPixelMode(enabled, enabled ? Resources.getSystem().getDisplayMetrics().density : 1f);
   }
 
   ConsoleShellDrawable pixelControl(boolean enabled, float density) {
-    int grid = enabled ? Math.max(1, Math.round(2.5f * density)) : 1;
-    boolean rebuild = ready && pixelEdges == enabled && controlPixelGrid != grid;
-    controlPixelGrid = grid;
-    if (rebuild) {
-      onBoundsChange(getBounds());
-      invalidateSelf();
-    }
-    return pixelEdges(enabled);
+    return setPixelMode(enabled, density);
+  }
+
+  private ConsoleShellDrawable setPixelMode(boolean enabled, float density) {
+    int grid = enabled ? PixelShellGeometry.designGrid(density) : 1;
+    if (pixelEdges == enabled && designPixelGrid == grid) return this;
+    pixelEdges = enabled;
+    designPixelGrid = grid;
+    // The color ramps stay smooth, but their shell must end on a visible step rather
+    // than an antialiased round corner. Keep the contrasting neon stroke legible.
+    rim.setAntiAlias(!enabled);
+    face.setAntiAlias(!enabled);
+    lip.setAntiAlias(!enabled);
+    if (neonHalo != null) neonHalo.setAntiAlias(!enabled);
+    if (ready) onBoundsChange(getBounds());
+    invalidateSelf();
+    return this;
   }
 
   /** Layer translucent strokes like the playback wave, with no blur or animation layer. */
@@ -155,7 +160,7 @@ final class ConsoleShellDrawable extends Drawable {
     createShape(inner, center, Math.max(0f, cornerPx - inset * .55f));
     // Different bevel insets can snap to different coarse columns. Intersect
     // once per size to prevent a face corner from painting outside its shell.
-    if (controlPixelGrid > 1 && hasBevel) inner.op(outer, Path.Op.INTERSECT);
+    if (pixelEdges && designPixelGrid > 1 && hasBevel) inner.op(outer, Path.Op.INTERSECT);
     if (recessed && hasBevel && topColor == Color.TRANSPARENT && bottomColor == Color.TRANSPARENT) {
       if (transparentRim == null) transparentRim = new Path();
       transparentRim.rewind();
@@ -235,7 +240,8 @@ final class ConsoleShellDrawable extends Drawable {
       if (path == outer) smoothOuter = outer;
       return;
     }
-    int grid = PixelShellGeometry.controlGrid(effectiveCorner, controlPixelGrid);
+    int grid = PixelShellGeometry.contourGrid(effectiveCorner, Math.min(r.width(), r.height()),
+        shape == Shape.CAPSULE, designPixelGrid);
     PixelShellGeometry.ContourKey key = new PixelShellGeometry.ContourKey(
         shape.ordinal(), r.left, r.top, r.right, r.bottom, effectiveCorner, grid);
     CachedContour cached;

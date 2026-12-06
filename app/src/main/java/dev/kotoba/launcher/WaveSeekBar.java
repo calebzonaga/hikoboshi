@@ -22,7 +22,7 @@ final class WaveSeekBar extends SeekBar {
   private final Path wave = new Path();
   private final Path livePath = new Path();
   private final PlaybackWaveSamples liveSamples = new PlaybackWaveSamples();
-  private boolean liveWaveform, overlayVisible, livePathDirty = true;
+  private boolean liveWaveform, overlayVisible, nativeProgressHidden, livePathDirty = true;
   private float liveStart = Float.NaN, liveEnd, liveY, liveAmplitude;
   private final float[] samples = new float[WAVE_COLUMNS];
   private final int pixel;
@@ -82,10 +82,13 @@ final class WaveSeekBar extends SeekBar {
   }
 
   private void updateOverlayTint() {
-    boolean visible = liveWaveform ? liveSamples.size() != 0 : waveEnabled;
-    if (visible == overlayVisible) return;
-    overlayVisible = visible;
-    if (visible) {
+    overlayVisible = liveWaveform ? liveSamples.size() != 0 : waveEnabled;
+    // Real samples are distinct from playback position and may arrive before the
+    // session has reported a duration. Keep the native rail visible in that mode.
+    boolean hide = !liveWaveform && waveEnabled;
+    if (hide == nativeProgressHidden) return;
+    nativeProgressHidden = hide;
+    if (hide) {
       straightTint = getProgressTintList();
       setProgressTintList(ColorStateList.valueOf(Color.TRANSPARENT));
     } else {
@@ -165,6 +168,19 @@ final class WaveSeekBar extends SeekBar {
       length = (thumbX - start) * direction;
       center = thumbYOffset + thumbBounds.exactCenterY();
     }
+    if (liveWaveform && (fraction <= 0f || length < 8f * pixel)) {
+      // With unknown duration or a very short elapsed segment, draw a separate
+      // trace above the real progress rail rather than implying progress.
+      float traceY = center - 2.6f * pixel;
+      float traceAmplitude = Math.min(1.4f * pixel, traceY - getPaddingTop() - pixel);
+      if (traceAmplitude > 0f && right - left > 8f * pixel) {
+        float traceEnd = rtl ? left : right;
+        updateLivePath(start, direction, right - left, traceEnd, traceY, traceAmplitude);
+        if (waveStrokes == null || !strokesEnabled) prepareWaveStrokes(true);
+        canvas.drawPath(livePath, waveStrokes[2]);
+      }
+      return;
+    }
     if (fraction <= 0f || length <= 0f) {
       stopTicks();
       return;
@@ -185,7 +201,8 @@ final class WaveSeekBar extends SeekBar {
     int save = canvas.save();
     // Keep the halo on the played side and put the circle back above the joint.
     canvas.clipRect(Math.min(start, end), 0, Math.max(start, end), getHeight());
-    if (waveStrokes == null || strokesEnabled != isEnabled()) prepareWaveStrokes(isEnabled());
+    boolean vivid = liveWaveform || isEnabled();
+    if (waveStrokes == null || strokesEnabled != vivid) prepareWaveStrokes(vivid);
     for (Paint stroke : waveStrokes) canvas.drawPath(track, stroke);
     if (hasThumb) {
       // super drew the native thumb before the overlay. Repaint only its overlap with the

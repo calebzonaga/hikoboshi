@@ -23,6 +23,15 @@ public final class PixelShellGeometryTest {
         "inner fractional bounds retained");
     List<float[]> flat = stepped(0, 0, 780, 360, 0, 0, 780, 0, 780, 360, 0, 360, 0, 0);
     check(flat.size() == 5, "large rectangles add no points");
+    check(PixelShellGeometry.designGrid(1f) == 3 && PixelShellGeometry.designGrid(2.5f) == 8
+        && PixelShellGeometry.designGrid(Float.NaN) == 1, "shared density-scaled 3dp design tread");
+    check(PixelShellGeometry.contourGrid(15, 60, false, 8) == 7,
+        "regular panels retain at least two stairs per radius");
+    check(PixelShellGeometry.contourGrid(0, 40, true, 8) == 8,
+        "capsule sides use the same design tread instead of defaulting to 1px");
+    check(PixelShellGeometry.contourGrid(10, 8, false, 8) == 1
+        && PixelShellGeometry.contourGrid(0, 8, true, 8) == 2,
+        "miniature controls preserve curvature rather than collapsing into a large block");
     strongerControlCorners();
     repeatedGeometry();
     System.out.println("Pixel shell geometry: stepped corners, flat edges, and fractional bounds passed.");

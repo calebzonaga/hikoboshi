@@ -2,6 +2,19 @@ package dev.kotoba.launcher;
 
 /** Coalesces synchronous feedback for one action, not for a window of elapsed time. */
 final class ActionFeedback {
+  /** One short cue per meaningful wheel step, with no timer or trailing burst. */
+  static final class Detents {
+    // Matches the existing light TAP motor throttle so a fast wheel stays crisp.
+    private static final long GAP_MS = 65;
+    private long last = -1L;
+
+    boolean allows(boolean changed, long now) {
+      if (!changed || (last >= 0 && now >= last && now - last < GAP_MS)) return false;
+      last = now;
+      return true;
+    }
+  }
+
   static final class Cues {
     final String sound, haptic;
     Cues(String sound, String haptic) {

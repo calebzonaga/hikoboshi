@@ -3,4 +3,8 @@
     <item name="daily_next_word_action" type="id"/>
     <item name="favorite_move_earlier" type="id"/>
     <item name="favorite_move_later" type="id"/>
+    <item name="favorite_grid_left" type="id"/>
+    <item name="favorite_grid_right" type="id"/>
+    <item name="favorite_grid_up" type="id"/>
+    <item name="favorite_grid_down" type="id"/>
 </resources>

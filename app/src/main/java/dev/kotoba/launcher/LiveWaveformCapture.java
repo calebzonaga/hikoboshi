@@ -61,7 +61,12 @@ public final class LiveWaveformCapture extends Service {
     if (value == null) {
       if (current != null) end(current, IDLE);
       else reported = IDLE;
-    } else value.onFrame(reported == LIVE ? WAITING : reported, null);
+    } else if (current != null) {
+      // A listener attached just before start has no session to report yet. Sending an
+      // IDLE event here used to make the owner's terminal-frame handling remove this
+      // listener synchronously, so start invariably rejected the newly approved request.
+      value.onFrame(reported == LIVE ? WAITING : reported, null);
+    }
   }
 
   static void start(Context context, int resultCode, Intent consent, int uid) {
@@ -353,9 +358,13 @@ public final class LiveWaveformCapture extends Service {
         AudioPlaybackCaptureConfiguration config = new AudioPlaybackCaptureConfiguration.Builder(projection)
             .addMatchingUid(request.uid)
             .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+            .addMatchingUsage(AudioAttributes.USAGE_GAME)
+            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
             .build();
-        int[] rates = {16_000, 48_000};
-        int[] masks = {AudioFormat.CHANNEL_IN_MONO, AudioFormat.CHANNEL_IN_STEREO};
+        // The playback mix is normally 48 kHz stereo. Start there instead of
+        // accepting a mono input-shaped client that may be silent on some devices.
+        int[] rates = {48_000, 44_100, 16_000};
+        int[] masks = {AudioFormat.CHANNEL_IN_STEREO, AudioFormat.CHANNEL_IN_MONO};
         int rate = 0, channels = 0;
         for (int mask : masks) {
           for (int chosenRate : rates) {
@@ -388,7 +397,7 @@ public final class LiveWaveformCapture extends Service {
         if (recorder == null || !sampling(cycle)) return;
 
         pcm = new short[rate * channels * 8 / 100];
-        boolean waiting = true;
+        boolean waiting = true, receivedSignal = false;
         long lastSignal = SystemClock.elapsedRealtime();
         while (sampling(cycle) && !Thread.currentThread().isInterrupted()) {
           long began = SystemClock.elapsedRealtime();
@@ -398,11 +407,12 @@ public final class LiveWaveformCapture extends Service {
           long now = SystemClock.elapsedRealtime();
           if (normalized != null) {
             lastSignal = now;
+            receivedSignal = true;
             waiting = false;
             deliver(cycle, LIVE, normalized);
           } else {
             int quiet = LivePcmScope.silentFor(now, lastSignal);
-            if (quiet >= LivePcmScope.RELEASE_SILENCE_MS) break;
+            if (LivePcmScope.quietDeadlineReached(now, lastSignal, receivedSignal)) break;
             if (quiet >= LivePcmScope.HIDE_AFTER_MS && !waiting) {
               waiting = true;
               deliver(cycle, WAITING, null);

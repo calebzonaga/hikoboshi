@@ -24,6 +24,19 @@ final class MediaTimeline {
     return (length / SCALE) * progress + (length % SCALE) * progress / SCALE;
   }
 
+  /** Resolves a wheel hold in milliseconds; unknown or live-stream timelines cannot be seeked here. */
+  static long relativeTarget(long length, long elapsed, long updatedAt, float speed, long now,
+      long delta) {
+    if (length <= 0 || elapsed < 0) return -1;
+    long current = Math.min(elapsed, length);
+    if (updatedAt > 0 && now > updatedAt && Float.isFinite(speed) && speed != 0f) {
+      double projected = elapsed + (now - updatedAt) * (double) speed;
+      current = projected <= 0 ? 0 : projected >= length ? length : (long) projected;
+    }
+    if (delta >= 0) return delta >= length - current ? length : current + delta;
+    return delta <= -current ? 0 : current + delta;
+  }
+
   static String firstLabel(String primary, String displayFallback) {
     String preferred = primary == null ? "" : primary.trim();
     return preferred.isEmpty() && displayFallback != null ? displayFallback.trim() : preferred;
