@@ -150,8 +150,12 @@ final class ReaderContext {
 
   // The installed dictionary is the authority: spellings below are only candidate keys.
   static List<String> verbCandidates(String surface) {
-    if (surface.length() < 2 || surface.length() > MAX_INFLECTED_CHARS || !verbSurface(surface))
+    if (surface.length() < 2 || surface.length() > MAX_INFLECTED_CHARS)
       return java.util.Collections.emptyList();
+    // Normalize only the lookup key, never the passage or its original UTF-16 ranges.
+    if (surface.indexOf('\u3099') >= 0 || surface.indexOf('\u309a') >= 0)
+      surface = Normalizer.normalize(surface, Normalizer.Form.NFC);
+    if (!verbSurface(surface)) return java.util.Collections.emptyList();
     // Past-negative verbs share the stem of their plain negative. Check this
     // before the generic past suffix "った" mistakes it for an affirmative verb.
     if (surface.endsWith(PAST_NEGATIVE))

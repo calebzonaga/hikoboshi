@@ -98,8 +98,36 @@ final class ReaderContextTest {
         "unchanged affirmative past and all-kana gating");
     check(ReaderContext.extendedVerbEnd("読まなかった。", 0, 2) == 6,
         "past-negative suffix can join the native token");
+    decomposedVerbPreservesOriginalText();
     spanSearchPreservesBoundariesAndWork();
     System.out.println("ReaderContextTest passed");
+  }
+
+  private static void decomposedVerbPreservesOriginalText() {
+    check(ReaderContext.verbCandidates("食へ\u3099ない").equals(java.util.List.of("食べる"))
+        && ReaderContext.verbCandidates("食へ\u3099ない").equals(ReaderContext.verbCandidates("食べない")),
+        "decomposed dakuten in an ichidan stem recovers the same dictionary key");
+    check(ReaderContext.verbCandidates("泳か\u3099なかった")
+            .equals(ReaderContext.verbCandidates("泳がなかった"))
+        && ReaderContext.verbCandidates("泳か\u3099なかった").contains("泳ぐ"),
+        "decomposed dakuten in a past-negative ending recovers the same dictionary keys");
+    check(ReaderContext.verbCandidates("ハ\u309aッと消えない")
+            .equals(java.util.List.of("パッと消える")),
+        "decomposed handakuten is treated like its composed surface");
+    check(ReaderContext.verbCandidates("へ\u3099ない").isEmpty()
+        && ReaderContext.verbCandidates("食" + "へ\u3099".repeat(9) + "ない").isEmpty()
+        && ReaderContext.verbCandidates("食漢\u3099ない").isEmpty(),
+        "non-kanji, raw-length and invalid dakuten still cannot create candidates");
+
+    String source = "🐈泳いて\u3099。";
+    var hit = ReaderContext.tapRanges(source, 5, new int[] {0, 2, 5, 6, 7}, java.util.List.of());
+    check(hit.stream().anyMatch(r -> r.start == 2 && r.end == 6
+            && source.substring(r.start, r.end).equals("泳いて\u3099")
+            && ReaderContext.verbCandidates(source.substring(r.start, r.end)).contains("泳ぐ"))
+        && hit.stream().allMatch(r -> r.end <= 6),
+        "tap hypotheses use full original UTF-16 offsets, including voiced mark and no punctuation");
+    check(ReaderContext.sentence(source, 2, 6).equals(source),
+        "reading context keeps the original decomposed example");
   }
 
   private static final class SpanReads extends java.util.AbstractList<int[]> {

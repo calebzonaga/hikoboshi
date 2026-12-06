@@ -1,3 +1,3 @@
-0.2.53
+0.2.54
 
-• The train and TV static no longer recheck their start and stop conditions every time they draw a frame. The animation and its timing are unchanged.
+• Reader can look up verbs in text pasted or shared with separate Japanese voicing marks. The displayed passage and its original spelling stay unchanged.
