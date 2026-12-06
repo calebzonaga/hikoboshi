@@ -1,4 +1,6 @@
 <resources>
     <item name="home_search_action" type="id"/>
     <item name="daily_next_word_action" type="id"/>
+    <item name="favorite_move_earlier" type="id"/>
+    <item name="favorite_move_later" type="id"/>
 </resources>
