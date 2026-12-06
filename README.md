@@ -1,42 +1,68 @@
 <p align="center">
-  <img src="docs/artwork/hikoboshi-icon.png" width="80" alt="Hikoboshi’s 16-bit Shinkansen icon">
+  <img src="docs/artwork/hikoboshi-icon.png" width="80" alt="Hikoboshi’s pixel-art train icon">
 </p>
 
 <h1 align="center">彦星 / Hikoboshi</h1>
 
-<p align="center">A Japanese-immersion home screen for Android. Launch an app, look up a word, read a chapter, or review vocabulary.</p>
-
-<p align="center"><strong><a href="https://github.com/calebzonaga/hikoboshi/releases/latest">Download the signed APK</a></strong> · Android 10 or newer</p>
+<p align="center">A Japanese-first Android launcher that feels like a little handheld console.</p>
 
 <p align="center">
-  <img src="docs/demos/trains/daylight-rail.gif" width="540" alt="A pixel train travels through the Tokyo and Atlanta daylight scenes">
+  <strong><a href="https://github.com/calebzonaga/hikoboshi/releases/latest">Download the signed APK</a></strong> ·
+  <a href="#install-or-update">Installation</a> · Android 10 or newer
 </p>
 
-## Install or update
+## Three screens, one swipe
 
-1. Open the [latest release](https://github.com/calebzonaga/hikoboshi/releases/latest) and download `Hikoboshi-*-standalone.apk` under **Assets**, not the source code ZIP.
-2. Open the APK on your Android device. If Android asks, allow **Install unknown apps** for the browser or file manager opening it. You can turn that permission off again after installation.
-3. To use it as your launcher, choose **Hikoboshi** in Android’s **Settings → Apps → Default apps → Home app**. The menu name may vary by phone. You can switch back anytime.
-
-**Updating?** Install the new official APK over the old one. Don’t uninstall or clear data if you want to keep settings and saved words. A debug build or a build signed with a different key cannot replace the official APK. Use the in-app backup before changing variants.
+**Words on the left. Home in the middle. Apps on the right.**
 
 <p align="center">
-  <img src="docs/demos/trains/night-rail.gif" width="470" alt="A pixel train traveling through clear, foggy, and stormy night scenes">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/portrait-demo.png">
+    <img src="docs/demos/portrait-page-swipe.gif" width="340" alt="Portrait demo: Hikoboshi slides from Home to Apps, back through Home, and over to Words">
+  </picture>
 </p>
 
-## Your three screens
+Start at Home with your favorite apps, a word of the day, and a pixel train. Swipe left to browse apps by kana or right to open Words. Pull down from the middle of Home to search. [Skip the motion: portrait still](docs/screenshots/portrait-demo.png).
 
-- **Words · ことば:** Look words up offline, paste Japanese into the Reader, review starred words, and export vocabulary. Long-press supported Japanese labels to see their reading or meaning.
-- **Home · ホーム:** Launch your favorites, see the daily word and train scene, or tap **読む** to continue *The Seven O’Clock Mailbox*. Pull down from the middle of Home to search.
-- **Apps · アプリ:** Find apps with the kana index. You can place the index on either side for one-handed use.
-
-Swipe sideways to move between the three. The launcher, dictionary, saved words, notes, and story work offline. Optional weather uses fixed coordinates for the home city you choose and Tokyo, not GPS or device location. Media controls and direct AnkiDroid export are optional.
+## Turn it sideways
 
 <p align="center">
-  <img src="docs/demos/media-dock.gif" width="540" alt="Hikoboshi’s animated media dock playing Midnight Rail">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/landscape-demo.png">
+    <img src="docs/demos/landscape-tour.gif" width="640" alt="Landscape demo: Hikoboshi’s wide Home layout and side-by-side panels as the launcher switches screens">
+  </picture>
 </p>
 
-## Screenshots
+Landscape gives the clock and scenery their own space beside shortcuts and controls. The kana index stays reachable, and the media dock stays below the workspace. [Skip the motion: landscape still](docs/screenshots/landscape-demo.png).
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/demos/trains/daylight-still.png">
+    <img src="docs/demos/trains/daylight-rail.gif" width="440" alt="Original pixel train scenery by day">
+  </picture>
+</p>
+
+## Make it yours
+
+- **Learn a little Japanese every day.** Hold supported Japanese labels to Examine them. Pick furigana, English guides, or fewer hints as you get comfortable.
+- **Read and look up words offline.** Tap **読む** to open the local EPUB shelf or read Kenji Miyazawa’s *The Acorns and the Wildcat*. In the Reader, tap a word for its meaning. Save useful words, review them later, or export to AnkiDroid.
+- **Build a Home you want to come back to.** Arrange favorites, watch the scenery change with the time, and choose a train at **彦星駅**. Try the 16-bit font, CRT scanlines, or true-black OLED mode.
+
+Memo posts, saved words, and imported books are stored locally. Optional weather uses the Home city you choose and Tokyo, not GPS. Playback controls and direct AnkiDroid export are optional.
+
+<details>
+<summary><strong>More to see: animated media dock</strong></summary>
+
+<p align="center">
+  <img src="docs/demos/media-dock.gif" width="540" alt="Hikoboshi’s media dock showing a playing track and an animated progress rail">
+</p>
+
+</details>
+
+<details>
+<summary><strong>Still screenshots</strong></summary>
+
+The two walkthroughs above were recorded in Hikoboshi 0.2.48. The gallery below includes earlier builds and themes.
 
 <table>
   <tbody>
@@ -53,10 +79,21 @@ Swipe sideways to move between the three. The launcher, dictionary, saved words,
   </tbody>
 </table>
 
+</details>
 
+## Install or update
+
+1. Open the [latest release](https://github.com/calebzonaga/hikoboshi/releases/latest). Under **Assets**, download `Hikoboshi-*-standalone.apk`, not the source ZIP.
+2. Open the APK on your Android device. If asked, allow **Install unknown apps** for the browser or file manager opening it. You can turn that permission off again afterward.
+3. To use Hikoboshi as your launcher, choose it under Android **Settings → Apps → Default apps → Home app**. The menu name can vary by phone. You can switch back anytime.
+
+**Already installed?** Check for an official update in Hikoboshi’s **Settings → Data**, or install the new signed APK over the old one. Downloads and installs ask first. Don’t uninstall or clear data if you want to keep your settings and saved words. A debug build or a build signed with a different key can’t replace the official APK; use the in-app backup for supported settings and saved words before changing variants. Keep your original EPUBs so you can re-import them if you change variants or uninstall; they are not included in the backup.
 
 <p align="center">
-  <img src="docs/demos/trains/weather-rail.gif" width="510" alt="A pixel train passes through the Tokyo snow and Atlanta rain">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/demos/trains/night-still.png">
+    <img src="docs/demos/trains/night-rail.gif" width="410" alt="Original pixel train scenery at night">
+  </picture>
 </p>
 
 ## Build from source
