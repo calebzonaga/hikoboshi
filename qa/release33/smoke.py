@@ -122,7 +122,29 @@ sh('cmd','notification','allow_listener',f'{P}/dev.kotoba.launcher.MediaAccess')
 sh('am','start','-n',f'{F}/.PlayerActivity','--es','command','play')
 wait(lambda:'Fixture Track 01' in media(),'fixture MediaSession')
 launch();see('Fixture Track 01')
-hit('Open player beta')
+time.sleep(1.3)
+dock=False
+for attempt in range(4):
+ n=nodes()
+ if find(n,'NOW PLAYING'):dock=True;break
+ hits=find(n,'Open player beta',P,True)
+ if hits:tap(hits[attempt%len(hits)])
+ time.sleep(.9)
+if not dock and find(nodes(),'NOW PLAYING'):dock=True
+if dock:
+ note('PASS the Home dock opens Now Playing')
+else:
+ dump('dock-entry-diagnostic')
+ note('Dock did not open in this harness; trying the explicit Settings entry')
+ for attempt in range(4):
+  n=nodes()
+  if find(n,'外観') or find(n,'画面配置') or find(n,'言語設定'):break
+  hits=find(n,'設定 · Settings',P,True)
+  if hits:tap(hits[0])
+  time.sleep(.85)
+ else:raise AssertionError('No Settings entry after returning from synthetic external app')
+ row('再生バー・表示効果','Playback','再生')
+ tap(either('再生プレーヤーを開く','Open Now Playing (Beta)')[0])
 see('NOW PLAYING');see('Fixture Track 01');dump('portrait')
 hit('一時停止 · Pause')
 wait(lambda:'callback-pause' in sh('logcat','-d','-s','HikoMediaFixture'),'external pause callback')
@@ -161,4 +183,5 @@ def local_playing():
 wait(local_playing,'synthetic local MP3 is playing in Hikoboshi')
 note('PASS Android file picker and native playback of local MP3')
 assert not re.search(r'Process: '+re.escape(P)+r'(?:\s|,)',sh('logcat','-b','crash','-d'))
+assert dock, 'Playback can work via Settings but Home dock entry is not proven'
 note('PASS signed Android runtime release gate')
