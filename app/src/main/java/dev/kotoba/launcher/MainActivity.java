@@ -6660,7 +6660,21 @@ public final class MainActivity extends Activity {
       hideFuture.setMinHeight(dp(48));
       hideFuture.setOnCheckedChangeListener((view, checked) ->
           local.edit().putBoolean(ReleaseNotes.SHOW_AUTOMATICALLY, !checked).apply());
-      LauncherDialog popup = showConsole(dialogBuilder().setMessage(notes).setView(hideFuture).pinActions()
+      // Give the notes their own bounded reader. Long notes can scroll without
+      // pushing the dismissal button below the Android 10 window's visible area.
+      LinearLayout releaseBody = col();
+      releaseBody.addView(hideFuture, lp(-1, -2));
+      ScrollView reader = new ScrollView(this);
+      reader.setScrollbarFadingEnabled(false);
+      TextView message = text(notes, 16, fg);
+      message.setLineSpacing(dp(2), 1.05f);
+      message.setPadding(dp(5), dp(9), dp(5), dp(8));
+      reader.addView(message, new ScrollView.LayoutParams(-1, -2));
+      int visible = root.getHeight() - root.getPaddingTop() - root.getPaddingBottom();
+      reader.setFillViewport(false);
+      releaseBody.addView(reader, new LinearLayout.LayoutParams(-1,
+          Math.max(dp(44), Math.min(dp(240), visible / 3))));
+      LauncherDialog popup = showConsole(dialogBuilder().setView(releaseBody).pinActions()
           .inspectActions(null).inspectHeading(null).setPositiveButton("Got it", null),
           "What's New in Hikoboshi " + installed.versionName);
       if (popup.isPresented()) {
