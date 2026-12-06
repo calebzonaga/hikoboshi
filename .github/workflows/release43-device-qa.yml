@@ -1,0 +1,34 @@
+name: Hikoboshi 0.2.43 updater Android QA
+on:
+  push:
+    branches: ['qa/0.2.43-updater']
+    paths:
+      - .github/workflows/release43-device-qa.yml
+      - qa/release43/**
+permissions:
+  contents: read
+jobs:
+  offline-updater:
+    if: github.repository == 'calebzonaga/hikoboshi'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 17
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact application source
+        run: |
+          set -euo pipefail
+          source=58d53b997511799906c3aa943b5c16f40070b8bb
+          git merge-base --is-ancestor "$source" HEAD
+          git diff --name-only "$source" HEAD | grep -vE '^(qa/release43/|\.github/workflows/release43-device-qa\.yml$)' >/tmp/disallowed-qa || true
+          test ! -s /tmp/disallowed-qa
+      - name: Verify offline updater on disposable Android
+        run: bash qa/release43/run.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: disposable-updater-qa-043
+          path: qa-evidence/
+          retention-days: 4
