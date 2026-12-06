@@ -13,9 +13,9 @@ export PATH="$(dirname "$sdk"):$apt/emulator:$apt/platform-tools:$PATH"
 test -c /dev/kvm
 sudo setfacl -m "u:$(id -un):rw" /dev/kvm
 test -r /dev/kvm && test -w /dev/kvm
-emulator -accel-check
 img='system-images;android-35;default;x86_64'
-sdkmanager --install "$img"
+sdkmanager --install emulator platform-tools "$img"
+emulator -accel-check
 echo no | avdmanager create avd --name HikoboshiLayout39 --package "$img" --force
 emulator -avd HikoboshiLayout39 -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -accel on -memory 2048 -cores 2 >"$E/emulator.log" 2>&1 &
 pid=$!

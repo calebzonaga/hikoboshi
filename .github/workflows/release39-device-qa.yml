@@ -18,14 +18,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       - name: Verify app inputs and build a temporary emulator APK
         shell: bash
         run: |
           set -euo pipefail
           source=c7937c8c323b196ee412dd45576c31ca12826b5d
-          test "$(git rev-parse HEAD^)" = "$source"
+          git merge-base --is-ancestor "$source" HEAD
           test -z "$(git diff --name-only "$source" HEAD -- app build-apk.sh scripts dictionary)"
           printf '%s/bin\n' "$JAVA_HOME_21_X64" >> "$GITHUB_PATH"
           export PATH="$JAVA_HOME_21_X64/bin:$PATH"
