@@ -8,7 +8,13 @@ final class FavoriteGridLayout {
     return LIST.equals(stored) ? LIST : GRID; // Legacy "mixed" and "grid" both select this grid.
   }
 
-  final int columns, rows, pages, tileGap;
+  static final int MAX_CELLS = 8;
+
+  static boolean canAdd(String layout, int savedPins) {
+    return LIST.equals(arrangement(layout)) || savedPins < MAX_CELLS;
+  }
+
+  final int columns, rows, slots, pages, tileGap;
   private final int width, height;
   private final int minRow;
 
@@ -16,6 +22,7 @@ final class FavoriteGridLayout {
       int tileGap, int minRow) {
     this.columns = columns;
     this.rows = rows;
+    slots = Math.min(MAX_CELLS, columns * rows);
     this.pages = pages;
     this.width = width;
     this.height = height;
@@ -25,13 +32,14 @@ final class FavoriteGridLayout {
 
   static FavoriteGridLayout measure(int width, int height, int count, int plainHeader, int pagedHeader,
       int gap, int columnTarget, int minRow) {
-    int columns = Math.max(1, Math.min(5, (width + gap) / (columnTarget + gap)));
+    count = Math.min(MAX_CELLS, count);
+    int columns = Math.max(1, Math.min(4, (width + gap) / (columnTarget + gap)));
     int plain = Math.max(0, height - plainHeader);
     int plainRows = rowCapacity(plain, minRow, gap);
     boolean paged = count > columns * plainRows;
     int tray = paged ? Math.max(0, height - pagedHeader) : plain;
     int rows = rowCapacity(tray, minRow, gap);
-    int capacity = columns * rows;
+    int capacity = Math.min(MAX_CELLS, columns * rows);
     int pages = Math.max(1, (count + capacity - 1) / capacity);
     return new FavoriteGridLayout(columns, rows, pages, width, tray, gap, minRow);
   }
@@ -56,7 +64,7 @@ final class FavoriteGridLayout {
   }
 
   Footprint pack(int countOnPage, int maxTileWidth, int maxTileHeight, int desiredInset) {
-    int cells = Math.max(1, Math.min(rows * columns, countOnPage));
+    int cells = Math.max(1, Math.min(slots, countOnPage));
     int occupiedRows = (cells + columns - 1) / columns;
     int occupiedColumns = Math.min(columns, cells);
     int columnSpace = Math.max(0, width - (occupiedColumns - 1) * tileGap);

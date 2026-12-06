@@ -32,6 +32,19 @@ public class MainPageSwipeTest {
     check(!MainPageSwipe.qualifies(83, 72, 72), "Do not switch on a diagonal");
     check(MainPageSwipe.qualifies(-90, 24, 72), "A clear left swipe qualifies");
     check(MainPageSwipe.qualifies(90, -24, 72), "A clear right swipe qualifies");
+    check(MainPageSwipe.containsHomeVerticalOrigin(180, 350, 0, 360, 30, 650, 28, 28, 65),
+        "Player and Search both start in the center workspace");
+    check(!MainPageSwipe.containsHomeVerticalOrigin(180, 705, 0, 360, 30, 650, 28, 28, 65),
+        "Media dock sits outside the center gesture");
+    check(!MainPageSwipe.containsHomeVerticalOrigin(25, 350, 0, 360, 30, 650, 28, 28, 65),
+        "Respect the Android back edge");
+    check(MainPageSwipe.containsHomeVerticalOrigin(390, 152, 8, 740, 16, 268, 32, 30, 27),
+        "Center swipe works in the wide workspace");
+    check(MainPageSwipe.qualifiesHomeVertical(17, -70, 48, false), "Up opens Player");
+    check(MainPageSwipe.qualifiesHomeVertical(17, 91, 86, true), "Down opens Search");
+    check(!MainPageSwipe.qualifiesHomeVertical(3, -110, 86, true)
+        && !MainPageSwipe.qualifiesHomeVertical(3, 110, 48, false), "Opposite directions never open");
+    check(!MainPageSwipe.qualifiesHomeVertical(51, -73, 48, false), "Diagonal favors no open");
     check(MainPageSwipe.isUpwardSearchSwipe(8, -32, 28), "Short upward search header drag");
     check(!MainPageSwipe.isUpwardSearchSwipe(8, -32, 72), "Longer search workspace threshold");
     check(MainPageSwipe.isUpwardSearchSwipe(-18, -85, 72), "Clear upward workspace drag");

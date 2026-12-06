@@ -66,6 +66,17 @@ final class MainPageSwipe {
         ? target(page, dx) : null;
   }
 
+  static boolean containsHomeVerticalOrigin(float x, float y, int left, int width, int top,
+      int height, int leftInset, int rightInset, int verticalInset) {
+    return width > 0 && height > 0 && x > left + leftInset && x < (float) left + width - rightInset
+        && y > top + verticalInset && y < (float) top + height - verticalInset;
+  }
+
+  static boolean qualifiesHomeVertical(float dx, float dy, float threshold, boolean downward) {
+    float travel = downward ? dy : -dy;
+    return travel >= threshold && travel > 1.5f * Math.abs(dx);
+  }
+
   static boolean isUpwardSearchSwipe(float dx, float dy, float threshold) {
     return -dy >= threshold && -dy >= 1.4f * Math.abs(dx);
   }

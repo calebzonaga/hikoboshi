@@ -25,6 +25,19 @@ final class PlaybackWaveSamples {
     return levels[index(column, columns, size)];
   }
 
+  /** Limit visible turns to roughly one per 12dp, even for dense PCM frames. */
+  int wideColumns(float span, int pixel) {
+    return Math.max(0, Math.min(size, (int) (span / (6f * pixel)) - 1));
+  }
+
+  /** Boost quiet PCM for display, preserving sign, silence and the full-scale bound. */
+  float displayLevel(int column, int columns) {
+    float input = spread(column, columns);
+    float magnitude = Math.abs(input);
+    if (magnitude <= .012f) return 0f;
+    return Math.copySign((float) Math.sqrt((magnitude - .012f) / .988f), input);
+  }
+
   private static int index(int point, int count, int sourceCount) {
     if (count <= 1) return sourceCount / 2;
     return (int) ((long) point * (sourceCount - 1) / (count - 1));

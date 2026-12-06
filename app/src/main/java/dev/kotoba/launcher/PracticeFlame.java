@@ -8,11 +8,23 @@ final class PracticeFlame {
   static final String SHOW_PREF = "practiceFlameVisible";
   static final String MARKED_AT_PREF = "practiceFlameMarkedAt";
   static final long UNMARKED = Long.MIN_VALUE;
+  static final int EMBER = 0xfff58f50;
+  private static final int LIGHT_LIT_INK = 0xffa3340d;
 
   private PracticeFlame() {}
 
   static ZoneId homeZone(ZoneId selectedHome, ZoneId device) {
     return selectedHome == null ? device : selectedHome;
+  }
+
+  static long afterTap(long markedAtMillis, Instant now, ZoneId homeZone) {
+    return lit(markedAtMillis, now, homeZone) ? UNMARKED : now.toEpochMilli();
+  }
+
+  static int ink(int tint, boolean light, int fallback, int well, int background) {
+    if (tint == EMBER && light && AppIconPalette.contrast(LIGHT_LIT_INK, well) >= 4.5
+        && AppIconPalette.contrast(LIGHT_LIT_INK, background) >= 4.5) return LIGHT_LIT_INK;
+    return HomeKanjiGlow.ink(tint, light, fallback, well, background);
   }
 
   static boolean lit(long markedAtMillis, Instant now, ZoneId homeZone) {

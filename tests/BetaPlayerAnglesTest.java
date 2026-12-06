@@ -8,24 +8,29 @@ public final class BetaPlayerAnglesTest {
     check(18, 0, -18);
     check(0, 0, 0);
     check(-170, 160, -30);
-    checkLayout(360, 720, 272, 304, false); // compact portrait
-    checkLayout(720, 360, 272, 304, true);  // same frame and wheel in landscape
-    checkLayout(640, 304, 272, 304, true);  // short safe viewport, after top/bottom insets
-    checkLayout(568, 290, 272, 272, true);  // older/narrow landscape, no surface overflow
-    checkLayout(282, 480, 266, 266, false); // split/narrow portrait
-    checkLayout(420, 360, 272, 304, false); // too narrow for two panes; use vertical scroll
-    checkLayout(320, 160, 144, 304, false); // very short safe viewport
-    System.out.println("Beta player wheel wraps angles and keeps its screen dimensions independent of the menu.");
+    checkLayout(360, 720, 184, 348, false);
+    checkLayout(720, 360, 184, 348, true);
+    checkLayout(412, 820, 184, 400, false);
+    checkLayout(820, 412, 184, 400, true);
+    checkLayout(500, 840, 184, 420, false);
+    checkLayout(840, 500, 184, 420, true);
+    checkLayout(640, 304, 140, 292, true);
+    checkLayout(568, 290, 126, 278, true);
+    checkLayout(282, 480, 184, 270, false);
+    checkLayout(420, 360, 184, 348, false); // constrained landscape stacks, but retains the LCD size
+    checkLayout(320, 160, 184, 148, false);
+    System.out.println("Beta player wheel wraps angles and the independent display fits both orientations.");
   }
 
-  private static void checkLayout(int width, int height, int wantFace, int wantGlass, boolean wantWide) {
-    int face = BetaPlayerView.faceSize(Math.min(width, height), 8);
-    int inner = Math.max(0, width - 16);
-    int wheel = Math.min(inner, Math.max(180, face));
-    boolean wide = BetaPlayerView.horizontalFace(width, height, wheel, 8, 8);
-    int glass = Math.min(BetaPlayerView.glassWidth(inner), inner - (wide ? wheel + 8 : 0));
-    if (face != wantFace || glass != wantGlass || wide != wantWide)
-      throw new AssertionError(width + "×" + height + " -> " + face + ", " + glass + ", " + wide);
+  private static void checkLayout(int width, int height, int wantWheel, int wantGlass, boolean wantWide) {
+    int display = BetaPlayerView.displaySize(Math.min(width, height), 6);
+    int inner = Math.max(0, width - 12);
+    boolean wide = BetaPlayerView.horizontalFace(width, height, display);
+    int wheel = BetaPlayerView.wheelSize(inner - (wide ? display + 8 : 0), height, wide);
+    if (wheel != wantWheel || display != wantGlass || wide != wantWide)
+      throw new AssertionError(width + "×" + height + " -> " + wheel + ", " + display + ", " + wide);
+    if (wide && (wheel + 144 + 8 > height - 12 || width - 12 - display - 8 < 152))
+      throw new AssertionError("Landscape controls don't fit alongside the display");
   }
 
   private static void check(int from, int to, int expected) {

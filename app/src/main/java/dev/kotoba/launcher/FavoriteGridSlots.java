@@ -36,10 +36,39 @@ final class FavoriteGridSlots {
     return trim(cells);
   }
 
+  /** Project previous placements without discarding the remaining saved shortcuts. */
+  static List<String> gridPositions(String stored, List<String> orderedPins) {
+    List<String> cells = positions(stored, orderedPins);
+    int limit = FavoriteGridLayout.MAX_CELLS;
+    for (int within = 0, beyond = limit; within < limit && beyond < cells.size(); within++) {
+      if (!cells.get(within).isEmpty()) continue;
+      while (beyond < cells.size() && cells.get(beyond).isEmpty()) beyond++;
+      if (beyond < cells.size()) Collections.swap(cells, within, beyond++);
+    }
+    return trim(cells);
+  }
+
+  static int overflowCount(List<String> cells) {
+    int count = 0;
+    for (int i = FavoriteGridLayout.MAX_CELLS; i < cells.size(); i++)
+      if (!cells.get(i).isEmpty()) count++;
+    return count;
+  }
+
+  static int stepOccupied(List<String> cells, String key, int step, Set<String> available) {
+    int size = Math.min(cells.size(), FavoriteGridLayout.MAX_CELLS);
+    int source = cells.indexOf(key), delta = Integer.signum(step);
+    if (source < 0 || source >= size || delta == 0) return -1;
+    for (int i = source + delta; i >= 0 && i < size; i += delta)
+      if (available.contains(cells.get(i))) return i;
+    return -1;
+  }
+
   static List<String> snap(List<String> cells, String item, int target, int renderedEnd,
       Set<String> available) {
     int start = cells.indexOf(item);
-    if (start < 0 || target < 0 || target >= renderedEnd || start == target
+    if (start < 0 || start >= FavoriteGridLayout.MAX_CELLS || target < 0
+        || target >= Math.min(renderedEnd, FavoriteGridLayout.MAX_CELLS) || start == target
         || !available.contains(item)) return null;
     List<String> moved = new ArrayList<>(cells);
     while (moved.size() <= target) moved.add("");

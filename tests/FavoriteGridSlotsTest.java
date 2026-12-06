@@ -32,8 +32,22 @@ final class FavoriteGridSlotsTest {
     if (FavoriteGridSlots.adjacent(5, 0, 6, 3, 1, 0) != -1
         || FavoriteGridSlots.adjacent(5, 0, 6, 3, 0, -1) != 2
         || FavoriteGridSlots.adjacent(6, 6, 12, 3, -1, 0) != -1
-        || FavoriteGridSlots.adjacent(6, 6, 12, 3, 1, 0) != 7)
+        || FavoriteGridSlots.adjacent(6, 6, 12, 3, 1, 0) != 7
+        || FavoriteGridSlots.adjacent(6, 6, 8, 3, -1, 0) != -1
+        || FavoriteGridSlots.adjacent(6, 6, 8, 3, 1, 0) != 7
+        || FavoriteGridSlots.adjacent(7, 6, 8, 3, 1, 0) != -1)
       throw new AssertionError("Accessible cell movements may not wrap rows or change pages");
+    List<String> ten = List.of("a", "b", "c", "d", "e", "f", "g", "h", "i", "j");
+    eq(ten, FavoriteGridSlots.gridPositions(String.join("\n", ten), ten));
+    List<String> recovered = FavoriteGridSlots.gridPositions(
+        "@grid-v1\na\nb\n\nd\ne\nf\ng\nh\ni\nj", List.of("a", "b", "d", "e", "f", "g", "h", "i", "j"));
+    eq(List.of("a", "b", "i", "d", "e", "f", "g", "h", "", "j"), recovered);
+    if (FavoriteGridSlots.overflowCount(recovered) != 1
+        || FavoriteGridSlots.stepOccupied(recovered, "h", 1, Set.copyOf(ten)) != -1
+        || FavoriteGridSlots.stepOccupied(recovered, "f", -1, Set.of("d", "f")) != 3
+        || FavoriteGridSlots.snap(recovered, "a", 8, 10, Set.copyOf(ten)) != null
+        || FavoriteGridSlots.snap(recovered, "j", 0, 10, Set.copyOf(ten)) != null)
+      throw new AssertionError("Grid cap preserves but does not drag into overflow");
     System.out.println("FavoriteGridSlotsTest: migration, fixed cells, swap, add/remove, reserved positions");
   }
 

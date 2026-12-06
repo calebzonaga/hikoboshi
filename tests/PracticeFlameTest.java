@@ -22,6 +22,28 @@ public final class PracticeFlameTest {
     check(!PracticeFlame.lit(shortDay, Instant.parse("2026-03-09T04:00:00Z"), home),
         "23-hour day resets at civil midnight, not after 24 hours");
     check(!PracticeFlame.lit(PracticeFlame.UNMARKED, Instant.ofEpochMilli(0), device), "no automatic marking");
+    Instant later = Instant.parse("2026-03-08T04:58:00Z");
+    long lit = PracticeFlame.afterTap(PracticeFlame.UNMARKED, later, home);
+    check(lit == later.toEpochMilli(), "first tap records precisely now");
+    check(PracticeFlame.afterTap(lit, later.plusSeconds(1), home) == PracticeFlame.UNMARKED,
+        "second tap unmarks the same home day");
+    check(PracticeFlame.afterTap(PracticeFlame.UNMARKED, later.plusSeconds(2), home)
+        == later.plusSeconds(2).toEpochMilli(), "can mark again after undo");
+    Instant midnight = Instant.parse("2026-03-08T05:00:00Z");
+    check(PracticeFlame.afterTap(lit, midnight, home) == midnight.toEpochMilli(),
+        "tap at Home midnight starts a new day rather than undoing yesterday");
+    for (int i = 0; i < 4; i++) {
+      int[] colors = ThemePalette.colors(i, true);
+      int ink = PracticeFlame.ink(PracticeFlame.EMBER, true, colors[6], colors[4], colors[0]);
+      check(ink == 0xffa3340d && AppIconPalette.contrast(ink, colors[0]) >= 4.5
+          && AppIconPalette.contrast(ink, colors[4]) >= 4.5, "vivid active ink on light palette " + i);
+      check(PracticeFlame.ink(HomeKanjiGlow.NONE, true, colors[6], colors[4], colors[0])
+          == colors[6], "unlit text is unchanged");
+      int[] dark = ThemePalette.colors(i, false);
+      check(PracticeFlame.ink(PracticeFlame.EMBER, false, dark[6], dark[4], dark[0])
+          == HomeKanjiGlow.ink(PracticeFlame.EMBER, false, dark[6], dark[4], dark[0]),
+          "existing dark glow is unchanged");
+    }
     System.out.println("Practice flame uses the Home/device civil day and clears at DST midnight.");
   }
 

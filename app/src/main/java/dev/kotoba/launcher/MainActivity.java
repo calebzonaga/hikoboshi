@@ -2162,10 +2162,10 @@ public final class MainActivity extends Activity {
       if (page.equals("home") && flag(PracticeFlame.SHOW_PREF, false)) {
         TextView flame = practiceFlame = fitText("火", 14, 11, 1, muted);
         flame.setGravity(Gravity.CENTER);
-        press(flame, () -> markPracticeToday(flame), "", null, null, null);
+        press(flame, () -> togglePracticeToday(flame), "", null, null, null);
         inspectSetting(flame, "火", "ひ",
-            "Practice flame. Tap to mark today's practice until midnight in your Home city,"
-                + " or your device timezone if you haven't selected a city.");
+            "Practice flame. Tap to mark today’s practice; tap again to undo. The flame resets "
+                + "at midnight in your Home city, or at device midnight if you haven’t chosen one.");
         surface.addView(flame, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
         flame.setVisibility(View.GONE);
       }
@@ -2827,7 +2827,7 @@ public final class MainActivity extends Activity {
 
     int adjacentCell(int source, int horizontal, int vertical) {
       int direction = tray.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? -1 : 1;
-      int target = FavoriteGridSlots.adjacent(source, renderedEnd - slots, renderedEnd, columns,
+      int target = FavoriteGridSlots.adjacent(source, source / slots * slots, renderedEnd, columns,
           horizontal * direction, vertical);
       for (FavoriteDragTile cell : tiles) if (cell.gridCell == target) return target;
       return -1; // Unavailable apps occupy their reserved cell but cannot be displaced.
@@ -2970,14 +2970,15 @@ public final class MainActivity extends Activity {
     boolean list = FavoriteGridLayout.LIST.equals(FavoriteGridLayout.arrangement(
         get("layout", FavoriteGridLayout.GRID)));
     List<String> gridCells = list ? Collections.emptyList()
-        : FavoriteGridSlots.positions(get("favoriteOrder", ""), shortcutUndoIds());
+        : FavoriteGridSlots.gridPositions(get("favoriteOrder", ""), shortcutUndoIds());
+    int overflow = list ? 0 : FavoriteGridSlots.overflowCount(gridCells);
     Map<String, AppEntry> gridApps = new HashMap<>();
     Map<AppEntry, Integer> visibleRanks = new HashMap<>();
     if (!list) {
-      for (int i = 0; i < favorites.size(); i++) {
-        AppEntry app = favorites.get(i);
-        gridApps.put(app.component.flattenToString(), app);
-        visibleRanks.put(app, i);
+      for (AppEntry app : favorites) gridApps.put(app.component.flattenToString(), app);
+      for (int i = 0; i < Math.min(FavoriteGridLayout.MAX_CELLS, gridCells.size()); i++) {
+        AppEntry app = gridApps.get(gridCells.get(i));
+        if (app != null) visibleRanks.put(app, visibleRanks.size());
       }
     }
     int gapSize = list ? 3 : compactFavorites ? 5 : 7;
@@ -3001,7 +3002,7 @@ public final class MainActivity extends Activity {
       columns = grid.columns;
       rows = grid.rows;
     }
-    int slots = columns * rows;
+    int slots = list ? columns * rows : grid.slots;
     int pages = list ? Math.max(1, (favorites.size() + slots - 1) / slots) : grid.pages;
     favoritePage = Math.max(0, Math.min(favoritePage, pages - 1));
 
@@ -3014,6 +3015,11 @@ public final class MainActivity extends Activity {
             ? "よく使うアプリ · Frequently used apps. Drag a tile's grip to reorder it."
             : "よく使うアプリ · Frequently used apps. Drag a tile's grip to a grid cell.");
     title.addView(heading, new LinearLayout.LayoutParams(0, -1, 1));
+    if (overflow > 0) {
+      title.addView(miniButton("＋" + overflow, "", "保存したアプリ · "
+          + overflow + " more saved shortcuts in List or Edit Home", this::openHomeAppPicker),
+          lp(48, -1));
+    }
     if (pages > 1) {
       title.addView(miniButton("‹", "", "前へ · Previous shortcuts",
           () -> turnFavoritesPage(slot, -1, pages)), lp(44, -1));
@@ -3095,6 +3101,7 @@ public final class MainActivity extends Activity {
     }
 
     int from = favoritePage * slots, to = Math.min(favorites.size(), from + slots);
+    int renderedEnd = list ? from + slots : Math.min(FavoriteGridLayout.MAX_CELLS, from + slots);
     int occupiedRows = list ? (to - from + columns - 1) / columns : rows;
     int visibleRows, verticalInset, cellWidth;
     if (list) {
@@ -3110,7 +3117,7 @@ public final class MainActivity extends Activity {
       verticalInset = Math.min(dp(5), Math.max(0, spareHeight / 2));
       cellWidth = width - 2 * sideInset;
     } else {
-      FavoriteGridLayout.Footprint footprint = grid.pack(slots, dp(compactFavorites ? 112 : 118),
+      FavoriteGridLayout.Footprint footprint = grid.pack(renderedEnd - from, dp(compactFavorites ? 112 : 118),
           dp(compactFavorites ? 90 : 98), dp(5));
       if (footprint.tileWidth <= 0 || footprint.tileHeight <= 0) return;
       visibleRows = footprint.rows;
@@ -3129,8 +3136,8 @@ public final class MainActivity extends Activity {
     favoriteTiles.setClipChildren(false);
     favoriteTiles.setClipToPadding(false);
     tray.addView(favoriteTiles, lp(-1, -2));
-    FavoriteInlineOrder order = new FavoriteInlineOrder(favoriteTiles, slots, favorites.size(),
-        !list, from + slots, columns);
+    FavoriteInlineOrder order = new FavoriteInlineOrder(favoriteTiles, slots,
+        list ? favorites.size() : visibleRanks.size(), !list, renderedEnd, columns);
     favoriteInlineOrder = order;
     int gripSize = (list ? to - from < 2 : slots < 2) || rowHeightPx < dp(36) ? 0
         : !list && cellWidth >= dp(68) && rowHeightPx >= dp(60) ? 30 : 23;
@@ -3142,7 +3149,7 @@ public final class MainActivity extends Activity {
       line.setBaselineAligned(false);
       line.setClipChildren(false);
       line.setClipToPadding(false);
-      for (int i = 0; i < columns; i++) {
+      for (int i = 0; i < columns && (list || start + i < renderedEnd); i++) {
         if (i > 0) gap(line, gapSize);
         int at = start + i;
         String id = !list && at < gridCells.size() ? gridCells.get(at) : "";
@@ -3312,19 +3319,25 @@ public final class MainActivity extends Activity {
     go("home", "back");
   }
 
-  private void setPinned(AppEntry app, boolean pin) {
-    changeShortcutPin(app.component.flattenToString(), app.label, pin);
+  private boolean setPinned(AppEntry app, boolean pin) {
+    return changeShortcutPin(app.component.flattenToString(), app.label, pin);
   }
 
-  private void changeShortcutPin(String key, String title, boolean pin) {
+  private boolean changeShortcutPin(String key, String title, boolean pin) {
     Set<String> set = favorites();
-    handleShortcutPinChange(key, title, set.contains(key), pin);
+    boolean wasPinned = set.contains(key);
+    if (pin && !wasPinned && !FavoriteGridLayout.canAdd(get("layout", FavoriteGridLayout.GRID), set.size())) {
+      toast("グリッドは8件まで · Grid is full. Use List to keep more shortcuts.");
+      return false;
+    }
+    handleShortcutPinChange(key, title, wasPinned, pin);
     SharedPreferences.Editor edit = prefs.edit();
     saveCurrentShortcutSlots(edit, key, title);
     if (pin) set.add(key);
     else set.remove(key);
     edit.putStringSet("favorites", set).apply();
     sound("complete");
+    return true;
   }
 
   private void handleShortcutPinChange(String key, String title, boolean wasPinned, boolean pin) {
@@ -4461,14 +4474,18 @@ public final class MainActivity extends Activity {
     }
   }
 
-  private void markPracticeToday(View target) {
+  private void togglePracticeToday(View target) {
     if (target != practiceFlame || !page.equals("home") || expanding) return;
     java.time.Instant now = java.time.Instant.now();
     ZoneId zone = practiceHomeZone();
-    if (PracticeFlame.lit(lastPracticeMark(), now, zone)) return;
-    prefs.edit().putLong(PracticeFlame.MARKED_AT_PREF, now.toEpochMilli()).apply();
+    long next = PracticeFlame.afterTap(lastPracticeMark(), now, zone);
+    boolean undo = next == PracticeFlame.UNMARKED;
+    SharedPreferences.Editor edit = prefs.edit();
+    if (undo) edit.remove(PracticeFlame.MARKED_AT_PREF);
+    else edit.putLong(PracticeFlame.MARKED_AT_PREF, next);
+    edit.apply();
     updatePracticeFlame(now, zone);
-    sound("complete");
+    sound(undo ? "back" : "complete");
   }
 
   private void updatePracticeFlame(java.time.Instant now, ZoneId zone) {
@@ -4476,10 +4493,11 @@ public final class MainActivity extends Activity {
     boolean lit = PracticeFlame.lit(lastPracticeMark(), now, zone);
     if (practiceFlame.getContentDescription() != null && practiceFlame.isSelected() == lit) return;
     practiceFlame.setSelected(lit);
-    practiceFlame.setClickable(!lit);
-    applyHomeKanjiGlow(practiceFlame, lit ? 0xfff58f50 : HomeKanjiGlow.NONE,
-        readableSecondary(muted, well, bg));
-    String state = lit ? "今日は練習済み · Today marked" : "今日の練習を記録 · Mark today’s practice";
+    int tint = lit ? PracticeFlame.EMBER : HomeKanjiGlow.NONE;
+    int ink = PracticeFlame.ink(tint, lightNavigation, readableSecondary(muted, well, bg), well, bg);
+    applyHomeKanjiInk(practiceFlame, ink, tint);
+    String state = lit ? "今日は練習済み。タップで取り消す · Today marked. Tap to undo"
+        : "今日の練習を記録 · Mark today’s practice";
     practiceFlame.setContentDescription("火 · Practice flame · " + state);
   }
 
@@ -4564,7 +4582,10 @@ public final class MainActivity extends Activity {
   }
 
   private void applyHomeKanjiGlow(TextView view, int tint, int foreground) {
-    int ink = HomeKanjiGlow.ink(tint, lightNavigation, foreground, well, bg);
+    applyHomeKanjiInk(view, HomeKanjiGlow.ink(tint, lightNavigation, foreground, well, bg), tint);
+  }
+
+  private void applyHomeKanjiInk(TextView view, int ink, int tint) {
     if (view.getCurrentTextColor() != ink) view.setTextColor(ink);
     int shadow = HomeKanjiGlow.shadow(tint, lightNavigation);
     if (view.getShadowColor() != shadow)
@@ -6174,7 +6195,16 @@ public final class MainActivity extends Activity {
   }
 
   private boolean moveFavorite(AppEntry app, int step) {
+    if (!active || !page.equals("home") || expanding) return false;
     List<AppEntry> list = orderedFavorites();
+    FavoriteInlineOrder order = favoriteInlineOrder;
+    if (order != null && order.grid) {
+      Set<String> launchable = new HashSet<>();
+      for (AppEntry entry : list) launchable.add(entry.component.flattenToString());
+      List<String> cells = FavoriteGridSlots.gridPositions(get("favoriteOrder", ""), shortcutUndoIds());
+      int target = FavoriteGridSlots.stepOccupied(cells, app.component.flattenToString(), step, launchable);
+      return target >= 0 && snapHomeFavorite(app, target, FavoriteGridLayout.MAX_CELLS, order.slots, true);
+    }
     int i = favoriteIndex(list, app);
     int destination = i + step;
     if (i < 0 || destination < 0 || destination >= list.size()
@@ -6198,7 +6228,7 @@ public final class MainActivity extends Activity {
     String from = app.component.flattenToString();
     Set<String> available = new HashSet<>();
     for (AppEntry entry : orderedFavorites()) available.add(entry.component.flattenToString());
-    List<String> cells = FavoriteGridSlots.positions(get("favoriteOrder", ""), shortcutUndoIds());
+    List<String> cells = FavoriteGridSlots.gridPositions(get("favoriteOrder", ""), shortcutUndoIds());
     List<String> moved = FavoriteGridSlots.snap(cells, from, target, renderedEnd, available);
     if (moved == null) return false;
     put("favoriteOrder", FavoriteGridSlots.encode(moved));
@@ -7100,7 +7130,7 @@ public final class MainActivity extends Activity {
     button.setPadding(dp(5), 0, dp(5), 0);
     pressDrawerRow(button, () -> {
       boolean adding = !pinned.contains(id);
-      setPinned(app, adding);
+      if (!setPinned(app, adding)) return;
       if (adding) pinned.add(id);
       else pinned.remove(id);
       updateDrawerPinButton(button, app, adding);
@@ -8118,11 +8148,9 @@ public final class MainActivity extends Activity {
     setMediaLink(mediaText, canOpenPlayer);
     String appAction = target.equals(livePlayer) ? "プレーヤーを開く · Open player app"
         : "最後のプレーヤーを開く · Open last player app";
-    String swipeAction = "上にスワイプ：再生プレーヤー · Swipe up for Now Playing";
-    String albumDescription = canOpenPlayer ? appAction + (canSwipePlayer ? " · " + swipeAction : "")
-        : canSwipePlayer ? swipeAction : null;
-    mediaAlbum.setContentDescription(albumDescription);
-    mediaAlbum.setImportantForAccessibility(canOpenPlayer || canSwipePlayer
+    String swipeAction = "ホーム中央から上にスワイプ · Swipe up from the middle of Home for Now Playing";
+    mediaAlbum.setContentDescription(canOpenPlayer ? appAction : null);
+    mediaAlbum.setImportantForAccessibility(canOpenPlayer
         ? View.IMPORTANT_FOR_ACCESSIBILITY_YES : View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
     mediaText.setContentDescription((hasTitle ? title + " · " : "") + statusDescription
         + (hasArtist ? " · " + artist : "")
@@ -8611,7 +8639,7 @@ public final class MainActivity extends Activity {
     body.addView(card, lp(-1, -2));
     gap(body, 12);
     toggle(body, "再生プレーヤー（ベータ）", "さいせいプレーヤー（ベータ）",
-        "Now Playing (Beta): a quick wheel for your current external player or MP3 files you choose.",
+        "Now Playing (Beta): swipe up from the middle of Home for your current player or local MP3s.",
         PLAYER_BETA, false, this::betaToggleChanged);
     if (betaEnabled())
       body.addView(settingsButton("再生プレーヤーを開く", "さいせいプレーヤーをひらく",
@@ -11665,7 +11693,7 @@ public final class MainActivity extends Activity {
           homeLayouts();
           gap(body, 10);
           toggle(body, "練習の火", "れんしゅうのひ",
-              "Practice flame. Show a small 火 beside the Home battery so you can mark today’s practice.",
+              "Practice flame. Tap the 火 beside the Home battery to mark or unmark today’s practice.",
               PracticeFlame.SHOW_PREF, false, this::render);
           gap(body, 18);
           drawerRailSettings();
@@ -12805,6 +12833,28 @@ public final class MainActivity extends Activity {
         && y >= betaTouchLocation[1] && y < betaTouchLocation[1] + Math.min(view.getHeight(), heightLimit);
   }
 
+  private boolean canStartHomeVerticalSwipe(MotionEvent e) {
+    if (!page.equals("home") || editing || expanding || root == null || workspace == null
+        || (scroll != null && scroll.getScrollY() != 0)) return false;
+    android.view.accessibility.AccessibilityManager access =
+        getSystemService(android.view.accessibility.AccessibilityManager.class);
+    if (access != null && access.isTouchExplorationEnabled()) return false;
+    int leftInset = dp(28), rightInset = leftInset;
+    WindowInsets windowInsets = root.getRootWindowInsets();
+    if (windowInsets != null) {
+      android.graphics.Insets system = windowInsets.getSystemGestureInsets();
+      leftInset = Math.max(leftInset, system.left);
+      rightInset = Math.max(rightInset, system.right);
+    }
+    root.getLocationOnScreen(betaTouchLocation);
+    int left = betaTouchLocation[0], width = root.getWidth();
+    workspace.getLocationOnScreen(betaTouchLocation);
+    int height = workspace.getHeight();
+    int verticalInset = Math.max(dp(15), Math.round(height * .10f));
+    return MainPageSwipe.containsHomeVerticalOrigin(e.getRawX(), e.getRawY(), left, width,
+        betaTouchLocation[1], height, leftInset, rightInset, verticalInset);
+  }
+
   private boolean handleBetaSwipe(MotionEvent e) {
     int action = e.getActionMasked();
     if (action == MotionEvent.ACTION_DOWN) {
@@ -12816,27 +12866,33 @@ public final class MainActivity extends Activity {
       betaSwipeHiding = betaLayer != null;
       betaSwipeX = e.getRawX();
       betaSwipeY = e.getRawY();
-      View header = betaPlayerView == null ? null : betaPlayerView.dismissGestureHeader();
+      View dismissSurface = betaPlayerView == null ? null : betaPlayerView.dismissGestureSurface();
       betaSwipeArmed = betaSwipeHiding
-          ? !betaClosing && (betaTouchInside(header, betaSwipeX, betaSwipeY, Integer.MAX_VALUE)
+          ? !betaClosing && (betaTouchInside(dismissSurface, betaSwipeX, betaSwipeY, Integer.MAX_VALUE)
               || betaTouchInside(betaLayer, betaSwipeX, betaSwipeY,
                   betaLayer.getPaddingTop() + dp(24)))
-          : betaTouchInside(mediaAlbum, betaSwipeX, betaSwipeY, Integer.MAX_VALUE)
-              || betaTouchInside(mediaText, betaSwipeX, betaSwipeY, Integer.MAX_VALUE);
+          : canStartHomeVerticalSwipe(e);
     } else if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP) {
       boolean consumed = betaSwipeConsumed;
       betaSwipeArmed = betaSwipeConsumed = false;
       return consumed;
     } else if (e.getPointerCount() != 1) betaSwipeArmed = false;
     else if (action == MotionEvent.ACTION_MOVE && betaSwipeArmed) {
-      float dx = Math.abs(e.getRawX() - betaSwipeX), dy = e.getRawY() - betaSwipeY;
-      if ((betaSwipeHiding ? dy : -dy) >= dp(betaSwipeHiding ? 36 : 48) && Math.abs(dy) > dx * 1.5f) {
+      if (!betaSwipeHiding && (favoriteGripOwner != null || swallowSectionGesture
+          || LauncherDialog.isShowing(this) || !page.equals("home") || editing || expanding)) {
+        betaSwipeArmed = false;
+        return false;
+      }
+      float dx = e.getRawX() - betaSwipeX, dy = e.getRawY() - betaSwipeY;
+      if (MainPageSwipe.qualifiesHomeVertical(dx, dy, dp(betaSwipeHiding ? 36 : 48),
+          betaSwipeHiding)) {
         cancelChildTouch(e);
+        clearWorkspaceGesture();
         betaSwipeArmed = false;
         betaSwipeConsumed = true;
         if (betaSwipeHiding) closeBetaPlayer(true);
         else showBetaPlayer(true);
-      } else if (dx > dp(30) && dx > Math.abs(dy)) betaSwipeArmed = false;
+      } else if (Math.abs(dx) > dp(30) && Math.abs(dx) > Math.abs(dy)) betaSwipeArmed = false;
     }
     return betaSwipeConsumed;
   }
@@ -12883,13 +12939,7 @@ public final class MainActivity extends Activity {
       downX = e.getX();
       downY = e.getY();
       prepareSearchDismiss(e);
-      canPull =
-          page.equals("home")
-          && (scroll == null || scroll.getScrollY() == 0)
-          && workspace != null
-          && downY > workspace.getTop() + dp(15)
-          && downY < workspace.getBottom()
-          && !editing && !expanding;
+      canPull = canStartHomeVerticalSwipe(e);
       if (MainPageSwipe.isMainPage(page) && !editing && !expanding && canStartSectionSwipe(e)) {
         swipeStartPage = page;
         swipeWorkspace = workspace;
@@ -12960,7 +13010,8 @@ public final class MainActivity extends Activity {
           return true;
         }
       }
-      if (action == MotionEvent.ACTION_MOVE && canPull && dy > dp(86) && Math.abs(dx) < dp(65)) {
+      if (action == MotionEvent.ACTION_MOVE && canPull
+          && MainPageSwipe.qualifiesHomeVertical(dx, dy, dp(86), true)) {
         cancelChildTouch(e);
         clearWorkspaceGesture();
         swallowSectionGesture = true;

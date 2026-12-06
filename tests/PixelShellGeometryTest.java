@@ -23,8 +23,10 @@ public final class PixelShellGeometryTest {
         "inner fractional bounds retained");
     List<float[]> flat = stepped(0, 0, 780, 360, 0, 0, 780, 0, 780, 360, 0, 360, 0, 0);
     check(flat.size() == 5, "large rectangles add no points");
-    check(PixelShellGeometry.designGrid(1f) == 3 && PixelShellGeometry.designGrid(2.5f) == 8
-        && PixelShellGeometry.designGrid(Float.NaN) == 1, "shared density-scaled 3dp design tread");
+    check(PixelShellGeometry.designGrid(1f) == 1 && PixelShellGeometry.designGrid(2.5f) == 2
+        && PixelShellGeometry.designGrid(5f) == 2 && PixelShellGeometry.designGrid(Float.NaN) == 1,
+        "fine design tread never exceeds two physical pixels");
+    shallowSidesRemainBowed();
     check(PixelShellGeometry.contourGrid(15, 60, false, 8) == 7,
         "regular panels retain at least two stairs per radius");
     check(PixelShellGeometry.contourGrid(0, 40, true, 8) == 8,
@@ -35,6 +37,32 @@ public final class PixelShellGeometryTest {
     strongerControlCorners();
     repeatedGeometry();
     System.out.println("Pixel shell geometry: stepped corners, flat edges, and fractional bounds passed.");
+  }
+
+  private static void shallowSidesRemainBowed() {
+    int grid = PixelShellGeometry.bowedGrid(96, 40, 11, 2);
+    check(grid == 1, "shallow 3.4px CRT bow needs one-pixel tread even at high density");
+    check(PixelShellGeometry.bowedGrid(210, 108, 23, 2) == 2,
+        "larger outline retains a gentle two-pixel tread");
+    // Sample the drawable's cubic that sweeps from the shoulder to the widest
+    // point at mid-height. An exact center sample also represents the return.
+    float depth = PixelShellGeometry.bowDepth(96, 40, 11);
+    float[] samples = new float[17 * 2];
+    for (int i = 0; i <= 16; i++) {
+      float t = i / 16f, u = 1 - t, shoulder = 96 - depth, control = 96 + depth / 3f;
+      samples[2 * i] = shoulder * (u * u * u + t * t * t)
+          + 3 * control * (u * u * t + u * t * t);
+      float bend = 18 * .26f;
+      samples[2 * i + 1] = 11 * u * u * u + (11 + bend) * 3 * u * u * t
+          + (29 - bend) * 3 * u * t * t + 29 * t * t * t;
+    }
+    List<float[]> side = gridStepped(0, 0, 96, 40, grid, samples);
+    check(side.get(0)[0] <= 93 && side.get(side.size() - 1)[0] <= 93,
+        "both CRT shoulders stay inset");
+    check(side.stream().anyMatch(p -> p[0] == 96 && p[1] >= 18 && p[1] <= 22),
+        "CRT side still bulges to full width at its middle");
+    check(side.stream().anyMatch(p -> p[0] == 94) && side.stream().anyMatch(p -> p[0] == 95),
+        "both intermediate side treads remain visible");
   }
 
   private static void strongerControlCorners() {

@@ -83,9 +83,9 @@ final class WaveSeekBar extends SeekBar {
 
   private void updateOverlayTint() {
     overlayVisible = liveWaveform ? liveSamples.size() != 0 : waveEnabled;
-    // Real samples are distinct from playback position and may arrive before the
-    // session has reported a duration. Keep the native rail visible in that mode.
-    boolean hide = !liveWaveform && waveEnabled;
+    // The trace replaces only the elapsed stroke; the native unplayed rail and
+    // thumb stay in place. Restore native elapsed progress when PCM is unavailable.
+    boolean hide = overlayVisible;
     if (hide == nativeProgressHidden) return;
     nativeProgressHidden = hide;
     if (hide) {
@@ -168,19 +168,6 @@ final class WaveSeekBar extends SeekBar {
       length = (thumbX - start) * direction;
       center = thumbYOffset + thumbBounds.exactCenterY();
     }
-    if (liveWaveform && (fraction <= 0f || length < 8f * pixel)) {
-      // With unknown duration or a very short elapsed segment, draw a separate
-      // trace above the real progress rail rather than implying progress.
-      float traceY = center - 2.6f * pixel;
-      float traceAmplitude = Math.min(1.4f * pixel, traceY - getPaddingTop() - pixel);
-      if (traceAmplitude > 0f && right - left > 8f * pixel) {
-        float traceEnd = rtl ? left : right;
-        updateLivePath(start, direction, right - left, traceEnd, traceY, traceAmplitude);
-        if (waveStrokes == null || !strokesEnabled) prepareWaveStrokes(true);
-        canvas.drawPath(livePath, waveStrokes[2]);
-      }
-      return;
-    }
     if (fraction <= 0f || length <= 0f) {
       stopTicks();
       return;
@@ -192,7 +179,10 @@ final class WaveSeekBar extends SeekBar {
     float end = start + direction * length;
     Path track;
     if (liveWaveform) {
-      updateLivePath(start, direction, length, end, y, amplitude);
+      float available = Math.min(y, getHeight() - y);
+      // Give real PCM more vertical room without clipping the primary stroke.
+      float liveHeight = Math.min(4.25f * pixel, Math.max(0f, available - 1.5f * pixel));
+      updateLivePath(start, direction, length, end, y, liveHeight);
       track = livePath;
     } else {
       updatePath(start, direction, length, end, y, amplitude, pixel);
@@ -230,27 +220,37 @@ final class WaveSeekBar extends SeekBar {
     liveAmplitude = amplitude;
     livePath.rewind();
     livePath.moveTo(start, y);
-    // Reserve a flat connector to the native thumb. Very short elapsed tracks
-    // simply show a straight segment, rather than squeezing in noisy subpixels.
     float neck = Math.max(0f, length - 2f * pixel);
-    int columns = Math.min(liveSamples.size(), (int) (neck / pixel) - 1);
-    float offset = 0f;
+    int columns = liveSamples.wideColumns(neck, pixel);
+    float previousX = start, previousY = y, offset = 0f;
     for (int column = 0; amplitude > 0f && column < columns; column++) {
       float distance = neck * (column + 1) / (columns + 1);
-      if (pixelStyle) distance = Math.round(distance / pixel) * pixel;
-      float x = start + direction * distance;
-      float level = -liveSamples.spread(column, columns) * amplitude;
+      float level = -liveSamples.displayLevel(column, columns) * amplitude;
       if (pixelStyle) {
+        distance = Math.round(distance / pixel) * pixel;
+        float x = start + direction * distance;
         level = Math.round(level / pixel) * pixel;
         if (offset == level) continue;
         livePath.lineTo(x, y + offset);
+        livePath.lineTo(x, y + level);
         offset = level;
+      } else {
+        float x = start + direction * distance;
+        float height = y + level;
+        livePath.quadTo(previousX, previousY, (previousX + x) / 2f, (previousY + height) / 2f);
+        previousX = x;
+        previousY = height;
       }
-      livePath.lineTo(x, y + level);
     }
     float neckX = start + direction * neck;
-    if (pixelStyle && offset != 0f) livePath.lineTo(neckX, y + offset);
-    livePath.lineTo(neckX, y);
+    if (pixelStyle) {
+      if (offset != 0f) livePath.lineTo(neckX, y + offset);
+      livePath.lineTo(neckX, y);
+    } else if (columns > 0 && amplitude > 0f) {
+      livePath.cubicTo(previousX, previousY, start + direction * Math.max(0f, neck - pixel), y,
+          neckX, y);
+    }
+    // Clean flat connector into the actual native thumb (or the elapsed point).
     livePath.lineTo(end, y);
   }
 

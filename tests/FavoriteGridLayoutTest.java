@@ -16,10 +16,12 @@ public final class FavoriteGridLayoutTest {
     check(one.width(5) == 112 && one.height(5) == 100, "single favorite remains a tile, not a full-width card");
 
     FavoriteGridLayout paged = layout(312, 146, 13);
-    int capacity = paged.columns * paged.rows;
-    check(paged.pages * capacity >= 13 && (paged.pages - 1) * capacity < 13, "pagination never hides a favorite");
+    int capacity = paged.slots;
+    check(paged.pages * capacity >= 8 && (paged.pages - 1) * capacity < 8, "all eight cells reachable");
+    check(FavoriteGridLayout.canAdd("grid", 7) && !FavoriteGridLayout.canAdd("grid", 8)
+        && !FavoriteGridLayout.canAdd("mixed", 10) && FavoriteGridLayout.canAdd("list", 10), "Grid-only pin cap");
     check(paged.pack(capacity, 112, 90, 5).height(5) <= 146 - 34, "paged heading fits with complete rows");
-    int finalCount = 13 - (paged.pages - 1) * capacity;
+    int finalCount = 8 - (paged.pages - 1) * capacity;
     FavoriteGridLayout.Footprint finalPage = paged.pack(finalCount, 112, 90, 5);
     check(finalPage.rows == (finalCount + paged.columns - 1) / paged.columns,
         "last page contains only real occupied rows");
@@ -28,7 +30,8 @@ public final class FavoriteGridLayoutTest {
       for (int height = 36; height <= 330; height += 11)
         for (int count = 1; count <= 45; count++) {
           FavoriteGridLayout fit = layout(width, height, count);
-          int slots = fit.columns * fit.rows;
+          int slots = fit.slots;
+          check(slots <= 8, "at most eight cells");
           int visible = Math.min(count, slots);
           FavoriteGridLayout.Footprint page = fit.pack(visible, 112, 90, 5);
           int cap = height - (fit.pages > 1 ? 34 : 24);

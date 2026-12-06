@@ -240,8 +240,10 @@ final class ConsoleShellDrawable extends Drawable {
       if (path == outer) smoothOuter = outer;
       return;
     }
-    int grid = PixelShellGeometry.contourGrid(effectiveCorner, Math.min(r.width(), r.height()),
-        shape == Shape.CAPSULE, designPixelGrid);
+    int grid = shape == Shape.BOWED
+        ? PixelShellGeometry.bowedGrid(r.width(), r.height(), effectiveCorner, designPixelGrid)
+        : PixelShellGeometry.contourGrid(effectiveCorner, Math.min(r.width(), r.height()),
+            shape == Shape.CAPSULE, designPixelGrid);
     PixelShellGeometry.ContourKey key = new PixelShellGeometry.ContourKey(
         shape.ordinal(), r.left, r.top, r.right, r.bottom, effectiveCorner, grid);
     CachedContour cached;
@@ -283,7 +285,7 @@ final class ConsoleShellDrawable extends Drawable {
 
   private static void bowSides(Path p, RectF r, float radius) {
     float l = r.left, t = r.top, x = r.right, b = r.bottom;
-    float bow = Math.min(radius * .34f, Math.min(r.width() * .045f, r.height() * .085f));
+    float bow = PixelShellGeometry.bowDepth(r.width(), r.height(), radius);
     float span = b - t - 2f * radius;
     // The side starts slightly inset and reaches the maximum width at mid-height.
     // The end tangents of the corner and side share a slope, without a visible seam.
@@ -361,6 +363,11 @@ final class ConsoleShellDrawable extends Drawable {
       }
     }
     if (saved != -1) canvas.restoreToCount(saved);
+  }
+
+  /** Reuse the measured inset geometry, including the selected font mode's corner treatment. */
+  boolean clipInsetFace(Canvas canvas) {
+    return ready && canvas.clipPath(hasBevel ? inner : outer);
   }
 
   @Override public void getOutline(Outline outline) {

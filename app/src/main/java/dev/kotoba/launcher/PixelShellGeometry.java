@@ -55,9 +55,20 @@ final class PixelShellGeometry {
     }
   }
 
-  /** One logical 16-bit pixel, converted once from the display's density. */
+  /** A fine physical-pixel tread, not a rescaled block edge on dense displays. */
   static int designGrid(float density) {
-    return Float.isFinite(density) && density > 0f ? Math.max(1, Math.round(3f * density)) : 1;
+    return Float.isFinite(density) && density > 0f ? Math.max(1, Math.min(2, Math.round(density))) : 1;
+  }
+
+  static float bowDepth(float width, float height, float radius) {
+    return Math.min(radius * .34f, Math.min(width * .045f, height * .085f));
+  }
+
+  static int bowedGrid(float width, float height, float radius, int nominalGrid) {
+    // A 3dp stair could consume the entire flare of a slim button. Limit the
+    // cross-axis quantization to half the modeled bow where pixel size permits.
+    return Math.min(contourGrid(radius, Math.min(width, height), false, nominalGrid),
+        Math.max(1, (int) (bowDepth(width, height, radius) * .5f)));
   }
 
   static int contourGrid(float cornerPx, float shortestSide, boolean capsule, int nominalGrid) {
