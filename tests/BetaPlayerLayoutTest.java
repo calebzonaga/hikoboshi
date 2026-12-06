@@ -15,6 +15,19 @@ public final class BetaPlayerLayoutTest {
         && split.wheel + split.actionsHeight + BetaPlayerLayout.GAP + 2 * BetaPlayerLayout.EDGE <= 260
         && split.glassWidth + split.deckWidth + BetaPlayerLayout.GAP + 2 * BetaPlayerLayout.EDGE <= 420,
         "compact landscape still fits the glass and control deck without dragging");
+    check(!BetaPlayerLayout.ringPoint(52, 52, 104, 104, 28, 28, 76, 76),
+        "center OK taps do not start ring scroll");
+    check(!BetaPlayerLayout.ringPoint(73, 73, 104, 104, 28, 28, 76, 76),
+        "the accessible OK corner does not steal ring rotation");
+    check(BetaPlayerLayout.ringPoint(52, 10, 104, 104, 28, 28, 76, 76),
+        "the ring alone detects rotary gestures");
+    check(!BetaPlayerLayout.ringPoint(0, 0, 104, 104, 28, 28, 76, 76),
+        "outside the ring cannot rotate it");
+    BetaPlayerLayout shallow = BetaPlayerLayout.measure(560, 220, 360, 780, 1);
+    check(shallow.wide && shallow.deckRow && shallow.hubSize() >= 48 && shallow.wheel - shallow.hubSize() >= 20,
+        "short landscape preserves both OK and the rotary ring");
+    check(shallow.glassWidth + shallow.deckWidth + BetaPlayerLayout.GAP + 2 * BetaPlayerLayout.EDGE <= 560,
+        "short landscape ring fits without dragging");
     for (int turn = 0; turn < 4; turn++) {
       boolean wide = turn % 2 != 0;
       BetaPlayerLayout fit = BetaPlayerLayout.measure(wide ? 748 : 360, wide ? 346 : 748, 360, 780, turn);
@@ -23,11 +36,31 @@ public final class BetaPlayerLayoutTest {
       check(fit.deckRow == !wide, "one physical row rotates with the handset");
       check(fit.projectButton(BetaPlayerLayout.TOP) == ((4 - turn) & 3), "menu socket stays fixed");
       check(fit.projectButton(BetaPlayerLayout.LEFT) == ((7 - turn) & 3), "previous socket stays fixed");
-      check(fit.confirmSocket() == -1, "OK is always in the center");
-      check(fit.playPauseSocket() == ((6 - turn) & 3), "play/pause stays at physical bottom");
+      checkButtonBank(fit);
+      check(fit.powerLedSide() == ((4 - turn) & 3), "LED is outside the same physical edge");
       check(fit.powerLedCorner() == new int[] {1, 0, 2, 3}[turn], "LED stays fixed to its physical corner");
     }
     System.out.println("MP3 glass, wheel and button sockets remain fixed in phone coordinates across rotation.");
+  }
+
+  private static void checkButtonBank(BetaPlayerLayout layout) {
+    BetaPlayerLayout.ButtonBounds play = layout.button(BetaPlayerLayout.BOTTOM);
+    BetaPlayerLayout.ButtonBounds[] targets = {
+        layout.button(BetaPlayerLayout.TOP), layout.button(BetaPlayerLayout.LEFT),
+        layout.button(BetaPlayerLayout.RIGHT), play
+    };
+    check(Math.max(play.width, play.height) == 80, "play/pause remains the widest target");
+    for (int i = 0; i < targets.length; i++) {
+      BetaPlayerLayout.ButtonBounds a = targets[i];
+      check(Math.min(a.width, a.height) >= 48 && a.left >= 0 && a.top >= 0
+          && a.left + a.width <= layout.actionsWidth && a.top + a.height <= layout.actionsHeight,
+          "every button has a full touch target inside the fixed deck");
+      for (int j = i + 1; j < targets.length; j++) {
+        BetaPlayerLayout.ButtonBounds b = targets[j];
+        check(a.left + a.width <= b.left || b.left + b.width <= a.left
+            || a.top + a.height <= b.top || b.top + b.height <= a.top, "buttons never overlap");
+      }
+    }
   }
 
   private static void invariant(int devShort, int devLong, int pWidth, int pHeight, int lWidth,

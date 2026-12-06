@@ -1,11 +1,7 @@
-0.2.36
-• The MP3 player gives most of the face to a larger display, in one fixed handheld layout: the larger glass, wheel and button diamond keep their physical sizes and positions as you rotate the device. Only the screen UI and button markings turn.
-• The wheel and diamond share one compact control deck, with OK in the middle and Play/Pause at the bottom of the diamond.
-• Landscape player gestures are easier to start and take less travel. If vibration is enabled, opening with a swipe gives one haptic cue.
-• A small glowing power indicator sits in the bezel. It is not a button; swipe down to leave the player.
-• In 16-bit mode the player’s seek bar has pixel edges even without waveform data. Smooth mode is unchanged.
-• The Practice Flame stays beside the battery on Home, Kotoba, and Apps. The status indicators keep their place when you change tabs in landscape.
-• The kana selector is straight-sided with small corner steps in every view, in portrait and landscape.
-• The whole player stays fixed in landscape. Track lists still scroll, and swipe-down still dismisses.
-• The App Drawer’s Edit and Done buttons use the drawer palette. A shorter swipe down also dismisses the player in portrait.
-• The player has a sound cue when summoned and when dismissed by swipe. Wheel and button cues still follow your sound and vibration settings.
+0.2.37
+• OK now sits in the center of the MP3 click wheel. The ring still scrolls, and Play/Pause stays on the separate controls.
+• Landscape swipe-down now works from the display or safe empty space, without taking over the wheel, buttons, or track list.
+• Portrait album covers retain their original proportions. A small train scene uses spare space below portrait art or below landscape track information.
+• The red power indicator sits on the housing outside the player’s display glass.
+• The physical control bank gives Play/Pause a wider button and brings Previous and Next closer, with all main targets at least 48dp on normal screens.
+• Landscape Search keeps the field and close button above wider results, with no playback dock or fullscreen keyboard forced by the app.

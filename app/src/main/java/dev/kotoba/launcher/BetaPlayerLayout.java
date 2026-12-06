@@ -2,7 +2,7 @@ package dev.kotoba.launcher;
 
 /** Geometry of a single handheld chassis (dp), projected at the window's physical orientation. */
 final class BetaPlayerLayout {
-  static final int EDGE = 6, GAP = 8, TARGET = 48, ACTION_WIDTH = 152, ACTION_HEIGHT = 144;
+  static final int EDGE = 6, GAP = 8, HUB_TARGET = 52, ACTION_WIDTH = 152, ACTION_HEIGHT = 144;
   static final int TOP = 0, RIGHT = 1, BOTTOM = 2, LEFT = 3;
   private static final int MIN_WHEEL = 104, MAX_WHEEL = 184, MAX_GLASS_SHORT = 420;
   private static final int MIN_DECK_WIDTH = MIN_WHEEL + GAP + ACTION_WIDTH;
@@ -40,6 +40,17 @@ final class BetaPlayerLayout {
         int usableW = width - 2 * EDGE, usableH = height - 2 * EDGE;
         int wheel = Math.min(Math.min(MAX_WHEEL, usableH - ACTION_WIDTH - GAP),
             Math.max(0, usableW / 2 - GAP));
+        if (wheel < 80) {
+          // In a very short, wide window put the wheel and bank on one visual row
+          // so OK still has a full-size target with a usable ring around it.
+          int briefGlass = Math.min(160, Math.max(96, usableW / 3));
+          int compactWheel = Math.min(MAX_WHEEL, Math.min(usableH, usableW - ACTION_HEIGHT - 2 * GAP - briefGlass));
+          if (compactWheel >= 80) {
+            int compactGlass = usableW - ACTION_HEIGHT - 2 * GAP - compactWheel;
+            return new BetaPlayerLayout(orientation, Math.min(MAX_GLASS_SHORT, usableH),
+                compactGlass, compactWheel, false);
+          }
+        }
         int glassWidth = Math.min(Math.round(usableH * 1.7f),
             usableW - GAP - Math.max(wheel, ACTION_HEIGHT));
         return new BetaPlayerLayout(orientation, Math.min(MAX_GLASS_SHORT, usableH),
@@ -61,12 +72,52 @@ final class BetaPlayerLayout {
     return new BetaPlayerLayout(orientation, shortGlass, longGlass, wheel, true);
   }
 
+  int hubSize() { return Math.min(HUB_TARGET, Math.max(0, wheel - 20)); }
+
+  /** Touches captured by the OK view must never also seed a ring gesture. */
+  static boolean ringPoint(float x, float y, int width, int height,
+      int hubLeft, int hubTop, int hubRight, int hubBottom) {
+    if (width <= 0 || height <= 0 || x >= hubLeft && x < hubRight && y >= hubTop && y < hubBottom)
+      return false;
+    float dx = x - width / 2f, dy = y - height / 2f;
+    float distance = dx * dx + dy * dy, radius = Math.min(width, height) / 2f;
+    return distance >= radius * radius * .13f && distance <= radius * radius * 1.13f;
+  }
+
   static boolean surfaceCanScroll(int width, int height) { return height > width; }
 
   int projectButton(int position) { return (position - turn) & 3; }
-  int confirmSocket() { return -1; } // Center of the separate diamond.
-  int playPauseSocket() { return projectButton(BOTTOM); }
+  /** The touch targets use the same physical sockets even after device rotation. */
+  ButtonBounds button(int socket) {
+    int left, top, width;
+    switch (socket) {
+      case TOP: left = 50; top = 0; width = 52; break;
+      case LEFT: left = 12; top = 48; width = 56; break;
+      case RIGHT: left = 84; top = 48; width = 56; break;
+      default: left = 36; top = 96; width = 80;
+    }
+    int h = 48;
+    switch (turn) {
+      case 1: return new ButtonBounds(top, ACTION_WIDTH - left - width, h, width);
+      case 2: return new ButtonBounds(ACTION_WIDTH - left - width, ACTION_HEIGHT - top - h, width, h);
+      case 3: return new ButtonBounds(ACTION_HEIGHT - top - h, left, h, width);
+      default: return new ButtonBounds(left, top, width, h);
+    }
+  }
+
+  static final class ButtonBounds {
+    final int left, top, width, height;
+
+    ButtonBounds(int left, int top, int width, int height) {
+      this.left = left;
+      this.top = top;
+      this.width = width;
+      this.height = height;
+    }
+  }
 
   // Bit 0 = right edge, bit 1 = bottom edge. This is the same physical upper-right LED.
+  int powerLedSide() { return projectButton(TOP); }
+
   int powerLedCorner() { return (turn & 2) | ((turn ^ 1 ^ (turn >> 1)) & 1); }
 }

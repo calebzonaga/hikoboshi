@@ -73,12 +73,18 @@ final class MainPageSwipe {
   }
 
   static int playerSwipeTravel(boolean landscape, boolean dismiss) {
-    return landscape ? (dismiss ? 24 : 32) : (dismiss ? 26 : 48);
+    return landscape ? (dismiss ? 20 : 32) : (dismiss ? 26 : 48);
   }
 
   static int playerOriginInset(int height, int compactMinimum, int normalMinimum, boolean landscape) {
     return Math.max(landscape ? compactMinimum : normalMinimum,
         Math.round(height * (landscape ? .06f : .10f)));
+  }
+
+  static boolean containsSafePlayerOrigin(float x, float y, int left, int top, int width,
+      int height, int safeLeft, int safeTop, int safeRight, int safeBottom) {
+    return containsTabOrigin(x, y, left + safeLeft, top + safeTop,
+        width - safeLeft - safeRight, height - safeTop - safeBottom);
   }
 
   /** Only unused space above the display: never the adjacent wheel or menu rows. */

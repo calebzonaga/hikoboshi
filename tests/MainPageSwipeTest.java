@@ -84,18 +84,27 @@ public class MainPageSwipeTest {
   private static void verifyPlayerGestures() {
     int open = MainPageSwipe.playerSwipeTravel(true, false);
     int dismiss = MainPageSwipe.playerSwipeTravel(true, true);
-    if (open != 32 || dismiss != 24 || MainPageSwipe.playerSwipeTravel(false, false) != 48
+    if (open != 32 || dismiss != 20 || MainPageSwipe.playerSwipeTravel(false, false) != 48
         || MainPageSwipe.playerSwipeTravel(false, true) != 26)
       throw new AssertionError("Incorrect player travel thresholds");
     if (!MainPageSwipe.qualifiesHomeVertical(5, -32, open, false)
         || MainPageSwipe.qualifiesHomeVertical(25, -32, open, false)
         || MainPageSwipe.qualifiesHomeVertical(5, 32, open, false)
-        || !MainPageSwipe.qualifiesHomeVertical(0, 24, dismiss, true))
+        || !MainPageSwipe.qualifiesHomeVertical(0, 20, dismiss, true)
+        || MainPageSwipe.qualifiesHomeVertical(0, 19, dismiss, true)
+        || MainPageSwipe.qualifiesHomeVertical(15, 20, dismiss, true))
       throw new AssertionError("Player gestures lost strict direction/axis qualification");
     if (MainPageSwipe.playerOriginInset(300, 9, 15, true) != 18
         || MainPageSwipe.playerOriginInset(300, 9, 15, false) != 30
         || MainPageSwipe.playerOriginInset(80, 9, 15, true) != 9)
       throw new AssertionError("Incorrect Home origin margins");
+    if (!MainPageSwipe.containsSafePlayerOrigin(28, 110, 0, 0, 720, 360, 24, 22, 28, 20)
+        || !MainPageSwipe.containsSafePlayerOrigin(680, 250, 0, 0, 720, 360, 24, 22, 28, 20)
+        || !MainPageSwipe.containsSafePlayerOrigin(370, 300, 0, 0, 720, 360, 24, 22, 28, 20)
+        || MainPageSwipe.containsSafePlayerOrigin(22, 110, 0, 0, 720, 360, 24, 22, 28, 20)
+        || MainPageSwipe.containsSafePlayerOrigin(699, 110, 0, 0, 720, 360, 24, 22, 28, 20)
+        || MainPageSwipe.containsSafePlayerOrigin(370, 341, 0, 0, 720, 360, 24, 22, 28, 20))
+      throw new AssertionError("Landscape dismissal missed a bezel or entered a system inset");
     if (!MainPageSwipe.containsPlayerDisplayGap(140, 28, 100, 320, 16, 48)
         || MainPageSwipe.containsPlayerDisplayGap(421, 28, 100, 320, 16, 48)
         || MainPageSwipe.containsPlayerDisplayGap(140, 48, 100, 320, 16, 48)

@@ -848,8 +848,8 @@ public final class MainActivity extends Activity {
 
   private RotationEditText configurationEditor() {
     if (body == null || expanding) return null;
-    if (page.equals("search") || page.equals("dictionary"))
-      return body.findViewWithTag("searchInput");
+    if (page.equals("search")) return searchEditor();
+    if (page.equals("dictionary")) return body.findViewWithTag("searchInput");
     if (page.equals("notes")) return workspace == null ? null : workspace.findViewWithTag("memoComposer");
     if (page.equals("vocab")) return body.findViewWithTag(SAVED_WORD_SEARCH_FIELD);
     return page.equals("reader") ? body.findViewWithTag("readerDraftInput") : null;
@@ -1163,12 +1163,13 @@ public final class MainActivity extends Activity {
   }
 
   private LandscapeHomeInsets landscapeHomeInsets;
-  private LinearLayout shortcutControls;
+  private LinearLayout shortcutControls, landscapeSearchControls;
 
   private void attachInsets(View content, View playbackDock) {
     Configuration config = getResources().getConfiguration();
     final boolean hasStatusOverlay = content == root && notchWifi != null;
     final boolean useDisplayCutout = content == root && (phoneLandscape(config)
+        || landscapeSearchControls != null
         || hasStatusOverlay && config.orientation == Configuration.ORIENTATION_LANDSCAPE);
     LandscapeHomeInsets local = useDisplayCutout ? landscapeHomeInsets : null;
     if (local != null && playbackDock != null)
@@ -1257,7 +1258,7 @@ public final class MainActivity extends Activity {
         || betaLayer.getPaddingBottom() != bottom))
       betaLayer.setPadding(left, safeTop, right, bottom);
     if (playbackDock != null) {
-      int visibility = keyboard ? View.GONE : View.VISIBLE;
+      int visibility = keyboard || landscapeSearchControls != null ? View.GONE : View.VISIBLE;
       if (playbackDock.getVisibility() != visibility) playbackDock.setVisibility(visibility);
     }
     if (local != null) local.setGeometry(physical, realWidth, insets);
@@ -1986,7 +1987,7 @@ public final class MainActivity extends Activity {
     memoScreen = null;
     memoUndoHost = null;
     landscapeHomeInsets = null;
-    shortcutControls = null;
+    shortcutControls = landscapeSearchControls = null;
     if (page.equals("homeEditor") && !expanding) {
       editorOverlayHost = new FrameLayout(this);
       editorOverlayHost.addView(workspace, new FrameLayout.LayoutParams(-1, -1));
@@ -2016,6 +2017,8 @@ public final class MainActivity extends Activity {
     kanaAnchors.clear();
     Configuration windowConfig = getResources().getConfiguration();
     boolean landscapeConsole = fixedHome && phoneLandscape(windowConfig);
+    boolean landscapeSearch = !expanding && page.equals("search")
+        && windowConfig.orientation == Configuration.ORIENTATION_LANDSCAPE;
     boolean landscapeKotoba = showSavedWords
         && windowConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
         && windowConfig.screenWidthDp >= 560;
@@ -2026,12 +2029,26 @@ public final class MainActivity extends Activity {
     LinearLayout wordToolsLane = null;
     body = indexedCatalog || landscapeConsole || landscapeKotoba || landscapeShortcut ? col() : viewportColumn(fixedHome
         ? HomeWindowLayout.maxHomeWidth(windowConfig.screenWidthDp, windowConfig.screenHeightDp)
-        : 540);
-    int margin = landscapeConsole ? 10 : gutter();
+        : landscapeSearch ? 860 : 540);
+    int margin = landscapeConsole || landscapeSearch ? 10 : gutter();
     body.setPadding(dp(indexedCatalog && !railOnRight ? 7 : margin),
-        dp(fixedHome ? 3 : festivalDrawer ? 5 : 11),
-        dp(railOnRight ? 7 : margin), dp(fixedHome ? 7 : 16));
-    if (landscapeKotoba) {
+        dp(fixedHome ? 3 : landscapeSearch || festivalDrawer ? 5 : 11),
+        dp(railOnRight ? 7 : margin), dp(fixedHome || landscapeSearch ? 7 : 16));
+    if (landscapeSearch) {
+      landscapeSearchControls = viewportColumn(860);
+      landscapeSearchControls.setOrientation(LinearLayout.HORIZONTAL);
+      landscapeSearchControls.setGravity(Gravity.CENTER_VERTICAL);
+      landscapeSearchControls.setBaselineAligned(false);
+      landscapeSearchControls.setPadding(dp(10), dp(2), dp(10), dp(2));
+      LinearLayout.LayoutParams headerBounds = lp(-1, -2);
+      headerBounds.gravity = Gravity.CENTER_HORIZONTAL;
+      workspace.addView(landscapeSearchControls, headerBounds);
+      scroll = new ScrollView(this);
+      scroll.setFillViewport(true);
+      scroll.setVerticalScrollBarEnabled(false);
+      workspace.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+      scroll.addView(body, new ScrollView.LayoutParams(-1, -2, Gravity.CENTER_HORIZONTAL));
+    } else if (landscapeKotoba) {
       // Separate real viewports: the list keeps the global scroll/kana anchors, while the
       // category controls remain available in their own lane at large fonts or with the IME.
       LinearLayout lanes = row();
@@ -2160,6 +2177,7 @@ public final class MainActivity extends Activity {
       root.addView(dock, lp(-1, -2));
       updateDockSelection();
     } else buildDock();
+    if (landscapeSearch) dock.setVisibility(View.GONE);
     View windowContent = root;
     if (!expanding && MainPageSwipe.isMainPage(page)) {
       FrameLayout surface = new FrameLayout(this);
@@ -2198,7 +2216,8 @@ public final class MainActivity extends Activity {
     root.requestFocus();
     scheduleReleaseNotes();
     boolean searchArriving = changed && !oldPage.isEmpty() && page.equals("search") && motion();
-    if (searchArriving) body.setTranslationY(-dp(44));
+    View searchEntry = landscapeSearch ? workspace : body;
+    if (searchArriving) searchEntry.setTranslationY(-dp(landscapeSearch ? 22 : 44));
     else if (changed && !oldPage.isEmpty() && !page.equals("search"))
       enterPage(mainPageMotionTarget(page), oldPage, page, fromSwipe);
     updateAmbientMotion();
@@ -2220,7 +2239,7 @@ public final class MainActivity extends Activity {
     Runnable openSearchKeyboard = null;
     if (page.equals("search") && focusSearch) {
       focusSearch = false;
-      EditText e = body.findViewWithTag("searchInput");
+      EditText e = searchEditor();
       if (e != null) {
         e.requestFocus();
         openSearchKeyboard = () -> {
@@ -2232,7 +2251,7 @@ public final class MainActivity extends Activity {
       }
     }
     if (searchArriving) {
-      ViewPropertyAnimator animation = body.animate().translationY(0f).setDuration(SEARCH_ENTRY_MS)
+      ViewPropertyAnimator animation = searchEntry.animate().translationY(0f).setDuration(SEARCH_ENTRY_MS)
           .setInterpolator(SEARCH_DROP);
       if (openSearchKeyboard != null) animation.withEndAction(openSearchKeyboard);
       animation.start();
@@ -8900,8 +8919,14 @@ public final class MainActivity extends Activity {
     betaPlayerView.setPixelStyle(pixelStyle());
     betaPlayerView.setPalette(bg, well, fg, muted, accent);
     betaPlayerView.setTypeface(uiTypeface);
+    ShinkansenView scenery = new ShinkansenView(this, oledBlack, lightNavigation);
+    boolean tokyo = flag("tokyo", false);
+    scenery.setScene(tokyo, DayPart.at(now(tokyo).getHour()) == DayPart.NIGHT);
+    scenery.setTrainModel(TrainRoster.read(get(TrainRoster.PREF, "")).model);
+    betaPlayerView.setScenicTrain(scenery);
     overlay.addView(betaPlayerView, new FrameLayout.LayoutParams(-1, -1));
     content.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+    syncPlayerTrainMotion();
     updateBetaTrack(seek == null ? 0 : seek.getProgress(), duration());
     if (!animate || !motion()) return;
     // Keep the first frame hidden until its bottom-sheet travel distance is measured.
@@ -8974,6 +8999,7 @@ public final class MainActivity extends Activity {
     betaPlayerView = null;
     betaLayer = null;
     betaClosing = false;
+    syncPlayerTrainMotion();
   }
 
   private void seekBetaPlayerBy(long deltaMs) {
@@ -10901,9 +10927,27 @@ public final class MainActivity extends Activity {
     return e;
   }
 
+  private RotationEditText searchEditor() {
+    View host = landscapeSearchControls == null ? body : landscapeSearchControls;
+    return host == null ? null : host.findViewWithTag("searchInput");
+  }
+
   private void searchPage() {
-    heading("検索", "けんさく", "Search");
+    if (landscapeSearchControls == null) heading("検索", "けんさく", "Search");
+    else {
+      TextView title = fitText(show("検索", "けんさく"), 17, 11, 1, fg);
+      title.setGravity(Gravity.CENTER);
+      title.setAccessibilityHeading(true);
+      explainLabel(title, "検索", "けんさく", "Search apps, words, and settings");
+      landscapeSearchControls.addView(title, lp(60, 48));
+      gap(landscapeSearchControls, 6);
+    }
     searchUI(false);
+    if (landscapeSearchControls != null) {
+      gap(landscapeSearchControls, 6);
+      landscapeSearchControls.addView(miniButton("‹", "", "戻る · Close search",
+          () -> go(previous, "back")), lp(48, 48));
+    }
   }
 
   private void dictionaryPage() {
@@ -11094,10 +11138,11 @@ public final class MainActivity extends Activity {
   }
 
   private void searchUI(boolean dictionaryPage) {
-    LinearLayout controls = dictionaryPage ? shortcutControlsOrBody() : body;
+    final boolean wideSearch = !dictionaryPage && landscapeSearchControls != null;
+    LinearLayout controls = dictionaryPage ? shortcutControlsOrBody() : wideSearch ? landscapeSearchControls : body;
     final SettingsSearchReturn returning = dictionaryPage ? null : restoringSettingsSearch;
     final JishoDesk desk = dictionaryPage ? JishoDesk.palette(lightNavigation, oledBlack) : null;
-    if (desk == null) {
+    if (desk == null && !wideSearch) {
       controls.addView(glossText("アプリ・言葉・設定", "アプリ・ことば・せってい",
           "Find apps, words, and settings.", 13, muted), lp(-1, -2));
       gap(controls, 7);
@@ -11107,7 +11152,12 @@ public final class MainActivity extends Activity {
     e.setTag("searchInput");
     if (controls != body) e.setImeOptions(e.getImeOptions() | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
     if (!dictionaryPage) {
-      e.setImeOptions(EditorInfo.IME_ACTION_GO);
+      e.setImeOptions(EditorInfo.IME_ACTION_GO | (wideSearch
+          ? EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN : 0));
+      if (wideSearch) {
+        e.setMinHeight(dp(48));
+        e.setPadding(dp(11), dp(6), dp(6), dp(6));
+      }
       e.setOnEditorActionListener(this::submitAppSearch);
     }
     e.setText(query);
@@ -11128,7 +11178,7 @@ public final class MainActivity extends Activity {
       e.setContentDescription("日本語・かな・英語 · Search in Japanese, kana, or English");
     }
     searchField.setBackground(unfocusedSearch);
-    searchField.setMinimumHeight(dp(52));
+    searchField.setMinimumHeight(dp(wideSearch ? 48 : 52));
     e.setBackground(null);
     e.setOnFocusChangeListener((view, hasFocus) ->
         searchField.setBackground(hasFocus ? focusedSearch : unfocusedSearch));
@@ -11148,7 +11198,8 @@ public final class MainActivity extends Activity {
     clearBounds.setMarginEnd(dp(4));
     searchField.addView(clearSearch, clearBounds);
     clearSearch.setVisibility(e.length() == 0 ? View.INVISIBLE : View.VISIBLE);
-    controls.addView(searchField, lp(-1, -2));
+    if (wideSearch) controls.addView(searchField, new LinearLayout.LayoutParams(0, -2, 1f));
+    else controls.addView(searchField, lp(-1, -2));
     if (controls == body) gap(body, 10);
     LinearLayout appResults = col(), wordResults = col();
     body.addView(appResults, lp(-1, -2));
@@ -11667,7 +11718,7 @@ public final class MainActivity extends Activity {
   }
 
   private void openSettingSearchTarget(SettingsSearchTarget target) {
-    EditText input = page.equals("search") ? body.findViewWithTag("searchInput") : null;
+    EditText input = page.equals("search") ? searchEditor() : null;
     settingsSearchReturn = input == null ? null
         : new SettingsSearchReturn(input, previous, scroll == null ? 0 : scroll.getScrollY(), target.topic);
     pendingSettingsSearchTarget = target;
@@ -12859,11 +12910,17 @@ public final class MainActivity extends Activity {
     }
   }
 
+  private void syncPlayerTrainMotion() {
+    boolean animate = active && screenInteractive && motion();
+    if (dailyTrain != null) dailyTrain.setMotionEnabled(animate && betaLayer == null);
+    if (betaPlayerView != null) betaPlayerView.setScenicTrainMotion(animate && !betaClosing);
+  }
+
   private void updateAmbientMotion() {
     boolean animate = active && screenInteractive && motion();
     favoritesShine.setEnabled(animate && page.equals("home") && !expanding);
     if (clock != null) clock.setColonPulseEnabled(animate);
-    if (dailyTrain != null) dailyTrain.setMotionEnabled(animate);
+    syncPlayerTrainMotion();
     if (libraryShelf != null) libraryShelf.setMotionEnabled(animate && page.equals("library") && !expanding);
     if (greet != null) greet.setAmbientActive(animate && page.equals("home"));
     updateMediaVisualizer();
@@ -12930,6 +12987,21 @@ public final class MainActivity extends Activity {
         safeTop, betaTouchLocation[1]);
   }
 
+  private boolean canDismissBetaInLandscape(float x, float y) {
+    if (betaLayer == null || betaPlayerView == null || !betaLayer.isShown()) return false;
+    betaLayer.getLocationOnScreen(betaTouchLocation);
+    WindowInsets windowInsets = betaLayer.getRootWindowInsets();
+    android.graphics.Insets gestures = windowInsets == null ? android.graphics.Insets.NONE
+        : windowInsets.getSystemGestureInsets();
+    int left = Math.max(gestures.left, betaLayer.getPaddingLeft());
+    int right = Math.max(gestures.right, betaLayer.getPaddingRight());
+    int top = Math.max(gestures.top, betaLayer.getPaddingTop());
+    int bottom = Math.max(gestures.bottom, betaLayer.getPaddingBottom());
+    return MainPageSwipe.containsSafePlayerOrigin(x, y, betaTouchLocation[0], betaTouchLocation[1],
+        betaLayer.getWidth(), betaLayer.getHeight(), left, top, right, bottom)
+        && !betaPlayerView.blocksLandscapeDismissAt(x, y);
+  }
+
   private boolean handleBetaSwipe(MotionEvent e) {
     int action = e.getActionMasked();
     if (action == MotionEvent.ACTION_DOWN) {
@@ -12944,10 +13016,11 @@ public final class MainActivity extends Activity {
       View dismissSurface = betaPlayerView == null ? null : betaPlayerView.dismissGestureSurface();
       boolean landscape = isLandscapePlayerGesture();
       betaSwipeArmed = betaSwipeHiding
-          ? !betaClosing && (betaTouchInside(dismissSurface, betaSwipeX, betaSwipeY, Integer.MAX_VALUE)
-              || betaTouchInside(betaLayer, betaSwipeX, betaSwipeY,
-                  betaLayer.getPaddingTop() + dp(24))
-              || betaDismissDisplayGap(dismissSurface, betaSwipeX, betaSwipeY))
+          ? !betaClosing && (landscape ? canDismissBetaInLandscape(betaSwipeX, betaSwipeY)
+              : betaTouchInside(dismissSurface, betaSwipeX, betaSwipeY, Integer.MAX_VALUE)
+                  || betaTouchInside(betaLayer, betaSwipeX, betaSwipeY,
+                      betaLayer.getPaddingTop() + dp(24))
+                  || betaDismissDisplayGap(dismissSurface, betaSwipeX, betaSwipeY))
           : canStartHomeVerticalSwipe(e, landscape);
     } else if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP) {
       boolean consumed = betaSwipeConsumed;
@@ -13122,7 +13195,14 @@ public final class MainActivity extends Activity {
     int[] where = new int[2];
     scroll.getLocationOnScreen(where);
     float x = e.getRawX(), y = e.getRawY();
-    if (y < where[1] + dp(4) || y >= where[1] + scroll.getHeight()) return;
+    boolean overResults = y >= where[1] + dp(4) && y < where[1] + scroll.getHeight();
+    boolean overHeader = false;
+    if (landscapeSearchControls != null) {
+      landscapeSearchControls.getLocationOnScreen(where);
+      overHeader = x >= where[0] && x < where[0] + landscapeSearchControls.getWidth()
+          && y >= where[1] && y < where[1] + landscapeSearchControls.getHeight();
+    }
+    if (!overResults && !overHeader) return;
     root.getLocationOnScreen(where);
     int left = dp(28), right = left;
     if (root.getRootWindowInsets() != null) {
@@ -13133,10 +13213,11 @@ public final class MainActivity extends Activity {
     }
     if (x <= where[0] + left || x >= where[0] + root.getWidth() - right) return;
 
-    View field = body.findViewWithTag("searchInput");
+    View field = searchEditor();
     if (field == null) return;
+    if (overHeader && field.getParent() instanceof View) field = (View) field.getParent();
     field.getLocationOnScreen(where);
-    searchSwipeFromHeader = scroll.getScrollY() == 0 && y < where[1];
+    searchSwipeFromHeader = overHeader || scroll.getScrollY() == 0 && y < where[1];
     boolean insideField = x >= where[0] && x < where[0] + field.getWidth()
         && y >= where[1] && y < where[1] + field.getHeight();
     if (!insideField && (searchSwipeFromHeader || !searchResultsScrollable()))
