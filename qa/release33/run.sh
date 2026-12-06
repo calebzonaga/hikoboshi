@@ -16,7 +16,6 @@ export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
 mkdir -p "$ANDROID_AVD_HOME"
 img='system-images;android-29;default;x86_64'
 sdkmanager --install "$img" 'build-tools;35.0.0' 'platforms;android-35'
-if ! command -v ffmpeg >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; fi
 test -e /dev/kvm
 sudo chmod a+rw /dev/kvm
 echo no | avdmanager create avd --name Release33HostedQA --package "$img" --path "$ANDROID_AVD_HOME/Release33HostedQA.avd" --force
@@ -47,7 +46,7 @@ jar cf "$E/classes.jar" -C "$E/classes" .
 (cd "$E/dex" && zip -q "$E/fixture-unsigned.apk" classes.dex)
 keytool -genkeypair -keystore "$E/debug.p12" -storepass android -keypass android -alias fixture -keyalg RSA -validity 5 -dname 'CN=Synthetic QA only'
 "$B/apksigner" sign --ks "$E/debug.p12" --ks-key-alias fixture --ks-pass pass:android --out "$E/fixture.apk" "$E/fixture-unsigned.apk"
-ffmpeg -loglevel error -f lavfi -i sine=frequency=440:duration=75 -metadata title=QA-Beta-Tone -q:a 9 -y "$E/QA-Beta-Tone.mp3"
+base64 -d qa/release33/tone.mp3.b64 >"$E/QA-Beta-Tone.mp3"
 adb start-server
 for i in $(seq 1 75); do
   if ! kill -0 "$EP" 2>/dev/null; then cat "$E/emulator.log"; exit 1; fi
