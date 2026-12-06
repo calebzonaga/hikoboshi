@@ -209,7 +209,7 @@ public final class MainActivity extends Activity {
   private LinearLayout favoriteTiles;
   private ViewTreeObserver.OnPreDrawListener favoritePreDraw;
   private int favoriteHeight, favoriteWidth;
-  private boolean compactFavorites;
+  private boolean compactFavorites, landscapeFavorites;
   private String lastGreeting = "";
   private boolean storyEnglishVisible;
   private ZonedDateTime lastTime;
@@ -1582,12 +1582,14 @@ public final class MainActivity extends Activity {
     kanaRail = null;
     kanaAnchors.clear();
     Configuration windowConfig = getResources().getConfiguration();
-    body = indexedCatalog ? col() : viewportColumn(fixedHome
+    boolean landscapeConsole = fixedHome && phoneLandscape(windowConfig);
+    body = indexedCatalog || landscapeConsole ? col() : viewportColumn(fixedHome
         ? HomeWindowLayout.maxHomeWidth(windowConfig.screenWidthDp, windowConfig.screenHeightDp)
         : 540);
-    body.setPadding(dp(indexedCatalog && !railOnRight ? 7 : gutter()), dp(fixedHome ? 3 : 11),
-        dp(railOnRight ? 7 : gutter()), dp(fixedHome ? 7 : 16));
-    if (fixedHome && phoneLandscape(windowConfig)) {
+    int margin = landscapeConsole ? 10 : gutter();
+    body.setPadding(dp(indexedCatalog && !railOnRight ? 7 : margin), dp(fixedHome ? 3 : 11),
+        dp(railOnRight ? 7 : margin), dp(fixedHome ? 7 : 16));
+    if (landscapeConsole) {
       // Fixed at ordinary phone dimensions. A short split/tall inset can make this
       // viewport smaller; keep all controls reachable rather than clipping the bottom row.
       body.setMinimumHeight(dp(HomeWindowLayout.PHONE_LANDSCAPE_HOME_MIN));
@@ -1768,7 +1770,7 @@ public final class MainActivity extends Activity {
     addDailyCard(left, tight);
     if (left == right) gap(right, rhythm);
 
-    attachHomeFavorites(right, tight);
+    attachHomeFavorites(right, tight, false);
     gap(right, rhythm);
     addQuickActions(right, tight);
     gap(right, rhythm);
@@ -1782,10 +1784,13 @@ public final class MainActivity extends Activity {
     spread.setBaselineAligned(false);
     spread.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
     body.addView(spread, new LinearLayout.LayoutParams(-1, 0, 1));
-    LinearLayout scene = col(), controls = col();
+    LinearLayout scene = col(), actionPane = row(), controls = col();
+    actionPane.setGravity(Gravity.BOTTOM);
+    actionPane.setBaselineAligned(false);
     spread.addView(scene, new LinearLayout.LayoutParams(0, -1, 1f));
     gap(spread, 12);
-    spread.addView(controls, new LinearLayout.LayoutParams(0, -1, 1.12f));
+    spread.addView(actionPane, new LinearLayout.LayoutParams(0, -1, 1.30f));
+    actionPane.addView(controls, new LinearLayout.LayoutParams(0, -1, 1f));
 
     // Fold brand and connectivity into the upper-left card. Its height can grow without
     // taking space from the independently measured favorite grid.
@@ -1796,19 +1801,42 @@ public final class MainActivity extends Activity {
     gap(scene, 6);
     addDailyCard(scene, true, 1f);
 
-    attachHomeFavorites(controls, true);
+    attachHomeFavorites(controls, true, true);
     gap(controls, 6);
-    addQuickActions(controls, true);
+    addQuickActions(controls, true, 48);
     gap(controls, 6);
-    addHomeUtilities(controls);
+    View utilityGap = controls.getChildAt(controls.getChildCount() - 1);
+    LinearLayout bottomUtilities = col();
+    controls.addView(bottomUtilities, lp(-1, -2));
+    addHomeUtilities(bottomUtilities);
+
+    // Choose the rail using actual safe width, not display width or assumptions about
+    // whether WindowInsets reports a cutout on the left or on the right.
+    actionPane.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+      @Override public boolean onPreDraw() {
+        if (actionPane.getWidth() == 0) return true;
+        ViewTreeObserver observer = actionPane.getViewTreeObserver();
+        if (observer.isAlive()) observer.removeOnPreDrawListener(this);
+        float density = getResources().getDisplayMetrics().density;
+        if (!HomeWindowLayout.landscapeThumbRail((int) (actionPane.getWidth() / density))) return true;
+        controls.removeView(utilityGap);
+        controls.removeView(bottomUtilities);
+        gap(actionPane, 8);
+        LinearLayout rail = col();
+        actionPane.addView(rail, lp(76, -2));
+        addHomeUtilities(rail, true);
+        return false; // Draw only after the favorites and right-edge buttons are remeasured.
+      }
+    });
   }
 
-  private void attachHomeFavorites(LinearLayout parent, boolean tight) {
+  private void attachHomeFavorites(LinearLayout parent, boolean tight, boolean landscape) {
     favoriteSlot = col();
     favoriteSlot.setGravity(Gravity.TOP);
     favoriteSlot.setPadding(0, dp(3), 0, 0);
     favoriteHeight = favoriteWidth = 0;
     compactFavorites = tight;
+    landscapeFavorites = landscape;
     parent.addView(favoriteSlot, new LinearLayout.LayoutParams(-1, 0, 1f));
     LinearLayout slot = favoriteSlot;
     favoritePreDraw = () -> {
@@ -1828,7 +1856,11 @@ public final class MainActivity extends Activity {
   }
 
   private void addHomeUtilities(LinearLayout parent) {
-    LinearLayout actions = row();
+    addHomeUtilities(parent, false);
+  }
+
+  private void addHomeUtilities(LinearLayout parent, boolean rail) {
+    LinearLayout actions = rail ? col() : row();
     boolean tokyo = flag("tokyo", false);
     TextView edit = miniButton("編集", "へんしゅう", "ホーム編集 · Edit Home screen",
         () -> go("homeEditor", "open"));
@@ -1859,11 +1891,11 @@ public final class MainActivity extends Activity {
     addHomeUtilityIcon(settings, R.drawable.ic_ui_settings);
     // Give unrelated actions separate targets without the visual weight of three cards.
     for (TextView control : new TextView[] {edit, zone, settings}) {
-      if (actions.getChildCount() > 0) gap(actions, 12);
+      if (actions.getChildCount() > 0) gap(actions, rail ? 6 : 12);
       control.setBackground(controlSurface(utilityPlate(false)));
-      actions.addView(control, new LinearLayout.LayoutParams(0, -1, 1));
+      actions.addView(control, rail ? lp(-1, 48) : new LinearLayout.LayoutParams(0, -1, 1));
     }
-    parent.addView(actions, lp(-1, 48));
+    parent.addView(actions, lp(-1, rail ? -2 : 48));
   }
 
   private void showWorldClockPicker(View opener) {
@@ -1876,13 +1908,17 @@ public final class MainActivity extends Activity {
     class Preview {
       WorldClockMap.Selection selection =
           new WorldClockMap.Selection(savedHomeCity(), flag("tokyo", false));
+      WorldClockMap.Selection shown;
       TextView home, tokyo, clock, cityList;
       WorldClockPixelView map;
 
       void update(WorldClockMap.Selection next) {
         selection = next;
-        updateWorldClockSource(home, "現地 · Home time", !selection.tokyo);
-        updateWorldClockSource(tokyo, "東京 · Tokyo time", selection.tokyo);
+        if (next.sourceButtonsChanged(shown)) {
+          updateWorldClockSource(home, "現地 · Home time", !selection.tokyo);
+          updateWorldClockSource(tokyo, "東京 · Tokyo time", selection.tokyo);
+        }
+        shown = next;
         HomeWeather.City pin = selection.shownPin(mode);
         map.select(pin);
         ZoneId zone = selection.zone(mode, deviceZone);
@@ -1894,7 +1930,7 @@ public final class MainActivity extends Activity {
             && selection.previewHome != selection.originalHome) {
           details += "\nHome weather will also use " + selection.previewHome.english + ".";
         }
-        clock.setText(details);
+        if (!TextUtils.equals(clock.getText(), details)) clock.setText(details);
       }
     }
     Preview preview = new Preview();
@@ -1960,7 +1996,7 @@ public final class MainActivity extends Activity {
       HomeWeather.City city = cities.get(i);
       names[i] = city.japanese + " · " + city.english + "\n" + city.zone.getId();
     }
-    showConsole(dialogBuilder().allowNested().returnFocusTo(opener)
+    showWorldClockChoices(worldClockChoiceBuilder().returnFocusTo(opener)
         .setMessage("These pins are close together. Choose a city to preview its clock.")
         .setItems(names, (dialog, which) -> preview.accept(cities.get(which)))
         .setNegativeButton("戻る · Cancel", null), "近くの都市 · Nearby cities");
@@ -1971,6 +2007,16 @@ public final class MainActivity extends Activity {
     button.setText(selected ? "✓ " + label : label);
     button.setContentDescription(selected ? label + " · 選択中 · Selected" : label);
     button.setBackground(controlSurface(selected ? selectedPlate() : utilityPlate(true)));
+  }
+
+  private LauncherDialog.Builder worldClockChoiceBuilder() {
+    // The outer World Clock stays open. Only its eventual dismissal needs catalog/notes work.
+    return dialogBuilder(null).allowNested();
+  }
+
+  private void showWorldClockChoices(LauncherDialog.Builder builder, String title) {
+    // A short selection sheet should be readable on the first frame, not fade in after a tap.
+    builder.setTitle(title).create().show(dialogueTop(), well, edge, fg, accent, false);
   }
 
   private void addHomeUtilityIcon(TextView button, int iconResource) {
@@ -2312,6 +2358,10 @@ public final class MainActivity extends Activity {
     if (favorites.isEmpty()) {
       FavoriteSlots.EmptyTray state = FavoriteSlots.emptyTray(
           !favorites().isEmpty(), appCatalogVerified, appCatalogFailed);
+      if (landscapeFavorites && state == FavoriteSlots.EmptyTray.EMPTY && trayHeight >= dp(48)) {
+        showLandscapeFavoriteActions(tray, trayHeight);
+        return;
+      }
       if (state == FavoriteSlots.EmptyTray.EMPTY && trayHeight >= dp(146)) {
         showEmptyFavoriteTray(tray);
         return;
@@ -2383,7 +2433,9 @@ public final class MainActivity extends Activity {
         int at = start + i;
         View cell;
         if (at < to) cell = favoriteCell(favorites.get(at), list);
-        else {
+        else if (landscapeFavorites && at == to && to == favorites.size() && rowHeightPx >= dp(48)) {
+          cell = miniButton("追加", "ついか", "追加 · Add a favorite app", this::openHomeAppPicker);
+        } else {
           cell = new View(this);
           cell.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
           cell.setBackground(favoriteRecess(false, list));
@@ -2403,6 +2455,26 @@ public final class MainActivity extends Activity {
     page = "homeEditor";
     sound("open");
     render();
+  }
+
+  private void showLandscapeFavoriteActions(LinearLayout tray, int trayHeight) {
+    tray.setGravity(Gravity.BOTTOM);
+    tray.setPadding(dp(6), 0, dp(6), trayHeight >= dp(52) ? dp(4) : 0);
+    if (trayHeight >= dp(80)) {
+      TextView hint = fitText("いつものアプリをここに", 14, 10, 1,
+          readableSecondary(muted, well, bg));
+      hint.setGravity(Gravity.CENTER);
+      explainLabel(hint, "いつものアプリをここに", "", "Pin your everyday apps here.");
+      tray.addView(hint, new LinearLayout.LayoutParams(-1, 0, 1));
+    }
+    LinearLayout actions = row();
+    actions.addView(miniButton("アプリを選ぶ", "アプリをえらぶ",
+        "アプリを選ぶ · Choose Home shortcuts", this::openHomeAppPicker),
+        new LinearLayout.LayoutParams(0, -1, 1));
+    gap(actions, 6);
+    actions.addView(miniButton("全アプリ", "ぜんアプリ", "全アプリ · Open the app drawer",
+        () -> go("apps", "navigate")), new LinearLayout.LayoutParams(0, -1, 1));
+    tray.addView(actions, lp(-1, 48));
   }
 
   private void showEmptyFavoriteTray(LinearLayout tray) {
@@ -2967,6 +3039,10 @@ public final class MainActivity extends Activity {
   }
 
   private void addQuickActions(LinearLayout parent, boolean tight) {
+    addQuickActions(parent, tight, tight ? 44 : 52);
+  }
+
+  private void addQuickActions(LinearLayout parent, boolean tight, int touchHeight) {
     LinearLayout quick = row();
     quick.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
     boolean english = englishGuides();
@@ -3013,7 +3089,7 @@ public final class MainActivity extends Activity {
       if (i > 0) gap(quick, 5);
       quick.addView(block, new LinearLayout.LayoutParams(0, -1, 1));
     }
-    parent.addView(quick, lp(-1, tight ? 44 : 52));
+    parent.addView(quick, lp(-1, touchHeight));
   }
 
   private HomeQuickActions.Target quickAction(HomeQuickActions.Slot slot) {
@@ -6861,7 +6937,8 @@ public final class MainActivity extends Activity {
       HomeWeather.City city = cities.get(i);
       names[i] = (city == selected ? "✓ " : "") + city.japanese + " · " + city.english;
     }
-    LauncherDialog.Builder dialog = dialogBuilder()
+    LauncherDialog.Builder dialog = (preview == null ? dialogBuilder()
+        : worldClockChoiceBuilder().recycleChoiceRows())
         .setMessage(preview == null
             ? "Choose the city for your Home clock and weather. Tokyo stays available for comparison. No GPS needed."
             : "Choose a city to preview its local time. Apply the clock to save it.")
@@ -6878,9 +6955,9 @@ public final class MainActivity extends Activity {
           render();
           scheduleReleaseNotes();
         });
-    if (preview != null) dialog.allowNested();
     if (!firstRun) dialog.returnFocusTo(opener).setNegativeButton("Cancel", null);
-    showConsole(dialog, "都市を選ぶ · Choose your city");
+    if (preview == null) showConsole(dialog, "都市を選ぶ · Choose your city");
+    else showWorldClockChoices(dialog, "都市を選ぶ · Choose your city");
   }
 
   private void showFirstOpenSetup() {
@@ -6957,10 +7034,14 @@ public final class MainActivity extends Activity {
   }
 
   private LauncherDialog.Builder dialogBuilder() {
-    return new LauncherDialog.Builder(this, root, () -> handler.post(() -> {
+    return dialogBuilder(() -> handler.post(() -> {
       renderAppCatalogIfNeeded();
       scheduleReleaseNotes();
-    }))
+    }));
+  }
+
+  private LauncherDialog.Builder dialogBuilder(Runnable onDismiss) {
+    return new LauncherDialog.Builder(this, root, onDismiss)
         .setTypeface(uiTypeface).setNeonOutline(!lightNavigation).setActionFeedback(this::queueHaptic)
         .inspectActions(this::inspectMenuAction).inspectHeading(this::inspectDialogHeading);
   }

@@ -28,7 +28,7 @@ final class LauncherDialog implements DialogInterface {
     final View insetsSource;
     final Runnable onDismiss;
     CharSequence title, message;
-    boolean nested, neonOutline, pinnedActions;
+    boolean nested, neonOutline, pinnedActions, recycleChoiceRows;
     View body, opener;
     Runnable userDismiss;
     CharSequence[] items;
@@ -70,6 +70,8 @@ final class LauncherDialog implements DialogInterface {
     Builder setItems(CharSequence[] value, OnClickListener click) {
       items = value; itemClick = click; return this;
     }
+    /** Long secondary pickers can keep real buttons while recycling off-screen rows. */
+    Builder recycleChoiceRows() { recycleChoiceRows = true; return this; }
     Builder setPositiveButton(CharSequence value, OnClickListener click) { return put(BUTTON_POSITIVE, value, click); }
     /** Validation runs before dismissing; a false result leaves the original editor intact. */
     Builder validatePositiveButton(java.util.function.BooleanSupplier check) {
@@ -154,6 +156,7 @@ final class LauncherDialog implements DialogInterface {
     boolean pinned = spec.pinnedActions && !spec.actions.isEmpty();
     final ViewGroup frame;
     final LinearLayout actionParent;
+    final ListView choiceList;
     if (pinned) {
       LinearLayout fixed = new LinearLayout(activity) {
         @Override protected void onMeasure(int w, int h) {
@@ -169,6 +172,20 @@ final class LauncherDialog implements DialogInterface {
       fixed.addView(reader, new LinearLayout.LayoutParams(-1, -2, 1f));
       frame = fixed;
       actionParent = fixed;
+      choiceList = null;
+    } else if (spec.recycleChoiceRows && spec.items != null && spec.items.length > 0) {
+      choiceList = new ListView(activity) {
+        @Override protected void onMeasure(int w, int h) {
+          super.onMeasure(cappedWidth(w), h);
+        }
+      };
+      choiceList.setDivider(null);
+      choiceList.setCacheColorHint(Color.TRANSPARENT);
+      choiceList.setItemsCanFocus(true);
+      choiceList.setSelector(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+      frame = choiceList;
+      actionParent = new LinearLayout(activity);
+      actionParent.setOrientation(LinearLayout.VERTICAL);
     } else {
       ScrollView scrollingFrame = new ScrollView(activity) {
         @Override protected void onMeasure(int w, int h) {
@@ -178,6 +195,7 @@ final class LauncherDialog implements DialogInterface {
       scrollingFrame.addView(panel, new ScrollView.LayoutParams(-1, -2));
       frame = scrollingFrame;
       actionParent = panel;
+      choiceList = null;
     }
     ConsoleShellDrawable framePlate = ConsoleShellDrawable.chamfered(dp(17), dp(2), top, bottom, edge);
     if (spec.neonOutline) framePlate.neonOutline(accent, .68f);
@@ -214,15 +232,9 @@ final class LauncherDialog implements DialogInterface {
       panel.addView(message, new LinearLayout.LayoutParams(-1, -2));
     }
     if (!pinned) addBody(panel, ink, top, accent);
-    if (spec.items != null) for (int i = 0; i < spec.items.length; i++) {
-      final int which = i;
+    if (spec.items != null && choiceList == null) for (int i = 0; i < spec.items.length; i++) {
       Button option = button(spec.items[i], top, bottom, edge, ink, accent, false);
-      option.setOnClickListener(v -> {
-        feedback("select");
-        dismiss();
-        if (spec.itemClick != null) spec.itemClick.onClick(this, which);
-      });
-      if (spec.itemInspector != null) spec.itemInspector.accept(option, which);
+      bindChoice(option, i);
       panel.addView(option, actionSize());
     }
     int[] order = {BUTTON_NEGATIVE, BUTTON_NEUTRAL, BUTTON_POSITIVE};
@@ -239,6 +251,35 @@ final class LauncherDialog implements DialogInterface {
       });
       if (spec.actionInspector != null) spec.actionInspector.accept(option, action.name);
       actionParent.addView(option, actionSize());
+    }
+    if (choiceList != null) {
+      choiceList.addHeaderView(panel, null, false);
+      if (actionParent.getChildCount() > 0) choiceList.addFooterView(actionParent, null, false);
+      choiceList.setAdapter(new BaseAdapter() {
+        @Override public int getCount() { return spec.items.length; }
+        @Override public CharSequence getItem(int position) { return spec.items[position]; }
+        @Override public long getItemId(int position) { return position; }
+        @Override public boolean hasStableIds() { return true; }
+
+        @Override public View getView(int position, View recycled, ViewGroup parent) {
+          final LinearLayout row;
+          final Button option;
+          if (recycled instanceof LinearLayout && ((LinearLayout) recycled).getChildCount() == 1
+              && ((LinearLayout) recycled).getChildAt(0) instanceof Button) {
+            row = (LinearLayout) recycled;
+            option = (Button) row.getChildAt(0);
+          } else {
+            row = new LinearLayout(activity);
+            row.setPadding(0, dp(6), 0, 0);
+            option = button("", top, bottom, edge, ink, accent, false);
+            row.addView(option, new LinearLayout.LayoutParams(-1, -2));
+          }
+          option.setPressed(false);
+          option.setText(getItem(position));
+          bindChoice(option, position);
+          return row;
+        }
+      });
     }
 
     scrim.addView(frame, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
@@ -283,6 +324,15 @@ final class LauncherDialog implements DialogInterface {
     LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
     params.topMargin = dp(6);
     return params;
+  }
+
+  private void bindChoice(Button option, int index) {
+    option.setOnClickListener(v -> {
+      feedback("select");
+      dismiss();
+      if (spec.itemClick != null) spec.itemClick.onClick(this, index);
+    });
+    if (spec.itemInspector != null) spec.itemInspector.accept(option, index);
   }
 
   private Button button(CharSequence label, int top, int bottom, int edge, int ink, int accent,

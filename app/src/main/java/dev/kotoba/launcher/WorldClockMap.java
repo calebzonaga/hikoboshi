@@ -151,6 +151,10 @@ final class WorldClockMap {
 
     Selection source(boolean useTokyo) { return new Selection(originalHome, previewHome, useTokyo); }
 
+    boolean sourceButtonsChanged(Selection previous) {
+      return previous == null || previous.tokyo != tokyo;
+    }
+
     Selection pin(HomeWeather.City pin) {
       if (pin == null) return this;
       return pin == HomeWeather.City.TOKYO ? source(true) : new Selection(originalHome, pin, false);

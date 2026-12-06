@@ -3,6 +3,7 @@ package dev.kotoba.launcher;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.RenderNode;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -12,6 +13,7 @@ import java.util.function.Consumer;
 /** Pixel silhouette and city-pin previews; the adjacent real city list is the keyboard/a11y route. */
 final class WorldClockPixelView extends View {
   private final Paint ink = new Paint();
+  private RenderNode staticMap;
   private final int ocean, land, grid, normalPin, selectedPin;
   private final int[] landRuns = WorldClockMap.landRuns();
   private final float[] pinX = new float[WorldClockMap.PINS.length];
@@ -50,6 +52,7 @@ final class WorldClockPixelView extends View {
   }
 
   @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+    if (staticMap != null) staticMap.discardDisplayList();
     float margin = 3f * getResources().getDisplayMetrics().density;
     scale = Math.max(0f, Math.min((w - 2f * margin) / WorldClockMap.WIDTH,
         (h - 2f * margin) / WorldClockMap.HEIGHT));
@@ -61,9 +64,42 @@ final class WorldClockPixelView extends View {
     }
   }
 
+  @Override protected void onDetachedFromWindow() {
+    if (staticMap != null) {
+      staticMap.discardDisplayList();
+      staticMap = null;
+    }
+    super.onDetachedFromWindow();
+  }
+
   @Override protected void onDraw(Canvas canvas) {
     super.onDraw(canvas);
     if (scale <= 0f) return;
+    if (canvas.isHardwareAccelerated()) {
+      if (staticMap == null) staticMap = new RenderNode("World clock map");
+      if (!staticMap.hasDisplayList()) {
+        staticMap.setPosition(0, 0, getWidth(), getHeight());
+        Canvas map = staticMap.beginRecording();
+        try {
+          drawStaticMap(map);
+        } finally {
+          staticMap.endRecording();
+        }
+      }
+      canvas.drawRenderNode(staticMap);
+    } else drawStaticMap(canvas);
+    if (selected != null) {
+      int i = selected.ordinal();
+      ink.setColor(ocean);
+      dot(canvas, i, 3.9f);
+      ink.setColor(selectedPin);
+      dot(canvas, i, 2.9f);
+      ink.setColor(ocean);
+      dot(canvas, i, 1.1f);
+    }
+  }
+
+  private void drawStaticMap(Canvas canvas) {
     ink.setColor(ocean);
     rectangle(canvas, 0, 0, WorldClockMap.WIDTH, WorldClockMap.HEIGHT);
     ink.setColor(grid);
@@ -78,18 +114,8 @@ final class WorldClockPixelView extends View {
       rectangle(canvas, landRuns[i], landRuns[i + 2], landRuns[i + 1], landRuns[i + 2] + 1);
     for (int i = 0; i < WorldClockMap.PINS.length; i++) {
       HomeWeather.City pin = WorldClockMap.PINS[i];
-      if (pin == selected) continue;
       ink.setColor(pin == HomeWeather.City.TOKYO ? selectedPin : normalPin);
       dot(canvas, i, 1.12f);
-    }
-    if (selected != null) {
-      int i = selected.ordinal();
-      ink.setColor(ocean);
-      dot(canvas, i, 3.9f);
-      ink.setColor(selectedPin);
-      dot(canvas, i, 2.9f);
-      ink.setColor(ocean);
-      dot(canvas, i, 1.1f);
     }
   }
 

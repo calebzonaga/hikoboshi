@@ -46,10 +46,17 @@ public final class WorldClockMapTest {
     ZoneId device = ZoneId.of("America/Los_Angeles");
     WorldClockMap.Selection original = new WorldClockMap.Selection(HomeWeather.City.ATLANTA, false);
     WorldClockMap.Selection london = original.pin(HomeWeather.City.LONDON);
+    check(original.sourceButtonsChanged(null), "First preview builds source styling");
+    check(!london.sourceButtonsChanged(original) && !london.sourceButtonsChanged(london),
+        "Changing or reselecting a Home city does not restyle either source button");
     check(original.homeToApply() == HomeWeather.City.ATLANTA, "Preview never mutates original state");
     check(london.homeToApply() == HomeWeather.City.LONDON
         && london.zone(AppearanceMode.DARK, device).equals(ZoneId.of("Europe/London")), "Pinned IANA zone");
     WorldClockMap.Selection tokyo = london.pin(HomeWeather.City.TOKYO);
+    check(tokyo.sourceButtonsChanged(london)
+        && !tokyo.sourceButtonsChanged(tokyo.source(true))
+        && tokyo.source(false).sourceButtonsChanged(tokyo),
+        "Restyle only when switching between Home and Tokyo");
     check(tokyo.tokyo && tokyo.homeToApply() == HomeWeather.City.ATLANTA,
         "Tokyo Apply preserves the existing Home preference even if another Home pin was previewed");
     check(tokyo.source(false).homeToApply() == HomeWeather.City.LONDON,

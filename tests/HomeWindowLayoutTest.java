@@ -15,6 +15,8 @@ public final class HomeWindowLayoutTest {
     check(!HomeWindowLayout.phoneLandscape(true, false, 310, 520, 310), "narrow split stays on existing layout");
     check(!HomeWindowLayout.phoneLandscape(true, true, 360, 640, 360), "wide split stays on existing layout");
     check(!HomeWindowLayout.phoneLandscape(true, false, 600, 800, 410), "short tablet window keeps the spread");
+    check(!HomeWindowLayout.landscapeThumbRail(327), "narrow safe pane retains bottom utilities");
+    check(HomeWindowLayout.landscapeThumbRail(328), "wide safe pane reserves usable favorites and rail");
     check(HomeWindowLayout.PHONE_LANDSCAPE_HOME_MIN <= 360 - 86 - 24 - 3,
         "standard landscape fits above 86dp dock, navigation and root padding");
     check(HomeWindowLayout.PHONE_LANDSCAPE_HOME_MIN >= 98 + 48 + 53 + 12 + 10,
