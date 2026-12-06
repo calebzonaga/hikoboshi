@@ -144,7 +144,7 @@ public final class MainActivity extends Activity {
   private ScrollView scroll;
   private KanaRail kanaRail;
   private final Map<String, View> kanaAnchors = new LinkedHashMap<>();
-  private TextView date, weekday, season, dayPart, status, mediaTitle, mediaSub;
+  private TextView date, weekday, season, dayPart, status, mediaTitle, mediaSub, practiceFlame;
   private GreetingTickerView greet;
   private SegmentClockView clock;
   private TextView notchWifi, notchBattery;
@@ -1729,7 +1729,7 @@ public final class MainActivity extends Activity {
         && MainPageSwipe.isMainPage(oldPage) && MainPageSwipe.isMainPage(page)
         && dock != null && navigation != null && dock.getParent() instanceof ViewGroup
         && priorBackground == bg && priorAccent == accent && priorTypeface == uiTypeface;
-    date = weekday = season = dayPart = status = dailyLabel = null;
+    date = weekday = season = dayPart = status = dailyLabel = practiceFlame = null;
     if (greet != null) greet.setAmbientActive(false);
     greet = null;
     dailySavedMark = null;
@@ -2344,7 +2344,17 @@ public final class MainActivity extends Activity {
     setExamine(marker, v -> { sound("open"); dayPartHelp.run(); return true; });
     dateGroup.addView(dateDetails, lp(-1, compact ? 26 : 29));
     calendar.addView(dateGroup, new LinearLayout.LayoutParams(0, -1, 1));
-    gap(calendar, 10);
+    if (flag(PracticeFlame.SHOW_PREF, false)) {
+      // Replace the existing inter-column gutter, sharing the width cost instead
+      // of shrinking the digital clock by an entire touch target.
+      TextView flame = practiceFlame = fitText("火", 16, 12, 1, muted);
+      flame.setGravity(Gravity.CENTER);
+      press(flame, () -> markPracticeToday(flame), "", null, null, null);
+      inspectSetting(flame, "火", "ひ",
+          "Practice flame. Tap to mark today if you practiced. It stays lit until midnight in your Home city,"
+              + " or your device timezone if you have not selected a city.");
+      calendar.addView(flame, lp(48, 48));
+    } else gap(calendar, 10);
 
     LinearLayout clockGroup = col();
     clock = new SegmentClockView(this);
@@ -3894,10 +3904,46 @@ public final class MainActivity extends Activity {
   private static final DateTimeFormatter HOME_ENGLISH_DATE = DateTimeFormatter.ofPattern("MMMM d", Locale.ENGLISH);
   private static final DateTimeFormatter HOME_ENGLISH_WEEKDAY = DateTimeFormatter.ofPattern("EEEE", Locale.ENGLISH);
 
+  private ZoneId practiceHomeZone() {
+    HomeWeather.City city = savedHomeCity();
+    return PracticeFlame.homeZone(city == null ? null : city.zone, ZoneId.systemDefault());
+  }
+
+  private long lastPracticeMark() {
+    try {
+      return prefs.getLong(PracticeFlame.MARKED_AT_PREF, PracticeFlame.UNMARKED);
+    } catch (ClassCastException invalid) {
+      return PracticeFlame.UNMARKED;
+    }
+  }
+
+  private void markPracticeToday(View target) {
+    if (target != practiceFlame || !page.equals("home") || expanding) return;
+    java.time.Instant now = java.time.Instant.now();
+    ZoneId zone = practiceHomeZone();
+    if (PracticeFlame.lit(lastPracticeMark(), now, zone)) return;
+    prefs.edit().putLong(PracticeFlame.MARKED_AT_PREF, now.toEpochMilli()).apply();
+    updatePracticeFlame(now, zone);
+    sound("complete");
+  }
+
+  private void updatePracticeFlame(java.time.Instant now, ZoneId zone) {
+    if (practiceFlame == null) return;
+    boolean lit = PracticeFlame.lit(lastPracticeMark(), now, zone);
+    if (practiceFlame.getContentDescription() != null && practiceFlame.isSelected() == lit) return;
+    practiceFlame.setSelected(lit);
+    practiceFlame.setClickable(!lit);
+    applyHomeKanjiGlow(practiceFlame, lit ? 0xfff58f50 : HomeKanjiGlow.NONE,
+        readableSecondary(muted, well, bg));
+    String state = lit ? "今日は練習済み · Today marked" : "今日の練習を記録 · Mark today’s practice";
+    practiceFlame.setContentDescription("火 · Practice flame · " + state);
+  }
+
   private void updateClock() {
     if (date == null) return;
     boolean tokyo = flag("tokyo", false);
     ZonedDateTime t = now(tokyo);
+    if (practiceFlame != null) updatePracticeFlame(t.toInstant(), practiceHomeZone());
     long minute = t.toEpochSecond() / 60;
     if (renderedMinute == minute && !lastGreeting.isEmpty() && lastTime != null
         && lastTime.getZone().equals(t.getZone())) return;
@@ -9155,6 +9201,10 @@ public final class MainActivity extends Activity {
         case 0:
           settingsGroupTitle("ホーム画面", "ホームがめん", "Home screen");
           homeLayouts();
+          gap(body, 10);
+          toggle(body, "練習の火", "れんしゅうのひ",
+              "Practice flame. Show a small 火 beside the Home clock so you can mark today’s practice.",
+              PracticeFlame.SHOW_PREF, false, this::render);
           gap(body, 18);
           drawerRailSettings();
           break;
