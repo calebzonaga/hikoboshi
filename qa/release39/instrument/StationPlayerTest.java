@@ -43,7 +43,7 @@ public final class StationPlayerTest extends Instrumentation {
             app.getSharedPreferences("kotoba", 0).edit()
                 .putString("trainStationModel", "blue_bullet").putBoolean("now_playing_beta", false).commit();
             ui = getUiAutomation();
-            Intent entry = new Intent().setClassName(PKG, PKG + ".MainActivity")
+            Intent entry = new Intent().setClassName(PKG, "dev.kotoba.launcher.MainActivity")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             Activity activity = startActivitySync(entry);
             waitNode(isTrain(), "Home train");
