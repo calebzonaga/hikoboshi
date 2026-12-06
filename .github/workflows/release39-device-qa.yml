@@ -1,0 +1,47 @@
+name: Hikoboshi 0.2.39 Android layout QA
+on:
+  push:
+    branches: ['qa/0.2.39-layout']
+    paths:
+      - .github/workflows/release39-device-qa.yml
+      - qa/release39/**
+permissions:
+  contents: read
+concurrency:
+  group: hikoboshi-039-layout-qa
+  cancel-in-progress: false
+jobs:
+  layout:
+    if: github.repository == 'calebzonaga/hikoboshi'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 19
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify app inputs and build a temporary emulator APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=c7937c8c323b196ee412dd45576c31ca12826b5d
+          test "$(git rev-parse HEAD^)" = "$source"
+          test -z "$(git diff --name-only "$source" HEAD -- app build-apk.sh scripts dictionary)"
+          printf '%s/bin\n' "$JAVA_HOME_21_X64" >> "$GITHUB_PATH"
+          export PATH="$JAVA_HOME_21_X64/bin:$PATH"
+          KOTOBA_APPLICATION_ID=dev.kotoba.launcher.next bash build-apk.sh
+          mkdir -p qa-evidence
+          { git rev-parse "$source"; git rev-parse "$source^{tree}"; sha256sum build/direct/kotoba-next.apk; } > qa-evidence/input.txt
+      - name: Verify station and MP3 entry on a disposable accelerated Android device
+        run: bash qa/release39/run.sh
+      - name: Save UI test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release39-layout-evidence
+          path: |
+            qa-evidence/*.txt
+            qa-evidence/*.log
+            qa-evidence/*.png
+          if-no-files-found: ignore
+          retention-days: 5
