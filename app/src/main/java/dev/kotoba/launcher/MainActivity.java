@@ -1750,10 +1750,17 @@ public final class MainActivity extends Activity {
     String zoneReading = tokyo ? "とうきょう" : localReading;
     String zoneHelp = tokyo ? "Tokyo time. Tap for " + localEnglish + " time."
         : localEnglish + " time. Tap for Tokyo time.";
-    TextView zone = miniButton(zoneName, zoneReading, zoneName + " · " + zoneHelp, () -> {
+    TextView zone = miniButton(zoneName, zoneReading,
+        zoneName + " · " + zoneHelp + " Hold for the world clock.", () -> {
           put("tokyo", !flag("tokyo", false));
           render();
         });
+    setExamine(zone, v -> {
+      sound("open");
+      showWorldClockPicker(v);
+      return true;
+    });
+    zone.setAccessibilityDelegate(examineAction("世界時計 · World clock options"));
     TextView settings = miniButton("設定", "せってい", "設定 · Settings",
         () -> go("settings", "open"));
     addHomeUtilityIcon(edit, R.drawable.ic_ui_edit);
@@ -1766,6 +1773,95 @@ public final class MainActivity extends Activity {
       actions.addView(control, new LinearLayout.LayoutParams(0, -1, 1));
     }
     parent.addView(actions, lp(-1, 48));
+  }
+
+  private void showWorldClockPicker(View opener) {
+    LinearLayout panel = col();
+    panel.setPadding(dp(6), dp(3), dp(6), dp(5));
+    String mode = get("mode", AppearanceMode.DEFAULT);
+    ZoneId deviceZone = ZoneId.systemDefault();
+    DateTimeFormatter previewDate = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.ENGLISH);
+
+    class Preview {
+      WorldClockMap.Selection selection =
+          new WorldClockMap.Selection(savedHomeCity(), flag("tokyo", false));
+      TextView home, tokyo, clock;
+      WorldClockPixelView map;
+
+      void update(WorldClockMap.Selection next) {
+        selection = next;
+        updateWorldClockSource(home, "現地 · Home time", !selection.tokyo);
+        updateWorldClockSource(tokyo, "東京 · Tokyo time", selection.tokyo);
+        HomeWeather.City pin = selection.shownPin(mode);
+        map.select(pin);
+        ZoneId zone = selection.zone(mode, deviceZone);
+        ZonedDateTime time = ZonedDateTime.now(zone);
+        String source = pin == null ? "端末の時刻 · Device time" : pin.japanese + " · " + pin.english;
+        String details = source + "  " + HOME_CLOCK_TIME.format(time) + "\n"
+            + previewDate.format(time) + " · " + zone.getId();
+        if (!selection.tokyo && selection.previewHome != null
+            && selection.previewHome != selection.originalHome) {
+          details += "\nHome weather will also use " + selection.previewHome.english + ".";
+        }
+        clock.setText(details);
+      }
+    }
+    Preview preview = new Preview();
+    boolean stack = contentWidth() < 330 || getResources().getConfiguration().fontScale >= 1.25f;
+    LinearLayout sources = stack ? col() : row();
+    preview.home = button("現地", "げんち", "Preview your Home time source.",
+        () -> preview.update(preview.selection.source(false)));
+    preview.tokyo = button("東京", "とうきょう", "Preview Tokyo as your time source.",
+        () -> preview.update(preview.selection.source(true)));
+    sources.addView(preview.home, stack ? lp(-1, -2) : new LinearLayout.LayoutParams(0, -2, 1));
+    gap(sources, 6);
+    sources.addView(preview.tokyo, stack ? lp(-1, -2) : new LinearLayout.LayoutParams(0, -2, 1));
+    panel.addView(sources, lp(-1, -2));
+    gap(panel, 8);
+    panel.addView(text("Tap near a square to preview its city, or choose from the city list. Nothing changes until you apply.", 13, fg),
+        lp(-1, -2));
+    gap(panel, 6);
+
+    int ocean = oledBlack ? Color.BLACK : well;
+    preview.map = new WorldClockPixelView(this, ocean, blend(ocean, muted, .52f),
+        blend(ocean, muted, .22f), readableSecondary(accent, ocean, well), fg,
+        city -> performWithFeedback("select", () -> preview.update(preview.selection.pin(city))));
+    panel.addView(preview.map, lp(-1, 144));
+    preview.clock = text("", 15, fg);
+    preview.clock.setPadding(dp(10), dp(7), dp(10), dp(7));
+    preview.clock.setBackground(utilityPlate(false));
+    preview.clock.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    panel.addView(preview.clock, lp(-1, -2));
+    gap(panel, 8);
+    TextView list = button("都市一覧", "としいちらん", "Choose a city from the list.",
+        null);
+    list.setText("都市一覧 · Choose from city list");
+    list.setContentDescription("都市一覧 · Choose from city list");
+    list.setOnClickListener(v -> performWithFeedback("select",
+        () -> showHomeCityPicker(list, preview.selection.previewHome, false,
+            city -> preview.update(preview.selection.pin(city)))));
+    panel.addView(list, lp(-1, -2));
+    preview.update(preview.selection);
+
+    showConsole(dialogBuilder().returnFocusTo(opener).setView(panel)
+        .setNegativeButton("戻る · Cancel", null)
+        .setPositiveButton("適用 · Apply clock", (dialog, which) -> {
+          WorldClockMap.Selection selection = preview.selection;
+          HomeWeather.City home = selection.homeToApply();
+          boolean changeCity = home != savedHomeCity() && home != null;
+          if (!changeCity && selection.tokyo == flag("tokyo", false)) return;
+          SharedPreferences.Editor prefsEdit = prefs.edit().putBoolean("tokyo", selection.tokyo);
+          if (changeCity) prefsEdit.putString(HomeWeather.City.HOME_PREF, home.id);
+          prefsEdit.apply();
+          render();
+        }), "世界時計 · World clock");
+  }
+
+  private void updateWorldClockSource(TextView button, String label, boolean selected) {
+    button.setSelected(selected);
+    button.setText(selected ? "✓ " + label : label);
+    button.setContentDescription(selected ? label + " · 選択中 · Selected" : label);
+    button.setBackground(controlSurface(selected ? selectedPlate() : utilityPlate(true)));
   }
 
   private void addHomeUtilityIcon(TextView button, int iconResource) {
@@ -6594,25 +6690,36 @@ public final class MainActivity extends Activity {
   }
 
   private void showHomeCityPicker(View opener, boolean firstRun) {
+    showHomeCityPicker(opener, savedHomeCity(), firstRun, null);
+  }
+
+  private void showHomeCityPicker(View opener, HomeWeather.City selected, boolean firstRun,
+      java.util.function.Consumer<HomeWeather.City> preview) {
     List<HomeWeather.City> cities = new ArrayList<>(HomeWeather.City.homeChoices());
     cities.sort(java.util.Comparator.comparing(city -> city.english));
-    HomeWeather.City selected = savedHomeCity();
     String[] names = new String[cities.size()];
     for (int i = 0; i < cities.size(); i++) {
       HomeWeather.City city = cities.get(i);
       names[i] = (city == selected ? "✓ " : "") + city.japanese + " · " + city.english;
     }
     LauncherDialog.Builder dialog = dialogBuilder()
-        .setMessage("Choose the city for your Home clock and weather. Tokyo stays available for comparison. No GPS needed.")
+        .setMessage(preview == null
+            ? "Choose the city for your Home clock and weather. Tokyo stays available for comparison. No GPS needed."
+            : "Choose a city to preview its local time. Apply the clock to save it.")
         .inspectListItems((row, index) -> {
           HomeWeather.City city = cities.get(index);
           explainLabel(row, city.japanese, city.reading, city.english);
         })
         .setItems(names, (d, index) -> {
+          if (preview != null) {
+            preview.accept(cities.get(index));
+            return;
+          }
           put(HomeWeather.City.HOME_PREF, cities.get(index).id);
           render();
           scheduleReleaseNotes();
         });
+    if (preview != null) dialog.allowNested();
     if (!firstRun) dialog.returnFocusTo(opener).setNegativeButton("Cancel", null);
     showConsole(dialog, "都市を選ぶ · Choose your city");
   }
