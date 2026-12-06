@@ -23,6 +23,7 @@ public final class ReaderTest extends Instrumentation {
   private UiAutomation ui;
   private Activity app;
   private TextView passage;
+  private final StringBuilder trace=new StringBuilder();
   @Override public void onCreate(Bundle b){super.onCreate(b);start();}
   @Override public void onStart(){
     Bundle result=new Bundle();
@@ -46,7 +47,7 @@ public final class ReaderTest extends Instrumentation {
       verify("読まなかった",0,"読む","よむ","to read","本を読まなかった。");
       verify("来なかった",0,"来る","くる","to come","友達が来なかった。");
       verify("食べなかった",3,"食べる","たべる","to eat","食べなかった。");
-      result.putString("stream","\nPASS_EXACT_SOURCE_READER_PAST_NEGATIVE\n");
+      result.putString("stream","\n"+trace+"PASS_EXACT_SOURCE_READER_PAST_NEGATIVE\n");
       finish(Activity.RESULT_OK,result);
     }catch(Throwable t){
       String dump="";
@@ -57,7 +58,7 @@ public final class ReaderTest extends Instrumentation {
            .append(s(n.getContentDescription())).append(" | click=").append(n.isClickable()).append('\n');
         dump=b.toString();
       }catch(Throwable ignored){}
-      result.putString("stream","\nFAIL "+android.util.Log.getStackTraceString(t)+"\n"+dump);
+      result.putString("stream","\n"+trace+"FAIL "+android.util.Log.getStackTraceString(t)+"\n"+dump);
       finish(Activity.RESULT_CANCELED,result);
     }
   }
@@ -74,6 +75,8 @@ public final class ReaderTest extends Instrumentation {
       point[0]=pos[0]+passage.getTotalPaddingLeft()+0.41f*right+0.59f*left;
       point[1]=pos[1]+passage.getTotalPaddingTop()+(l.getLineTop(line)+l.getLineBottom(line))/2f;
     });
+    trace.append("tap ").append(surface).append(" offset ").append(charInWord)
+        .append(" at ").append(point[0]).append(",").append(point[1]).append('\n');
     long at=SystemClock.uptimeMillis();
     check(ui.injectInputEvent(MotionEvent.obtain(at,at,MotionEvent.ACTION_DOWN,point[0],point[1],0),true),
         "screen down "+surface);
@@ -89,9 +92,13 @@ public final class ReaderTest extends Instrumentation {
     waitFor(n -> s(n.getText()).equals(kana),"reading "+kana);
     waitFor(n -> s(n.getText()).toLowerCase(Locale.ROOT).contains(gloss),"meaning "+gloss);
     waitFor(n -> s(n.getText()).equals(sentence),"preserved sample "+sentence);
-    System.out.println("PASS reader tap "+surface+" offset "+charInWord+" → "+writing+" "+kana+" "+gloss);
+    trace.append("PASS reader tap "+surface+" offset "+charInWord+" → "+writing+" "+kana+" "+gloss).append('\n');
     runOnMainSync(app::onBackPressed);
     waitFor(n -> s(n.getText()).equals(SOURCE),"passage after dismiss");
+    // The view's accessibility tree returns before its native modal/scrim animation is done.
+    // Wait for the gesture target to be fully available before the next tap.
+    waitForIdleSync();
+    SystemClock.sleep(550);
   }
   private static TextView findPassage(View v){
     if(v instanceof TextView && v.getClass().getSimpleName().equals("ReaderPassage"))return (TextView)v;
