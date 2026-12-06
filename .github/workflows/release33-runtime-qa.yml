@@ -1,0 +1,29 @@
+name: Signed 0.2.33 Android smoke
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/release33-runtime-qa.yml', 'qa/release33/**']
+permissions:
+  contents: read
+jobs:
+  android-smoke:
+    if: github.repository == 'calebzonaga/hikoboshi' && github.head_ref == 'qa/now-playing-release33'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Restore the exact already-signed release candidate
+        run: python3 qa/release33/download.py
+      - name: Run signed upgrade and media tests on Android
+        run: bash qa/release33/run.sh
+      - name: Save smoke evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: signed-release33-runtime-evidence
+          path: |
+            qa-evidence/*.log
+            qa-evidence/*.txt
+            qa-evidence/ui-*.xml
+            qa-evidence/*.png
+          if-no-files-found: ignore
