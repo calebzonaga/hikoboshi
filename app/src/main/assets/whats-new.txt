@@ -1,6 +1,5 @@
-0.2.32
-• Turn your phone sideways for a two-column Home. Controls stay clear of either camera edge, with larger quick actions and a thumb-friendly utility rail on wider phones.
-• Saved Words is the focus of Kotoba: browse and search immediately, paste text in one tap, or open Tools for Dictionary, quick review, and export.
-• The World Clock city picker opens without waiting for an entrance animation, and city previews do less redraw work. Apply still saves the change.
-• In 16-bit mode, buttons and panels get subtly stepped edges without changing their size. The updater’s current-version message now follows your reading settings.
-• Double-tap the train for 4× Express. Wind streaks stay visible while Express is on, and clouds now drift across the scene.
+0.2.33
+• Try Now Playing (Beta) in Settings → Playback. It’s off by default. The dock opens into a click-wheel player that can control another app’s media session or play MP3s you select.
+• The optional live waveform reacts to compatible external playback after you grant Android’s capture permission. The ordinary progress bar is still available.
+• Home and the app drawer make better use of landscape space, while keeping controls clear of the camera and navigation areas.
+• Yomu adds a library for Japanese EPUBs and a built-in short story. Memo shows timestamped private posts, with quick delete and a choice of sort order.
