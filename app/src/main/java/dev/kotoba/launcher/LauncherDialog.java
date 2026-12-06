@@ -29,6 +29,7 @@ final class LauncherDialog implements DialogInterface {
     final Runnable onDismiss;
     CharSequence title, message;
     boolean nested, neonOutline, pinnedActions, recycleChoiceRows;
+    int fittedWidthDp, fittedHeightDp;
     View body, opener;
     Runnable userDismiss;
     CharSequence[] items;
@@ -45,6 +46,12 @@ final class LauncherDialog implements DialogInterface {
     Builder setTitle(CharSequence value) { title = value; return this; }
     Builder setMessage(CharSequence value) { message = value; return this; }
     Builder setView(View value) { body = value; return this; }
+    /** Give a self-scrolling pane exact bounds inside the console's safe-area margins. */
+    Builder fitPane(int widthDp, int heightDp) {
+      fittedWidthDp = widthDp;
+      fittedHeightDp = heightDp;
+      return this;
+    }
     Builder onUserDismiss(Runnable callback) { userDismiss = callback; return this; }
     /** For long notices: scroll the heading/body while keeping dismiss actions reachable. */
     Builder pinActions() { pinnedActions = true; return this; }
@@ -157,7 +164,11 @@ final class LauncherDialog implements DialogInterface {
     final ViewGroup frame;
     final LinearLayout actionParent;
     final ListView choiceList;
-    if (pinned) {
+    if (spec.fittedWidthDp > 0) {
+      frame = panel;
+      actionParent = panel;
+      choiceList = null;
+    } else if (pinned) {
       LinearLayout fixed = new LinearLayout(activity) {
         @Override protected void onMeasure(int w, int h) {
           super.onMeasure(cappedWidth(w), h);
@@ -283,7 +294,8 @@ final class LauncherDialog implements DialogInterface {
       });
     }
 
-    scrim.addView(frame, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+    boolean fitted = spec.fittedWidthDp > 0;
+    scrim.addView(frame, new FrameLayout.LayoutParams(-1, fitted ? -1 : -2, Gravity.CENTER));
     layer = scrim;
     if (previous != null)
       previous.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
@@ -314,7 +326,9 @@ final class LauncherDialog implements DialogInterface {
       item = ((ScrollView) item).getChildAt(0); // One scroll axis for text, body and focus.
     if (item.getParent() instanceof ViewGroup) ((ViewGroup) item.getParent()).removeView(item);
     styleInputs(item, ink, surface, accent);
-    panel.addView(item, new LinearLayout.LayoutParams(-1, -2));
+    panel.addView(item, spec.fittedWidthDp > 0
+        ? new LinearLayout.LayoutParams(-1, 0, 1f)
+        : new LinearLayout.LayoutParams(-1, -2));
   }
 
   private void feedback(String cue) {
@@ -504,6 +518,13 @@ final class LauncherDialog implements DialogInterface {
       if (safe == null) setPadding(p, p, p, p);
       else setPadding(p + safe.getPaddingLeft(), p + safe.getPaddingTop(),
           p + safe.getPaddingRight(), p + safe.getPaddingBottom());
+      if (owner.spec.fittedWidthDp > 0 && getChildCount() == 1) {
+        LayoutParams bounds = (LayoutParams) getChildAt(0).getLayoutParams();
+        bounds.width = Math.min(owner.dp(owner.spec.fittedWidthDp),
+            Math.max(0, MeasureSpec.getSize(width) - getPaddingLeft() - getPaddingRight()));
+        bounds.height = Math.min(owner.dp(owner.spec.fittedHeightDp),
+            Math.max(0, MeasureSpec.getSize(height) - getPaddingTop() - getPaddingBottom()));
+      }
       super.onMeasure(width, height);
     }
   }

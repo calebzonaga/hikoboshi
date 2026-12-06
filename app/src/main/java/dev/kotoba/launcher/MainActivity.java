@@ -123,6 +123,9 @@ public final class MainActivity extends Activity {
   private static final String TRAIN_STATIC = "trainStatic";
   private boolean trainExpress;
   private ShinkansenView dailyTrain;
+  private View dailyTrainCard;
+  private LauncherDialog trainStationDialog;
+  private ScrollView trainStationDepartures;
   private Lexicon.Word dailyWord;
   private DailyWordRotation dailyRotation;
   private long dailyWordDay = Long.MIN_VALUE;
@@ -776,6 +779,8 @@ public final class MainActivity extends Activity {
       syncDisplayRefresh();
       return;
     }
+    int stationOffset = trainStationDialog != null && trainStationDialog.isPresented()
+        && trainStationDepartures != null ? trainStationDepartures.getScrollY() : -1;
     String previousPage = page;
     RotationEditText previous = configurationEditor();
     // This state belongs to the live view rebuild only. Do not put the Reader draft or
@@ -797,6 +802,10 @@ public final class MainActivity extends Activity {
       rememberRenderedConfiguration();
     } finally {
       editorRotation = null;
+    }
+    if (stationOffset >= 0 && dailyTrain != null && dailyTrainCard != null
+        && !LauncherDialog.isShowing(this)) {
+      showTrainStation(dailyTrainCard, dailyTrain, stationOffset);
     }
     if (draft == null || !previousPage.equals(page)) return;
     RotationEditText replacement = configurationEditor();
@@ -1956,6 +1965,7 @@ public final class MainActivity extends Activity {
     if (!page.equals("home") || expanding) cancelDailyLookup();
     if (dailyTrain != null) dailyTrain.setMotionEnabled(false);
     dailyTrain = null;
+    dailyTrainCard = null;
     libraryShelf = null;
     libraryList = null;
     clock = null;
@@ -4094,6 +4104,7 @@ public final class MainActivity extends Activity {
         info.setChecked(isSelected());
       }
     };
+    dailyTrainCard = trainCard;
     trainCard.setBackground(bezel);
     trainCard.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
     ShinkansenView train = dailyTrain;
@@ -4108,7 +4119,7 @@ public final class MainActivity extends Activity {
     }, "select", "列車と砂嵐", "れっしゃとすなあらし",
         "Train and TV static. Tap to switch between the moving landscape and a retro TV signal.");
     setExamine(trainCard, opener -> {
-      showTrainStation(opener, train);
+      showTrainStation(opener, train, -1);
       return true;
     });
     java.util.function.BooleanSupplier trainAvailable = () ->
@@ -4159,10 +4170,17 @@ public final class MainActivity extends Activity {
         + " Hold to open the train station.");
   }
 
-  private void showTrainStation(View opener, ShinkansenView train) {
+  private void showTrainStation(View opener, ShinkansenView train, int restoreScroll) {
     if (dailyTrain != train || !opener.isAttachedToWindow()) return;
+    Configuration config = getResources().getConfiguration();
+    boolean wide = config.orientation == Configuration.ORIENTATION_LANDSCAPE
+        && config.screenWidthDp >= 460 && config.screenHeightDp >= 220;
     TrainRoster.Choice current = TrainRoster.read(get(TrainRoster.PREF, ""));
-    LinearLayout station = col();
+    LinearLayout station = wide ? row() : col();
+    LinearLayout platformPane = col();
+    station.setGravity(Gravity.TOP);
+    station.addView(platformPane, wide
+        ? new LinearLayout.LayoutParams(0, -1, 5f) : lp(-1, -2));
     station.setAccessibilityPaneTitle("彦星駅 · Hikoboshi Station");
     int signFace = lightNavigation ? 0xff23505a : 0xff172a35;
     int boardFace = lightNavigation ? 0xff203441 : 0xff111b25;
@@ -4179,11 +4197,21 @@ public final class MainActivity extends Activity {
     name.setContentDescription("彦星駅 · Hikoboshi Station");
     explainLabel(name, "彦星駅", "ひこぼしえき", "Hikoboshi Station. Choose a train for the Home scenery card.");
     sign.addView(name, lp(-1, -2));
-    station.addView(sign, lp(-1, -2));
+    platformPane.addView(sign, lp(-1, -2));
     TrainStationArt platformArt = new TrainStationArt(this, current.model, lightNavigation);
-    station.addView(platformArt, lp(-1, 78));
-    gap(station, 8);
+    platformPane.addView(platformArt, wide
+        ? new LinearLayout.LayoutParams(-1, 0, 1f) : lp(-1, 78));
+    if (wide) {
+      gap(platformPane, 8);
+      TextView close = button("閉じる", "とじる", "Close station", () -> {
+        if (trainStationDialog != null) trainStationDialog.dismiss();
+      });
+      platformPane.addView(close, lp(-1, -2));
+    }
+    gap(station, wide ? 12 : 8);
 
+    LinearLayout departures = col();
+    departures.setBackgroundColor(boardFace);
     LinearLayout board = col();
     board.setBackgroundColor(boardFace);
     TextView heading = text(show("番線  /  発車案内", "ばんせん  /  はっしゃあんない"), 12, boardInk);
@@ -4192,7 +4220,7 @@ public final class MainActivity extends Activity {
     heading.setContentDescription("発車案内 · Departures");
     heading.setAccessibilityHeading(true);
     explainLabel(heading, "発車案内", "はっしゃあんない", "Departures. Tap a row to choose the train you want.");
-    board.addView(heading, lp(-1, -2));
+    departures.addView(heading, lp(-1, -2));
     final TrainRoster.Choice[] selection = {current};
     java.util.EnumMap<TrainRoster.Choice, java.util.function.Consumer<Boolean>> rowStyles =
         new java.util.EnumMap<>(TrainRoster.Choice.class);
@@ -4279,12 +4307,45 @@ public final class MainActivity extends Activity {
     };
     departureViewport.setClipToPadding(false);
     departureViewport.addView(board, new ScrollView.LayoutParams(-1, -2));
-    int safeHeight = getResources().getConfiguration().screenHeightDp;
-    int boardHeight = Math.max(72, Math.min(292, safeHeight - 202));
-    station.addView(departureViewport, lp(-1, boardHeight));
-    sound("open");
-    showConsole(dialogBuilder().returnFocusTo(opener).pinActions().setView(station)
-            .setNegativeButton("閉じる", null), null);
+    departureViewport.setVerticalScrollBarEnabled(true);
+    int boardHeight = Math.max(72, Math.min(292, config.screenHeightDp - 202));
+    departures.addView(departureViewport, wide
+        ? new LinearLayout.LayoutParams(-1, 0, 1f) : lp(-1, boardHeight));
+    station.addView(departures, wide
+        ? new LinearLayout.LayoutParams(0, -1, 6f) : lp(-1, -2));
+
+    LauncherDialog.Builder builder = dialogBuilder().returnFocusTo(opener).setView(station);
+    if (wide) builder.fitPane(796, 460);
+    else builder.pinActions().setNegativeButton("閉じる", null);
+    if (restoreScroll < 0) sound("open");
+    LauncherDialog dialog = builder.create()
+        .show(dialogueTop(), well, edge, fg, accent, restoreScroll < 0 && motion());
+    if (!dialog.isPresented()) return;
+    trainStationDialog = dialog;
+    trainStationDepartures = departureViewport;
+    station.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+      @Override public void onViewAttachedToWindow(View view) {}
+      @Override public void onViewDetachedFromWindow(View view) {
+        if (trainStationDialog == dialog) {
+          trainStationDialog = null;
+          trainStationDepartures = null;
+        }
+        station.removeOnAttachStateChangeListener(this);
+      }
+    });
+    if (restoreScroll > 0) {
+      ViewTreeObserver observer = departureViewport.getViewTreeObserver();
+      observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+        @Override public boolean onPreDraw() {
+          (observer.isAlive() ? observer : departureViewport.getViewTreeObserver())
+              .removeOnPreDrawListener(this);
+          if (trainStationDialog == dialog && departureViewport == trainStationDepartures
+              && departureViewport.isAttachedToWindow())
+            departureViewport.scrollTo(0, restoreScroll);
+          return true;
+        }
+      });
+    }
   }
 
   private void syncDailyWordDay(long day) {

@@ -57,6 +57,9 @@ final class BetaPlayerView extends LinearLayout {
   private boolean artworkPixelated;
   private ConsoleShellDrawable albumShell;
   private ShinkansenView scenicTrain;
+  private final FrameLayout scenicRail;
+  private boolean wideScenicRail;
+  private int scenicLaneWidth;
   private final android.graphics.Rect scenicVisible = new android.graphics.Rect();
   private boolean scenicMotion, portraitAlbum;
   private final Wheel wheel;
@@ -171,6 +174,24 @@ final class BetaPlayerView extends LinearLayout {
     artist.setSingleLine();
     artist.setEllipsize(TextUtils.TruncateAt.END);
     trackText.addView(artist, new LayoutParams(-1, -2));
+    scenicRail = new FrameLayout(context) {
+      @Override protected void onMeasure(int widthSpec, int heightSpec) {
+        float density = getResources().getDisplayMetrics().density;
+        int limit = (int) (MeasureSpec.getSize(widthSpec) / density);
+        int width = dp(BetaAlbumAspect.scenicRailWidth(limit, wideScenicRail));
+        super.onMeasure(exactAlbumSide(width), width > 0 ? heightSpec : exactAlbumSide(0));
+      }
+
+      @Override protected void dispatchDraw(Canvas canvas) {
+        if (!(getBackground() instanceof ConsoleShellDrawable)) { super.dispatchDraw(canvas); return; }
+        int save = canvas.save();
+        if (((ConsoleShellDrawable) getBackground()).clipInsetFace(canvas)) super.dispatchDraw(canvas);
+        canvas.restoreToCount(save);
+      }
+    };
+    scenicRail.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+    scenicRail.setVisibility(GONE);
+    trackText.addView(scenicRail, new LayoutParams(-2, 0));
     progress = new WaveSeekBar(context, dark ? 0xff5dc6ed : LCD_ACCENT, false);
     progress.setOnTouchListener((v, event) -> true);
     progress.setThumb(null);
@@ -310,6 +331,10 @@ final class BetaPlayerView extends LinearLayout {
         screenBottom(), screenTop(), blend(screenBottom(), screenAccent(), .36f))
         .pixelControl(pixelStyle, getResources().getDisplayMetrics().density);
     applyAlbumFrame();
+    int railFace = blend(screenBottom(), screenTop(), .32f);
+    scenicRail.setBackground(ConsoleShellDrawable.roundedMenu(dp(4), dp(1), railFace, railFace,
+        blend(railFace, screenAccent(), .32f))
+        .pixelControl(pixelStyle, getResources().getDisplayMetrics().density));
     albumGlyph.setTextColor(screenMuted());
     title.setTextColor(screenInk());
     caption.setTextColor(screenAccent());
@@ -320,13 +345,20 @@ final class BetaPlayerView extends LinearLayout {
     progress.setProgressBackgroundTintList(ColorStateList.valueOf(railTint));
     progress.setPlayerPixelRail(pixelStyle, screenAccent(), railTint);
     for (TextView button : new TextView[] {playPause, previous, next, menu, confirm}) {
-      int rim = blend(background, accent, button == playPause ? .66f : .36f);
+      boolean primary = button == playPause;
+      boolean secondary = !primary && button != confirm;
+      int rim = blend(background, accent, primary ? .72f : secondary ? .26f : .36f);
       ConsoleShellDrawable plate = (button == confirm
           ? ConsoleShellDrawable.roundedMenu(dp(26), dp(1), background, well, rim)
+          : secondary ? ConsoleShellDrawable.bowedRecess(dp(12), dp(1), background, well, rim)
           : ConsoleShellDrawable.bowed(dp(12), dp(1), background, well, rim))
           .pixelControl(pixelStyle, getResources().getDisplayMetrics().density);
-      if (dark && button == playPause) plate.neonOutline(accent, .5f);
-      button.setBackground(new ControlSurfaceDrawable(plate, dark ? accent : foreground, !dark));
+      if (dark && primary) plate.neonOutline(accent, .5f);
+      ControlSurfaceDrawable feedback = new ControlSurfaceDrawable(
+          plate, dark ? accent : foreground, !dark);
+      // Inset only the visual face; keep the existing controls and touch targets.
+      button.setBackground(secondary
+          ? new android.graphics.drawable.InsetDrawable(feedback, dp(2)) : feedback);
       button.setTextColor(button == playPause ? accent : foreground);
     }
     wheel.invalidate();
@@ -376,11 +408,17 @@ final class BetaPlayerView extends LinearLayout {
   }
 
   void setScenicTrain(ShinkansenView train) {
+    if (scenicTrain == train) return;
+    if (scenicTrain != null) scenicTrain.setMotionEnabled(false);
+    scenicRail.removeAllViews();
     scenicTrain = train;
-    if (train == null) return;
-    train.setVisibility(GONE);
+    if (train == null) { scenicRail.setVisibility(GONE); return; }
     train.addOnLayoutChangeListener((v, l, t, r, b, pl, pt, pr, pb) -> refreshScenicMotion());
-    trackText.addView(train, new LayoutParams(dp(116), dp(22)));
+    FrameLayout.LayoutParams stage = new FrameLayout.LayoutParams(-1, -1);
+    stage.setMargins(dp(1), dp(1), dp(1), dp(1));
+    scenicRail.addView(train, stage);
+    if (measuredWidth >= 0)
+      mountScenicTrain(wideScenicRail, glass.getMeasuredWidth(), glass.getMeasuredHeight());
   }
 
   void setScenicTrainMotion(boolean animate) {
@@ -395,17 +433,22 @@ final class BetaPlayerView extends LinearLayout {
   }
 
   private void mountScenicTrain(boolean landscape, int paneWidth, int paneHeight) {
+    wideScenicRail = landscape;
     if (scenicTrain == null) return;
     float density = getResources().getDisplayMetrics().density;
-    int height = landscape ? (paneHeight >= dp(220) ? dp(22) : 0)
-        : dp(BetaAlbumAspect.portraitTrainHeight((int) (paneWidth / density),
+    int height = BetaAlbumAspect.scenicRailWidth((int) (scenicLaneWidth / density), landscape) == 0
+        ? 0 : dp(BetaAlbumAspect.scenicRailHeight(landscape, (int) (paneWidth / density),
             (int) (paneHeight / density), getResources().getConfiguration().fontScale));
-    int width = landscape ? dp(116) : Math.min(dp(186), Math.max(0, paneWidth - dp(24)));
-    LayoutParams strip = new LayoutParams(width, height);
-    strip.gravity = landscape ? Gravity.NO_GRAVITY : Gravity.CENTER_HORIZONTAL;
-    strip.topMargin = dp(5);
-    scenicTrain.setLayoutParams(strip);
-    scenicTrain.setVisibility(height > 0 ? VISIBLE : GONE);
+    LayoutParams strip = (LayoutParams) scenicRail.getLayoutParams();
+    int gravity = track.getOrientation() == HORIZONTAL ? Gravity.START : Gravity.CENTER_HORIZONTAL;
+    int gap = height > 0 ? dp(4) : 0;
+    if (strip.height != height || strip.gravity != gravity || strip.topMargin != gap) {
+      strip.height = height;
+      strip.gravity = gravity;
+      strip.topMargin = gap;
+      scenicRail.setLayoutParams(strip);
+    }
+    scenicRail.setVisibility(height > 0 ? VISIBLE : GONE);
     refreshScenicMotion();
   }
 
@@ -510,15 +553,16 @@ final class BetaPlayerView extends LinearLayout {
       wheel.setLayoutParams(new FrameLayout.LayoutParams(wheelSize, wheelSize, Gravity.CENTER));
       int hubSize = dp(layout.hubSize());
       confirm.setLayoutParams(new FrameLayout.LayoutParams(hubSize, hubSize, Gravity.CENTER));
-      mountScenicTrain(landscape, glassWidth, screenHeight);
       if (portraitAlbum != !landscape) {
         portraitAlbum = !landscape;
         applyAlbumFrame();
       }
       track.setOrientation(wide ? HORIZONTAL : VERTICAL);
       track.setGravity(wide ? Gravity.CENTER_VERTICAL : Gravity.CENTER_HORIZONTAL);
+      int trackWidth = Math.max(0, glassWidth - glass.getPaddingLeft() - glass.getPaddingRight());
       if (wide) {
-        album.setLayoutParams(new LayoutParams(Math.min(dp(242), Math.max(0, glassWidth - dp(24)) * 3 / 5), -1));
+        int albumWidth = BetaAlbumAspect.wideArtworkWidth(trackWidth, dp(242));
+        album.setLayoutParams(new LayoutParams(albumWidth, -1));
         trackText.setLayoutParams(new LayoutParams(0, -2, 1));
         trackText.setPaddingRelative(dp(8), 0, 0, 0);
       } else {
@@ -528,6 +572,10 @@ final class BetaPlayerView extends LinearLayout {
         trackText.setLayoutParams(new LayoutParams(-1, -2));
         trackText.setPaddingRelative(0, dp(4), 0, 0);
       }
+      scenicLaneWidth = BetaAlbumAspect.scenicLaneWidth(trackWidth,
+          wide ? album.getLayoutParams().width : 0,
+          trackText.getPaddingLeft() + trackText.getPaddingRight());
+      mountScenicTrain(landscape, glassWidth, screenHeight);
       title.setGravity(wide ? Gravity.START : Gravity.CENTER);
       artist.setGravity(wide ? Gravity.START : Gravity.CENTER);
     }
