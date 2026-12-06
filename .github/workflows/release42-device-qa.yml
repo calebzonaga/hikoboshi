@@ -1,0 +1,54 @@
+name: Hikoboshi 0.2.42 Android regression QA
+on:
+  push:
+    branches: ['qa/0.2.42-device']
+    paths:
+      - .github/workflows/release42-device-qa.yml
+      - qa/release42/**
+permissions:
+  contents: read
+concurrency:
+  group: hikoboshi-042-layout-qa
+  cancel-in-progress: false
+jobs:
+  device:
+    if: github.repository == 'calebzonaga/hikoboshi'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 19
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [reader, synthetic, pcm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify app inputs and build a temporary emulator APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=02ae2540167dd35e2dca218defcfbdb44a31bc1d
+          git merge-base --is-ancestor "$source" HEAD
+          git diff --name-only "$source" HEAD | grep -vE "^(qa/release42/|\.github/workflows/release42-device-qa\.yml$)" > /tmp/disallowed-qa-diff || true
+          test ! -s /tmp/disallowed-qa-diff
+          printf '%s/bin\n' "$JAVA_HOME_21_X64" >> "$GITHUB_PATH"
+          export PATH="$JAVA_HOME_21_X64/bin:$PATH"
+          KOTOBA_APPLICATION_ID=dev.kotoba.launcher.next bash build-apk.sh
+          mkdir -p qa-evidence
+          { git rev-parse "$source"; git rev-parse "$source^{tree}"; sha256sum build/direct/kotoba-next.apk; } > qa-evidence/input.txt
+      - name: Test candidate on disposable Android
+        run: bash qa/release42/run.sh ${{ matrix.case }}
+      - name: Save UI test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release42-${{ matrix.case }}-evidence
+          path: |
+            qa-evidence/*.txt
+            qa-evidence/*.log
+            qa-evidence/**/*.png
+            qa-evidence/reader41-proof/*.txt
+            qa-evidence/*.xml
+          if-no-files-found: ignore
+          retention-days: 5

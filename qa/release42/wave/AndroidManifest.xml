@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.hikoboshi.wavefixture">
+  <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
+  <instrumentation android:name=".WaveRunner" android:targetPackage="dev.kotoba.launcher.next"/>
+  <instrumentation android:name=".RealWaveRunner" android:targetPackage="dev.kotoba.launcher.next"/>
+  <application android:label="Hikoboshi covered wave fixture" android:debuggable="true">
+    <activity android:name=".GrantTone" android:exported="true"/>
+    <provider android:name=".ToneProvider" android:authorities="dev.hikoboshi.wavefixture.tone"
+        android:exported="false" android:grantUriPermissions="true"/>
+  </application>
+</manifest>
