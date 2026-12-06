@@ -4,9 +4,9 @@ package dev.kotoba.launcher;
 final class BetaAlbumAspect {
   private BetaAlbumAspect() {}
 
-  static int trainStripHeight(int paneHeight, int artHeight, int gap, int minimum, int cap) {
-    int room = Math.max(0, (paneHeight - artHeight) / 2 - gap);
-    return room < minimum ? 0 : Math.min(room, cap);
+  static int portraitTrainHeight(int width, int height, float fontScale) {
+    int room = height - 210 - Math.round(Math.max(0f, fontScale - 1f) * 112f);
+    return width < 120 || room < 20 ? 0 : Math.min(32, room);
   }
 
   static double fitScale(int sourceWidth, int sourceHeight, int availableWidth, int availableHeight) {

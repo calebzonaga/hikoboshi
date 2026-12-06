@@ -12,6 +12,11 @@ public final class PixelCoverSizeTest {
   }
 
   public static void main(String[] args) {
+    if (PixelCoverSize.playerWidth(300, 200) != 112 || PixelCoverSize.playerHeight(300, 200) != 75
+        || PixelCoverSize.playerWidth(200, 300) != 75 || PixelCoverSize.playerHeight(200, 300) != 112
+        || PixelCoverSize.playerWidth(96, 64) != 96)
+      throw new AssertionError("Player artwork preserves aspect ratio at its independent pixel budget");
+
     expect(900, 900, 28, 28);
     expect(1200, 800, 28, 19);
     expect(800, 1200, 19, 28);

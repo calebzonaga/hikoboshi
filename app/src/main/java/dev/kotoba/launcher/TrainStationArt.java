@@ -1,24 +1,97 @@
 package dev.kotoba.launcher;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.view.View;
+import android.view.animation.LinearInterpolator;
 
-/** Static platform postcard. The train is shared with the Home scene; there is no animation. */
+/** Platform postcard with a short exchange only when a different train is selected. */
 final class TrainStationArt extends View {
   private final Paint paint = new Paint();
   private final RectF trainBounds = new RectF();
-  private final Bitmap train;
   private final boolean light;
+  private TrainRoster.Model shown, wanted;
+  private Bitmap train, departing, arriving;
+  private ValueAnimator exchange;
+  private int elapsed;
+  private boolean motion;
 
   TrainStationArt(Context context, TrainRoster.Model model, boolean light) {
     super(context);
+    shown = wanted = model;
     train = ShinkansenView.trainBitmap(model);
     this.light = light;
     setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+  }
+
+  void showTrain(TrainRoster.Model model, boolean animate) {
+    wanted = model;
+    motion = animate;
+    if (!canAnimate()) settle();
+    else if (exchange == null) playNext();
+  }
+
+  private boolean canAnimate() {
+    return motion && isAttachedToWindow() && isShown()
+        && getWindowVisibility() == VISIBLE && getWidth() > 0;
+  }
+
+  private void playNext() {
+    if (!TrainStationMotion.needsChange(shown, wanted)) return;
+    if (!canAnimate()) { settle(); return; }
+    TrainRoster.Model destination = wanted;
+    departing = train;
+    arriving = ShinkansenView.trainBitmap(destination);
+    elapsed = 0;
+    ValueAnimator animator = ValueAnimator.ofInt(0, TrainStationMotion.TOTAL_MS);
+    exchange = animator;
+    animator.setDuration(TrainStationMotion.TOTAL_MS);
+    animator.setInterpolator(new LinearInterpolator());
+    animator.addUpdateListener(frame -> {
+      if (exchange != animator) return;
+      elapsed = (Integer) frame.getAnimatedValue();
+      invalidate();
+    });
+    animator.addListener(new AnimatorListenerAdapter() {
+      @Override public void onAnimationEnd(Animator end) {
+        if (exchange != animator) return;
+        exchange = null;
+        shown = destination;
+        train = arriving;
+        departing = arriving = null;
+        if (TrainStationMotion.needsChange(shown, wanted)) playNext();
+        else invalidate();
+      }
+    });
+    animator.start();
+  }
+
+  private void settle() {
+    ValueAnimator old = exchange;
+    exchange = null; // Its end listener must not launch anything when canceled.
+    if (old != null) old.cancel();
+    departing = arriving = null;
+    if (shown != wanted) {
+      shown = wanted;
+      train = ShinkansenView.trainBitmap(shown);
+    }
+    invalidate();
+  }
+
+  @Override protected void onDetachedFromWindow() {
+    settle();
+    super.onDetachedFromWindow();
+  }
+
+  @Override public void onVisibilityAggregated(boolean visible) {
+    super.onVisibilityAggregated(visible);
+    if (!visible && exchange != null) settle();
   }
 
   private void block(Canvas c, int left, int top, int right, int bottom, int color) {
@@ -76,11 +149,20 @@ final class TrainStationArt extends View {
     for (int x = 2; x < width; x += 7) block(c, x, 36, x + 2, 43, deck);
     block(c, 0, 37, width, 38, rail);
     block(c, 0, 40, width, 41, rail);
-    int trainX = (width - TrainPixelSprites.WIDTH) / 2;
-    trainBounds.set(trainX, 23, trainX + TrainPixelSprites.WIDTH, 41);
-    paint.setColor(0xffffffff);
-    paint.setFilterBitmap(false);
-    c.drawBitmap(train, null, trainBounds, paint);
+    Bitmap draw = train;
+    int trainX = Math.round((width - TrainPixelSprites.WIDTH) / 2f);
+    if (exchange != null) {
+      int phase = TrainStationMotion.phase(elapsed);
+      draw = phase == TrainStationMotion.DEPARTING ? departing
+          : phase == TrainStationMotion.ARRIVING ? arriving : null;
+      trainX = TrainStationMotion.x(width, TrainPixelSprites.WIDTH, elapsed);
+    }
+    if (draw != null) {
+      trainBounds.set(trainX, 23, trainX + TrainPixelSprites.WIDTH, 41);
+      paint.setColor(0xffffffff);
+      paint.setFilterBitmap(false);
+      c.drawBitmap(draw, null, trainBounds, paint);
+    }
     c.restoreToCount(save);
   }
 }

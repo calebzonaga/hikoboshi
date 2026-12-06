@@ -37,8 +37,6 @@ public final class BetaPlayerLayoutTest {
       check(fit.projectButton(BetaPlayerLayout.TOP) == ((4 - turn) & 3), "menu socket stays fixed");
       check(fit.projectButton(BetaPlayerLayout.LEFT) == ((7 - turn) & 3), "previous socket stays fixed");
       checkButtonBank(fit);
-      check(fit.powerLedSide() == ((4 - turn) & 3), "LED is outside the same physical edge");
-      check(fit.powerLedCorner() == new int[] {1, 0, 2, 3}[turn], "LED stays fixed to its physical corner");
     }
     System.out.println("MP3 glass, wheel and button sockets remain fixed in phone coordinates across rotation.");
   }

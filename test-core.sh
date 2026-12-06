@@ -23,6 +23,10 @@ javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
 java -cp "$OUT" dev.kotoba.launcher.BetaAlbumAspectTest
 
 javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
+  app/src/main/java/dev/kotoba/launcher/PlayerPixelIcon.java tests/PlayerPixelIconTest.java
+java -cp "$OUT" dev.kotoba.launcher.PlayerPixelIconTest
+
+javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
   app/src/main/java/dev/kotoba/launcher/PixelSeekRail.java tests/PixelSeekRailTest.java
 java -cp "$OUT" dev.kotoba.launcher.PixelSeekRailTest
 
@@ -53,7 +57,7 @@ javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
 java -cp "$OUT" dev.kotoba.launcher.TrainExpressTest
 
 javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
-  app/src/main/java/dev/kotoba/launcher/{TrainRoster,TrainStaticArt}.java \
+  app/src/main/java/dev/kotoba/launcher/{TrainRoster,TrainStaticArt,TrainStationMotion,TrainPixelSprites,TrainFleetPixels,TrainFleetHighSpeed,TrainFleetUrban,TrainFleetClassic,TrainFleetSpecial}.java \
   tests/TrainStationTest.java
 java -cp "$OUT" dev.kotoba.launcher.TrainStationTest
 

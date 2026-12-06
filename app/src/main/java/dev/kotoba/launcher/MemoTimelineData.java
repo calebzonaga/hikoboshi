@@ -58,12 +58,8 @@ class MemoTimelineData {
 
   List<Post> posts() {
     synchronized (LOCK) {
-      Record record = persistence.load();
-      State state = decode(record);
-      if (record.timeline == null && state.note != null) {
-        // The old memo remains the canonical backing. A failed commit cannot erase it.
-        save(state);
-      }
+      // Reading legacy memos should not be blocked by a failed write.
+      State state = decodeLive(persistence.load());
       sort(state);
       List<Post> result = new ArrayList<>(state.posts);
       if (state.note != null) result.add(new Post(LEGACY_ID, state.note, 0L, true, 0L));
@@ -75,7 +71,7 @@ class MemoTimelineData {
     if (!validText(text) || !validTime(postedAtMillis))
       throw new IllegalArgumentException("Invalid timeline post");
     synchronized (LOCK) {
-      State state = decode(persistence.load());
+      State state = decodeLive(persistence.load());
       if (state.posts.size() >= MAX_POSTS) throw new IllegalArgumentException("Timeline is full");
       if (state.nextSequence == Long.MAX_VALUE) throw new IllegalStateException("Timeline sequence exhausted");
       Post post = new Post(UUID.randomUUID().toString(), text, postedAtMillis, false, state.nextSequence++);
@@ -87,7 +83,7 @@ class MemoTimelineData {
 
   Post delete(String id) {
     synchronized (LOCK) {
-      State state = decode(persistence.load());
+      State state = decodeLive(persistence.load());
       if (LEGACY_ID.equals(id) && state.note != null) {
         Post result = new Post(LEGACY_ID, state.note, 0L, true, 0L);
         state.note = null;
@@ -108,7 +104,7 @@ class MemoTimelineData {
   boolean reinstate(Post post) {
     if (post == null) return false;
     synchronized (LOCK) {
-      State state = decode(persistence.load());
+      State state = decodeLive(persistence.load());
       if (post.imported) {
         if (state.note != null) return false;
         state.note = post.text;
@@ -137,7 +133,7 @@ class MemoTimelineData {
   static Record restoreRecord(Record local, Record incoming, boolean hasLegacyNote) {
     if (incoming.timeline != null) return backupRecord(incoming);
     if (!hasLegacyNote) return local;
-    State state = decode(local);
+    State state = decodeLive(local);
     state.note = noteOrNull(incoming.note);
     return encode(state);
   }
@@ -173,7 +169,11 @@ class MemoTimelineData {
     return new Record(data.toString(), state.note);
   }
 
-  private static State decode(Record record) {
+  private static State decode(Record record) { return decode(record, false); }
+
+  private static State decodeLive(Record record) { return decode(record, true); }
+
+  private static State decode(Record record, boolean useCanonicalNote) {
     State state = new State();
     state.note = noteOrNull(record.note);
     String raw = record.timeline;
@@ -182,8 +182,11 @@ class MemoTimelineData {
     int tab = delimiter(raw, '\t', 3, 20);
     int newline = delimiter(raw, '\n', tab + 1, 1);
     state.nextSequence = number(raw, 3, tab);
-    if (state.nextSequence < 1 || newline != tab + 2
-        || raw.charAt(tab + 1) != (state.note == null ? '0' : '1')) throw invalid();
+    if (state.nextSequence < 1 || newline != tab + 2) throw invalid();
+    char legacyMarker = raw.charAt(tab + 1);
+    // The live legacy preference is canonical; imported backups remain strict.
+    if (legacyMarker != '0' && legacyMarker != '1'
+        || !useCanonicalNote && legacyMarker != (state.note == null ? '0' : '1')) throw invalid();
     Set<String> ids = new HashSet<>();
     Set<Long> sequences = new HashSet<>();
     for (int position = newline + 1; position < raw.length(); ) {
@@ -260,7 +263,16 @@ class MemoTimelineData {
     return time >= MIN_TIME && time <= MAX_TIME;
   }
 
-  private static boolean validText(String text) {
+  static boolean canPost(CharSequence draft, boolean pending) {
+    if (pending || draft == null) return false;
+    for (int i = 0; i < draft.length(); i++) {
+      char c = draft.charAt(i);
+      if (!Character.isWhitespace(c) && !Character.isSpaceChar(c)) return true;
+    }
+    return false;
+  }
+
+  static boolean validText(String text) {
     if (text == null || text.length() > MAX_TEXT_CHARS) return false;
     boolean visible = false;
     for (int i = 0; i < text.length(); i++) {

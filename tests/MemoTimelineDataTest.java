@@ -32,17 +32,20 @@ public final class MemoTimelineDataTest {
     FileModel disk = new FileModel(new Record(null, old));
     MemoTimelineData timeline = new MemoTimelineData(disk);
     disk.fail = true;
-    throwsType(IllegalStateException.class, timeline::posts);
+    require(timeline.posts().size() == 1 && disk.writes == 0,
+        "legacy note still loads without requiring a write");
     require(disk.durable.timeline == null && disk.durable.note.equals(old), "no old data discarded");
     disk.restart();
     disk.fail = false;
     List<Post> imported = timeline.posts();
     require(imported.size() == 1 && imported.get(0).imported && imported.get(0).postedAtMillis == 0
         && imported.get(0).text.equals(old), "exact original, no fabricated time");
-    require(disk.durable.timeline.length() < 30 && disk.durable.note.equals(old), "one backing copy");
+    require(disk.durable.timeline == null && disk.durable.note.equals(old), "one canonical copy");
     int writes = disk.writes;
     disk.restart();
-    require(timeline.posts().size() == 1 && disk.writes == writes, "durable no-duplicate migration");
+    require(timeline.posts().size() == 1 && disk.writes == writes, "reload stays read-only");
+    require(canPost("新しいメモ", false) && !canPost("新しいメモ", true)
+        && !canPost("　\t", false), "Post depends on draft and ongoing writes");
 
     Post first = timeline.add("fixture ~r\r\n一 🚄\t", 12);
     Post second = timeline.add("fixture two", 12);
@@ -76,6 +79,18 @@ public final class MemoTimelineDataTest {
     throwsType(IllegalStateException.class, () -> postCount(new Record(archived.timeline, null)));
     throwsType(IllegalStateException.class, () -> postCount(new Record("M1\n1\t0\ntruncated", null)));
     throwsType(IllegalStateException.class, () -> postCount(new Record("X".repeat(900_000), null)));
+
+    FileModel staleMarker = new FileModel(new Record(archived.timeline, null));
+    MemoTimelineData live = new MemoTimelineData(staleMarker);
+    require(live.posts().size() == 3 && staleMarker.writes == 0, "stale redundant marker is recoverable");
+    Post next = live.add("new memo after a stale marker", 15);
+    staleMarker.restart();
+    require(live.posts().get(0).id.equals(next.id) && live.posts().size() == 4
+        && postCount(staleMarker.durable) == 4, "successful post preserves other rows and normalizes marker");
+    FileModel unreadable = new FileModel(new Record("M1\n1\t0\ntruncated", old));
+    MemoTimelineData invalidTimeline = new MemoTimelineData(unreadable);
+    throwsType(IllegalStateException.class, () -> invalidTimeline.add("draft remains intact", 15));
+    require(unreadable.writes == 0 && unreadable.durable.note.equals(old), "real corruption is never overwritten");
 
     for (String invalid : new String[] {"", " \t\n", "　", "\u0000", "\ud800", "a".repeat(MAX_TEXT_CHARS + 1)})
       throwsType(IllegalArgumentException.class, () -> timeline.add(invalid, 0));

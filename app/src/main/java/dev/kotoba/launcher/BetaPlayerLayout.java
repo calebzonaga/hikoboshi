@@ -116,8 +116,5 @@ final class BetaPlayerLayout {
     }
   }
 
-  // Bit 0 = right edge, bit 1 = bottom edge. This is the same physical upper-right LED.
-  int powerLedSide() { return projectButton(TOP); }
 
-  int powerLedCorner() { return (turn & 2) | ((turn ^ 1 ^ (turn >> 1)) & 1); }
 }

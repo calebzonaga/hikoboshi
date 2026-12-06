@@ -7,21 +7,51 @@ import java.util.zip.CRC32;
 
 public final class TrainStationTest {
   public static void main(String[] args) {
-    check(TrainRoster.read(null) == TrainRoster.Choice.AUTO, "absent preference");
-    check(TrainRoster.read("") == TrainRoster.Choice.AUTO, "empty preference");
-    check(TrainRoster.read("obsolete-model") == TrainRoster.Choice.AUTO, "unknown preference");
-    check(TrainRoster.Choice.AUTO.model == TrainRoster.Model.BLUE_BULLET, "old default train preserved");
+    check(TrainRoster.read(null) == TrainRoster.Choice.BLUE_BULLET, "absent preference");
+    check(TrainRoster.read("") == TrainRoster.Choice.BLUE_BULLET, "empty preference");
+    check(TrainRoster.read("obsolete-model") == TrainRoster.Choice.BLUE_BULLET, "unknown preference");
+    check(TrainRoster.read("auto") == TrainRoster.Choice.BLUE_BULLET, "old Omakase keeps its exact former model");
     Set<String> storageIds = new HashSet<>();
     Set<TrainRoster.Model> explicit = new HashSet<>();
     for (TrainRoster.Choice choice : TrainRoster.Choice.values()) {
-      check(storageIds.add(choice.stored), "unique stable stored identifier");
+      check(storageIds.add(choice.stored) && !choice.stored.equals("auto"), "unique visible stored identifier");
       check(TrainRoster.read(choice.stored) == choice, "persistence round trip");
-      if (choice != TrainRoster.Choice.AUTO) explicit.add(choice.model);
+      explicit.add(choice.model);
       check(!choice.title.isEmpty() && !choice.reading.isEmpty() && !choice.english.isEmpty(), "station labels available");
     }
-    check(explicit.size() == 3, "three separately illustrated trains");
+    check(explicit.size() == 23 && storageIds.size() == 23, "three originals plus twenty trains");
+    Set<java.util.BitSet> silhouettes = new HashSet<>();
+    int added = 0;
+    for (TrainRoster.Model model : TrainRoster.Model.values()) {
+      if (model == TrainRoster.Model.BLUE_BULLET || model == TrainRoster.Model.COPPER_DIESEL
+          || model == TrainRoster.Model.YELLOW_INSPECTION) continue;
+      int[] pixels = TrainFleetPixels.pixels(model);
+      check(pixels.length == 65 * 18, "shared station and scenery sprite size");
+      java.util.BitSet shape = new java.util.BitSet(pixels.length);
+      Set<Integer> colors = new HashSet<>();
+      for (int i = 0; i < pixels.length; i++) {
+        if ((pixels[i] >>> 24) == 255) { shape.set(i); colors.add(pixels[i]); }
+      }
+      check(shape.cardinality() >= 140 && colors.size() >= 4, "hand-drawn body and details for " + model);
+      check(silhouettes.add(shape), "train is not just a palette swap: " + model);
+      check(Arrays.equals(pixels, TrainFleetPixels.pixels(model)), "deterministic art for " + model);
+      added++;
+    }
+    check(added == 20, "all new models independently tested");
     check(TrainRoster.Model.BLUE_BULLET.bodyColor == 0xffeeeade
         && TrainRoster.Model.BLUE_BULLET.stripeColor == 0xff3074a5, "original livery preserved");
+
+    int platform = 180, trainWidth = 65;
+    int depart = TrainStationMotion.DEPART_MS, arrival = depart + TrainStationMotion.GAP_MS;
+    check(TrainStationMotion.phase(0) == TrainStationMotion.DEPARTING, "departure first");
+    check(TrainStationMotion.phase(depart) == TrainStationMotion.EMPTY, "track clears in between");
+    check(TrainStationMotion.phase(arrival) == TrainStationMotion.ARRIVING, "arrival next");
+    check(TrainStationMotion.x(platform, trainWidth, 0) == 58, "old train starts at its berth");
+    check(TrainStationMotion.x(platform, trainWidth, depart - 1) >= platform, "old train has fully left");
+    check(TrainStationMotion.x(platform, trainWidth, arrival) <= -trainWidth, "new train enters from outside");
+    check(TrainStationMotion.x(platform, trainWidth, TrainStationMotion.TOTAL_MS) == 58, "new train settles at the same berth");
+    check(!TrainStationMotion.needsChange(TrainRoster.read("auto").model, TrainRoster.Choice.BLUE_BULLET.model),
+        "default and explicit Blue Bullet do not animate a fake swap");
 
     int width = 192, height = 40, count = 8;
     int[] dark = TrainStaticArt.pixels(width, height, count, false);
@@ -54,7 +84,7 @@ public final class TrainStationTest {
     }
     check(min >= 220 && max <= 252 && max > min, "near-white low-contrast noise");
     check(maxFrame - minFrame < 1.0, "no full-frame brightness flicker");
-    System.out.println("Train station: three sprites, persisted selection, original dark noise, near-white stable light static passed.");
+    System.out.println("Train station: 23 designs, unique silhouettes, legacy default and arrival timing passed.");
   }
 
   private static void check(boolean ok, String what) {

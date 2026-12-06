@@ -1,7 +1,9 @@
-0.2.37
-• OK now sits in the center of the MP3 click wheel. The ring still scrolls, and Play/Pause stays on the separate controls.
-• Landscape swipe-down now works from the display or safe empty space, without taking over the wheel, buttons, or track list.
-• Portrait album covers retain their original proportions. A small train scene uses spare space below portrait art or below landscape track information.
-• The red power indicator sits on the housing outside the player’s display glass.
-• The physical control bank gives Play/Pause a wider button and brings Previous and Next closer, with all main targets at least 48dp on normal screens.
-• Landscape Search keeps the field and close button above wider results, with no playback dock or fullscreen keyboard forced by the app.
+0.2.38
+• The app drawer’s Edit and Done buttons share the same style and size in portrait and landscape.
+• Memo posting no longer waits for the feed to load. The composer requests an inline keyboard, and a failed save keeps the draft.
+• The small train sits below the track information in portrait too, with more room for proportionate artwork.
+• Only the player’s screen gets a sage LCD tint in light mode. The housing and controls keep their colors, and the power LED has been removed.
+• The 16-bit player uses hand-drawn pixel transport icons. Menu and OK retain readable text.
+• When 16-bit pixel artwork is enabled, MP3 covers use finer pixel detail; dock art is unchanged.
+• The station stays open after selecting a train. The old train departs first, then the new train pulls into the platform.
+• The station has 20 new train designs, for 23 total. Omakase is gone; any existing Omakase selection keeps the Blue Bullet.

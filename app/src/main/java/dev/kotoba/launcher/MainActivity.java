@@ -259,7 +259,9 @@ public final class MainActivity extends Activity {
   private final java.util.concurrent.ThreadPoolExecutor coverIo = IdleWorker.serial("Hikoboshi-cover");
   private java.util.concurrent.Future<?> coverJob;
   private Bitmap pixelSource, pixelCover;
-  private int coverGeneration;
+  private int coverGeneration, playerCoverGeneration;
+  private java.util.concurrent.Future<?> playerCoverJob;
+  private Bitmap playerCoverSource, playerPixelCover;
   private WaveSeekBar seek;
   private String page = "home", previous = "home";
   private boolean active, expanding, editing, searchOpen, seeking;
@@ -4153,7 +4155,7 @@ public final class MainActivity extends Activity {
     TrainRoster.Choice choice = TrainRoster.read(get(TrainRoster.PREF, ""));
     String scenery = TrainSpeedAction.description(trainExpress, staticMode);
     card.setContentDescription(scenery
-        + (choice == TrainRoster.Choice.AUTO ? "" : " " + choice.title + " · " + choice.english + ".")
+        + " " + choice.title + " · " + choice.english + "."
         + " Hold to open the train station.");
   }
 
@@ -4178,7 +4180,8 @@ public final class MainActivity extends Activity {
     explainLabel(name, "彦星駅", "ひこぼしえき", "Hikoboshi Station. Choose a train for the Home scenery card.");
     sign.addView(name, lp(-1, -2));
     station.addView(sign, lp(-1, -2));
-    station.addView(new TrainStationArt(this, current.model, lightNavigation), lp(-1, 78));
+    TrainStationArt platformArt = new TrainStationArt(this, current.model, lightNavigation);
+    station.addView(platformArt, lp(-1, 78));
     gap(station, 8);
 
     LinearLayout board = col();
@@ -4190,16 +4193,15 @@ public final class MainActivity extends Activity {
     heading.setAccessibilityHeading(true);
     explainLabel(heading, "発車案内", "はっしゃあんない", "Departures. Tap a row to choose the train you want.");
     board.addView(heading, lp(-1, -2));
-    final LauncherDialog[] stationDialog = {null};
-    final boolean[] selectionCommitted = {false};
+    final TrainRoster.Choice[] selection = {current};
+    java.util.EnumMap<TrainRoster.Choice, java.util.function.Consumer<Boolean>> rowStyles =
+        new java.util.EnumMap<>(TrainRoster.Choice.class);
     for (TrainRoster.Choice choice : TrainRoster.Choice.values()) {
       View rule = new View(this);
       rule.setBackgroundColor(0xff435564);
       rule.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
       board.addView(rule, new LinearLayout.LayoutParams(-1, Math.max(1, dp(1))));
-      boolean selected = choice == current;
-      boolean auto = choice == TrainRoster.Choice.AUTO;
-      String platform = auto ? "A" : Integer.toString(choice.ordinal());
+      String platform = Integer.toString(choice.ordinal() + 1);
       LinearLayout entry = row();
       entry.setGravity(Gravity.CENTER_VERTICAL);
       entry.setMinimumHeight(dp(48));
@@ -4207,23 +4209,21 @@ public final class MainActivity extends Activity {
       StateListDrawable states = new StateListDrawable();
       states.addState(new int[] {android.R.attr.state_pressed}, new ColorDrawable(0xff426068));
       states.addState(new int[] {android.R.attr.state_focused}, new ColorDrawable(0xff39565c));
-      states.addState(new int[0], new ColorDrawable(selected ? 0xff304947 : boardFace));
+      states.addState(new int[] {android.R.attr.state_selected}, new ColorDrawable(0xff304947));
+      states.addState(new int[0], new ColorDrawable(boardFace));
       entry.setBackground(states);
-      entry.setSelected(selected);
 
-      TextView number = text(platform, 14, selected ? boardFace : boardInk);
+      TextView number = text(platform, 14, boardInk);
       number.setGravity(Gravity.CENTER);
-      number.setBackgroundColor(selected ? boardInk : 0xff353e41);
       number.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
       entry.addView(number, lp(25, 25));
       gap(entry, 8);
-      LinearLayout caption = label(choice.title, choice.reading, 15,
-          selected ? boardInk : signInk, boardSoft, choice.english);
+      LinearLayout caption = label(choice.title, choice.reading, 15, signInk, boardSoft, choice.english);
+      TextView trainName = (TextView) caption.getChildAt(caption.getChildCount() - 1);
       caption.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-      if (selected) {
-        String status = englishGuides() ? "✓ Selected" : "✓ " + show("選択中", "せんたくちゅう");
-        caption.addView(text(status, 11, boardInk), lp(-1, -2));
-      }
+      String status = englishGuides() ? "✓ Selected" : "✓ " + show("選択中", "せんたくちゅう");
+      TextView badge = text(status, 11, boardInk);
+      caption.addView(badge, lp(-1, -2));
       entry.addView(caption, new LinearLayout.LayoutParams(0, -2, 1f));
       gap(entry, 4);
       android.widget.ImageView sprite = new android.widget.ImageView(this);
@@ -4234,29 +4234,56 @@ public final class MainActivity extends Activity {
       sprite.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
       sprite.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
       entry.addView(sprite, lp(39, 16));
-      String platformLabel = auto ? "" : "番線 " + platform + " · Platform " + platform + " · ";
-      entry.setContentDescription(platformLabel + choice.title + " · " + choice.english
-          + (selected ? " · 選択中 · Selected" : ""));
+      String platformLabel = "番線 " + platform + " · Platform " + platform + " · ";
+      java.util.function.Consumer<Boolean> rowStyle = selected -> {
+        entry.setSelected(selected);
+        number.setTextColor(selected ? boardFace : boardInk);
+        number.setBackgroundColor(selected ? boardInk : 0xff353e41);
+        trainName.setTextColor(selected ? boardInk : signInk);
+        badge.setVisibility(selected ? View.VISIBLE : View.GONE);
+        entry.setContentDescription(platformLabel + choice.title + " · " + choice.english
+            + (selected ? " · 選択中 · Selected" : ""));
+      };
+      rowStyles.put(choice, rowStyle);
+      rowStyle.accept(choice == current);
       press(entry, () -> {
-        if (selectionCommitted[0]) return;
-        selectionCommitted[0] = true;
-        if (stationDialog[0] != null) stationDialog[0].dismiss();
-        if (choice != current) put(TrainRoster.PREF, choice.stored);
-        // Let the closed station draw before invalidating the new scenery on Home.
-        opener.postOnAnimation(() -> {
-          if (dailyTrain != train || !opener.isAttachedToWindow()) return;
+        if (choice == selection[0]) return;
+        rowStyles.get(selection[0]).accept(false);
+        selection[0] = choice;
+        rowStyle.accept(true);
+        put(TrainRoster.PREF, choice.stored);
+        platformArt.showTrain(choice.model, motion() && active && screenInteractive);
+        if (dailyTrain == train && opener.isAttachedToWindow()) {
           train.setTrainModel(choice.model);
           describeTrainCard(opener, flag(TRAIN_STATIC, false));
-        });
+        }
+        entry.announceForAccessibility(choice.english + " selected.");
       }, "select", null, null, null);
       explainLabel(entry, choice.title, choice.reading, choice.explanation);
       entry.setAccessibilityDelegate(ENGLISH_MEANING_ACTION);
       board.addView(entry, lp(-1, -2));
     }
-    station.addView(board, lp(-1, -2));
+    // The long departure board scrolls beneath the platform instead of carrying
+    // the preview out of view. The outer console still handles very short screens.
+    ScrollView departureViewport = new ScrollView(this) {
+      @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        ViewParent parent = getParent();
+        if (parent != null && event.getActionMasked() == MotionEvent.ACTION_DOWN)
+          parent.requestDisallowInterceptTouchEvent(true);
+        boolean handled = super.dispatchTouchEvent(event);
+        if (parent != null && (event.getActionMasked() == MotionEvent.ACTION_UP
+            || event.getActionMasked() == MotionEvent.ACTION_CANCEL))
+          parent.requestDisallowInterceptTouchEvent(false);
+        return handled;
+      }
+    };
+    departureViewport.setClipToPadding(false);
+    departureViewport.addView(board, new ScrollView.LayoutParams(-1, -2));
+    int safeHeight = getResources().getConfiguration().screenHeightDp;
+    int boardHeight = Math.max(72, Math.min(292, safeHeight - 202));
+    station.addView(departureViewport, lp(-1, boardHeight));
     sound("open");
-    stationDialog[0] = showConsole(
-        dialogBuilder().returnFocusTo(opener).pinActions().setView(station)
+    showConsole(dialogBuilder().returnFocusTo(opener).pinActions().setView(station)
             .setNegativeButton("閉じる", null), null);
   }
 
@@ -6481,6 +6508,10 @@ public final class MainActivity extends Activity {
         && config.screenWidthDp >= 560 && config.screenWidthDp > config.screenHeightDp;
   }
 
+  private void addDrawerEditButton(LinearLayout header) {
+    header.addView(drawerEditButton(), lp(60, 48));
+  }
+
   private TextView drawerEditButton() {
     String title = editing ? "完了" : "編集";
     String reading = editing ? "かんりょう" : "へんしゅう";
@@ -6490,18 +6521,15 @@ public final class MainActivity extends Activity {
       render();
     });
     button.setSelected(editing);
-    if (festivalLandscapeDrawer(getResources().getConfiguration())) {
-      boolean cream = lightNavigation && !oledBlack && !editing;
-      int ink = cream ? 0xff421d17 : 0xfffff0d9;
-      int fill = oledBlack ? Color.BLACK : editing ? 0xff004b56 : cream ? 0xfffff4dd : 0xff4a3026;
-      int rim = editing ? DRAWER_GOLD : cream ? DRAWER_TEAL : 0xffc78c6d;
-      button.setTextColor(ink);
-      String guide = englishGuides() ? EnglishGuide.caption(title, description) : "";
-      button.setText(guide.isEmpty() ? show(title, reading) : englishGuideText(title, guide, ink));
-      button.setBackground(new ControlSurfaceDrawable(festivalDrawerPlate(fill, rim, 6), ink, cream));
-    } else {
-      button.setBackground(controlSurface(editing ? selectedPlate() : utilityPlate(false)));
-    }
+    // Both headers use one treatment for the same Edit/Done control.
+    boolean cream = lightNavigation && !oledBlack && !editing;
+    int ink = cream ? 0xff421d17 : 0xfffff0d9;
+    int fill = oledBlack ? Color.BLACK : editing ? 0xff004b56 : cream ? 0xfffff4dd : 0xff4a3026;
+    int rim = editing ? DRAWER_GOLD : cream ? DRAWER_TEAL : 0xffc78c6d;
+    button.setTextColor(ink);
+    String guide = englishGuides() ? EnglishGuide.caption(title, description) : "";
+    button.setText(guide.isEmpty() ? show(title, reading) : englishGuideText(title, guide, ink));
+    button.setBackground(new ControlSurfaceDrawable(festivalDrawerPlate(fill, rim, 6), ink, cream));
     return button;
   }
 
@@ -6567,7 +6595,7 @@ public final class MainActivity extends Activity {
     }
     bar.addView(words, new LinearLayout.LayoutParams(0, -2, 1f));
     gap(bar, 8);
-    bar.addView(drawerEditButton(), lp(60, 48));
+    addDrawerEditButton(bar);
     body.addView(bar, lp(-1, -2));
     gap(body, 6);
   }
@@ -6807,7 +6835,7 @@ public final class MainActivity extends Activity {
     LinearLayout title = explainLabel(label("アプリ", "", 25, ink, soft, "Apps"), "アプリ", "", "Apps");
     title.setAccessibilityHeading(true);
     top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-    top.addView(drawerEditButton(), lp(60, 48));
+    addDrawerEditButton(top);
     body.addView(top, lp(-1, -2));
     gap(body, 6);
     if (editing) {
@@ -8131,15 +8159,65 @@ public final class MainActivity extends Activity {
 
   private void releaseMediaArtwork() {
     resetPixelCover(null);
+    clearPlayerCover();
     art(mediaArt, mediaGlyph, null, false);
     art(expandedArt, expandedGlyph, null, false);
     if (betaPlayerView != null) betaPlayerView.setArtwork(null);
   }
 
-  private void updateMediaArtwork() {
+  private Bitmap originalMediaCover() {
     MediaMetadata metadata = mediaMetadata;
     Bitmap original = metadata == null ? null : metadata.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
-    if (original == null && metadata != null) original = metadata.getBitmap(MediaMetadata.METADATA_KEY_ART);
+    return original == null && metadata != null ? metadata.getBitmap(MediaMetadata.METADATA_KEY_ART) : original;
+  }
+
+  private void clearPlayerCover() {
+    if (playerCoverJob != null) {
+      playerCoverJob.cancel(false);
+      if (playerCoverJob instanceof Runnable) coverIo.remove((Runnable) playerCoverJob);
+    }
+    playerCoverJob = null;
+    playerCoverSource = playerPixelCover = null;
+    ++playerCoverGeneration;
+  }
+
+  private void updatePlayerCover(Bitmap original) {
+    if (betaPlayerView == null) return;
+    if (betaQueueArmed) original = null;
+    Bitmap target = original != null && pixelCoversEnabled() ? original : null;
+    if (target != playerCoverSource) {
+      clearPlayerCover();
+      playerCoverSource = target;
+      int generation = playerCoverGeneration;
+      if (target != null && !coverIo.isShutdown()) {
+        playerCoverJob = coverIo.submit(() -> {
+          Bitmap resized = null;
+          try {
+            int w = target.getWidth(), h = target.getHeight();
+            resized = Bitmap.createScaledBitmap(target, PixelCoverSize.playerWidth(w, h),
+                PixelCoverSize.playerHeight(w, h), true);
+            if (resized.getConfig() == Bitmap.Config.HARDWARE)
+              resized = resized.copy(Bitmap.Config.ARGB_8888, false);
+          } catch (RuntimeException unavailable) {
+            android.util.Log.d(LOG_TAG, "Cannot pixelate the player cover", unavailable);
+          }
+          Bitmap result = resized;
+          handler.post(() -> {
+            if (isDestroyed() || generation != playerCoverGeneration || betaPlayerView == null
+                || !pixelCoversEnabled() || betaQueueArmed) return;
+            playerCoverJob = null;
+            playerPixelCover = result;
+            betaPlayerView.setArtwork(result != null ? result : target, result != null);
+          });
+        });
+      }
+    }
+    boolean ready = target != null && playerPixelCover != null;
+    betaPlayerView.setArtwork(ready ? playerPixelCover : original, ready);
+  }
+
+  private void updateMediaArtwork() {
+    Bitmap original = originalMediaCover();
     boolean pixelate = original != null && pixelCoversEnabled();
     Bitmap target = pixelate ? original : null;
     if (target != pixelSource) {
@@ -8170,7 +8248,7 @@ public final class MainActivity extends Activity {
     Bitmap shown = ready ? pixelCover : original;
     art(mediaArt, mediaGlyph, shown, ready);
     art(expandedArt, expandedGlyph, shown, ready);
-    if (betaPlayerView != null && !betaQueueArmed) betaPlayerView.setArtwork(shown);
+    updatePlayerCover(original);
   }
 
   private void updateMedia() {
@@ -8996,6 +9074,7 @@ public final class MainActivity extends Activity {
     betaUnderlay = null;
     if (betaLayer != null && betaLayer.getParent() instanceof ViewGroup)
       ((ViewGroup) betaLayer.getParent()).removeView(betaLayer);
+    clearPlayerCover();
     betaPlayerView = null;
     betaLayer = null;
     betaClosing = false;
@@ -9046,9 +9125,7 @@ public final class MainActivity extends Activity {
     betaPlayerView.setTrack(title, artist, ready,
         MediaTimeline.target(len, progress), len, local);
     updateBetaWaveform();
-    Drawable cover = mediaArt == null ? null : mediaArt.getDrawable();
-    betaPlayerView.setArtwork(!betaQueueArmed && cover instanceof BitmapDrawable
-        ? ((BitmapDrawable) cover).getBitmap() : null);
+    updatePlayerCover(originalMediaCover());
     if (betaTracksViewRevision != betaQueueRevision || betaTracksViewIndex != current) {
       ArrayList<String> names = new ArrayList<>();
       for (BetaTrack entry : betaTracks) names.add(entry.name);
@@ -11406,7 +11483,7 @@ public final class MainActivity extends Activity {
     }
 
     void updatePost() {
-      boolean enabled = !memoBusy && posts != null && !composer.getText().toString().trim().isEmpty();
+      boolean enabled = MemoTimeline.canPost(composer.getText(), memoBusy);
       post.setEnabled(enabled);
       post.setAlpha(enabled ? 1f : .48f);
     }
@@ -11466,7 +11543,8 @@ public final class MainActivity extends Activity {
     composer.setSingleLine(false);
     composer.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
         | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-    composer.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+    composer.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        | EditorInfo.IME_FLAG_NO_FULLSCREEN);
     composer.setSaveEnabled(false);
     composer.setIncludeFontPadding(true);
     composer.setFallbackLineSpacing(true);
@@ -11492,7 +11570,9 @@ public final class MainActivity extends Activity {
     memoUndoHost = row();
     composeRow.addView(memoUndoHost, lp(-2, 48));
     gap(composeRow, 6);
-    TextView publish = settingsButton("投稿", "とうこう", "Post privately", this::postMemo);
+    TextView publish = inspectSetting(
+        miniButton("投稿", "とうこう", "投稿 · Post privately", this::postMemo),
+        "投稿", "とうこう", "Post privately");
     composeRow.addView(publish, lp(72, 48));
     bottom.addView(composeRow, lp(-1, -2));
     LinearLayout.LayoutParams footer = lp(-1, -2);
@@ -11611,11 +11691,16 @@ public final class MainActivity extends Activity {
 
   private void postMemo() {
     MemoScreen current = memoScreen;
-    if (current == null || current.posts == null || memoBusy) return;
+    if (current == null || !MemoTimeline.canPost(current.composer.getText(), memoBusy)) return;
     String draft = current.composer.getText().toString();
-    if (draft.trim().isEmpty()) return;
+    if (!MemoTimeline.validText(draft)) {
+      toast("文字を確認してください · Check the draft for unsupported characters. Nothing was erased.");
+      return;
+    }
     int authored = 0;
-    for (MemoTimeline.Post post : current.posts) if (!post.imported) authored++;
+    if (current.posts != null) {
+      for (MemoTimeline.Post post : current.posts) if (!post.imported) authored++;
+    }
     if (authored >= MemoTimeline.MAX_POSTS) {
       toast("投稿がいっぱいです · Delete a post to make room. Your draft is still here.");
       return;
@@ -11648,7 +11733,7 @@ public final class MainActivity extends Activity {
       }
       sound("complete");
       screen.feed.announceForAccessibility("Posted to private memos.");
-    }, "投稿を確認できませんでした · Couldn't confirm the post. Your draft is still here.");
+    }, "投稿を確認できませんでした · Couldn't confirm the post. Your draft is still here; you can retry.");
   }
 
   private void deleteMemo(MemoTimeline.Post post) {

@@ -89,9 +89,12 @@ final class ShinkansenView extends View {
       art.scale(GRID, GRID);
       bulletTrain(art, new Paint(), model);
     } else {
-      int[] pixels = model == TrainRoster.Model.COPPER_DIESEL
-          ? TrainPixelSprites.copperDiesel(model.bodyColor, model.stripeColor)
-          : TrainPixelSprites.yellowInspection(model.bodyColor, model.stripeColor);
+      int[] pixels;
+      switch (model) {
+        case COPPER_DIESEL: pixels = TrainPixelSprites.copperDiesel(model.bodyColor, model.stripeColor); break;
+        case YELLOW_INSPECTION: pixels = TrainPixelSprites.yellowInspection(model.bodyColor, model.stripeColor); break;
+        default: pixels = TrainFleetPixels.pixels(model);
+      }
       trainArt = Bitmap.createBitmap(pixels, TrainPixelSprites.WIDTH, TrainPixelSprites.HEIGHT,
           Bitmap.Config.ARGB_8888);
     }
