@@ -1,3 +1,3 @@
-0.2.52
+0.2.53
 
-• Offline dictionary search now matches katakana repetition marks with their hiragana counterparts inside words. For example, イスヾ finds いすゞ. Standalone symbols and the voiced and unvoiced forms still stay distinct.
+• The train and TV static no longer recheck their start and stop conditions every time they draw a frame. The animation and its timing are unchanged.

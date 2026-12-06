@@ -297,7 +297,6 @@ final class ShinkansenView extends View {
   @Override protected void onDraw(Canvas canvas) {
     super.onDraw(canvas);
     if (sampleWidth == 0) return;
-    syncClock();
     long now = SystemClock.uptimeMillis();
     lastDrawnPhase = frameReady ? readyFrame : currentFrame(now);
     frameReady = false;
