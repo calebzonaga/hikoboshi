@@ -11,7 +11,11 @@ concurrency:
   group: hikoboshi-040-layout-qa
   cancel-in-progress: false
 jobs:
-  layout:
+  device:
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [backup, eq]
     if: github.repository == 'calebzonaga/hikoboshi'
     runs-on: ubuntu-24.04
     timeout-minutes: 19
@@ -34,14 +38,15 @@ jobs:
           mkdir -p qa-evidence
           { git rev-parse "$source"; git rev-parse "$source^{tree}"; sha256sum build/direct/kotoba-next.apk; } > qa-evidence/input.txt
       - name: Ensure synthetic audio generator is available
+        if: matrix.scenario == 'eq'
         run: command -v ffmpeg >/dev/null || (sudo apt-get -qq update && sudo apt-get -qq install -y ffmpeg)
       - name: Verify backups and hidden dock visualizer on a disposable accelerated Android device
-        run: bash qa/release40/run.sh
+        run: bash qa/release40/run.sh "${{ matrix.scenario }}"
       - name: Save UI test evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: release40-layout-evidence
+          name: release40-device-${{ matrix.scenario }}-evidence
           path: |
             qa-evidence/*.txt
             qa-evidence/*.log

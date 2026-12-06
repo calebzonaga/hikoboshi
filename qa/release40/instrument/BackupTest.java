@@ -36,7 +36,7 @@ public final class BackupTest extends Instrumentation {
       // only after furnishing a deliberately blocked ContentResolver stream.
       enterSettings();
       openData();
-      waitNode(n -> has(n,"Restore a local Hikoboshi backup"),"restore row");
+      waitNode(n -> has(n,"バックアップを復元") || has(n,"Restore a local Hikoboshi backup"),"restore row");
       deliver("slow");
       long deadline=SystemClock.uptimeMillis()+7000;
       while(!ctx.getContentResolver().call(BASE,"opened",null,null).getBoolean("opened")){
@@ -44,7 +44,7 @@ public final class BackupTest extends Instrumentation {
       }
       runOnMainSync(() -> app.onBackPressed());
       openData();
-      waitNode(n -> has(n,"Restore a local Hikoboshi backup"),"reentered restore row");
+      waitNode(n -> has(n,"バックアップを復元") || has(n,"Restore a local Hikoboshi backup"),"reentered restore row");
       ctx.getContentResolver().call(BASE,"release",null,null);
       long settle=SystemClock.uptimeMillis()+1800;
       while(SystemClock.uptimeMillis()<settle) {
@@ -58,7 +58,7 @@ public final class BackupTest extends Instrumentation {
       waitNode(n -> has(n,"Saved word count: 0"),"preview metadata");
       check(prefs.getInt("volume",-1)==71,"preview mutated data");
       click(n -> has(n,"戻る"),"cancel preview");
-      waitNode(n -> has(n,"Restore a local Hikoboshi backup"),"restore row after cancel");
+      waitNode(n -> has(n,"バックアップを復元") || has(n,"Restore a local Hikoboshi backup"),"restore row after cancel");
       check(find(n -> has(n,"Backup date:"))==null,"preview reopened");
       check(prefs.getInt("volume",-1)==71,"cancellation changed data");
       r.putString("stream","\nPASS_EXACT_SOURCE_BACKUP_PREVIEW\n");finish(Activity.RESULT_OK,r);

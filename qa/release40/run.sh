@@ -17,7 +17,7 @@ img='system-images;android-35;default;x86_64'
 sdkmanager --install emulator platform-tools "$img"
 emulator -accel-check
 echo no | avdmanager create avd --name HikoboshiDevice40 --package "$img" --force
-emulator -avd HikoboshiDevice40 -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -accel on -memory 2048 -cores 2 >"$E/emulator.log" 2>&1 &
+emulator -avd HikoboshiDevice40 -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -accel on -memory 2048 -cores 2 >"$E/emulator.log" 2>&1 &
 pid=$!
 finish() {
   set +e
@@ -45,7 +45,8 @@ adb shell wm dismiss-keyguard
 adb shell wm size 360x780
 adb shell wm density 160
 adb install --no-streaming build/direct/kotoba-next.apk
-ret=0
-bash qa/release40/instrument/run-backup.sh || ret=1
-bash qa/release40/instrument/run-eq.sh || ret=1
-exit "$ret"
+case "${1:-}" in
+  backup) bash qa/release40/instrument/run-backup.sh ;;
+  eq) bash qa/release40/instrument/run-eq.sh ;;
+  *) exit 2 ;;
+esac
