@@ -1,0 +1,57 @@
+package dev.kotoba.launcher;
+
+import java.time.Instant;
+import java.time.ZoneId;
+
+public final class WorldClockMapTest {
+  public static void main(String[] args) {
+    for (HomeWeather.City city : HomeWeather.City.values()) {
+      double x = WorldClockMap.pinX(city), y = WorldClockMap.pinY(city);
+      check(x > 0 && x < WorldClockMap.WIDTH && y > 0 && y < WorldClockMap.HEIGHT,
+          "Pin inside rectangle: " + city);
+      check(WorldClockMap.nearestPin(x, y, .01) == city, "Exact pin round trip: " + city);
+    }
+    check(WorldClockMap.nearestPin(12, 23, 3) == null, "Pacific/ocean taps do not invent a zone");
+    check(WorldClockMap.nearestPin(-1, 12, 50) == null, "Reject outside of map");
+    check(WorldClockMap.nearestPin(Double.NaN, 12, 50) == null, "Reject invalid map input");
+    check(WorldClockMap.nearestPin(WorldClockMap.pinX(HomeWeather.City.TOKYO) + .2,
+        WorldClockMap.pinY(HomeWeather.City.TOKYO), .4) == HomeWeather.City.TOKYO,
+        "Tap near a valid pin previews that city");
+
+    int[] runs = WorldClockMap.landRuns();
+    check(runs.length >= 100 && runs.length % 3 == 0, "Recognizable rasterized land");
+    for (int i = 0; i < runs.length; i += 3)
+      check(runs[i] >= 0 && runs[i + 1] <= WorldClockMap.WIDTH && runs[i] < runs[i + 1]
+          && runs[i + 2] >= 0 && runs[i + 2] < WorldClockMap.HEIGHT, "Land run is on the pixel grid");
+
+    ZoneId device = ZoneId.of("America/Los_Angeles");
+    WorldClockMap.Selection original = new WorldClockMap.Selection(HomeWeather.City.ATLANTA, false);
+    WorldClockMap.Selection london = original.pin(HomeWeather.City.LONDON);
+    check(original.homeToApply() == HomeWeather.City.ATLANTA, "Preview never mutates original state");
+    check(london.homeToApply() == HomeWeather.City.LONDON
+        && london.zone(AppearanceMode.DARK, device).equals(ZoneId.of("Europe/London")), "Pinned IANA zone");
+    WorldClockMap.Selection tokyo = london.pin(HomeWeather.City.TOKYO);
+    check(tokyo.tokyo && tokyo.homeToApply() == HomeWeather.City.ATLANTA,
+        "Tokyo Apply preserves the existing Home preference even if another Home pin was previewed");
+    check(tokyo.source(false).homeToApply() == HomeWeather.City.LONDON,
+        "Return to pending Home preview before applying");
+    check(tokyo.zone(AppearanceMode.LIGHT, device).equals(ZoneId.of("Asia/Tokyo")), "Tokyo is independent");
+    check(london.pin(null) == london, "Unmapped tap leaves selection intact");
+
+    WorldClockMap.Selection unset = new WorldClockMap.Selection(null, false);
+    check(unset.homeToApply() == null && unset.shownPin(AppearanceMode.LIGHT) == null
+        && unset.zone(AppearanceMode.LIGHT, device).equals(device), "Keep device-zone legacy setup");
+    check(unset.shownPin(AppearanceMode.DAY_NIGHT) == HomeWeather.City.ATLANTA
+        && unset.zone(AppearanceMode.DAY_NIGHT, device).equals(HomeWeather.City.ATLANTA.zone),
+        "Legacy automatic theme uses Atlanta when no Home city was picked");
+    check(Instant.parse("2026-07-04T12:00:00Z").atZone(london.zone(AppearanceMode.DARK, device))
+        .getHour() == 13, "DST comes from IANA zone rules");
+    check(Instant.parse("2026-12-05T12:00:00Z").atZone(london.zone(AppearanceMode.DARK, device))
+        .getHour() == 12, "Winter offset comes from IANA zone rules");
+    System.out.println("World clock map: pinned hit tests, pixel geometry, preview isolation and IANA rules passed");
+  }
+
+  private static void check(boolean condition, String label) {
+    if (!condition) throw new AssertionError(label);
+  }
+}
