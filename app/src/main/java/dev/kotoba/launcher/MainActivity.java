@@ -8,6 +8,7 @@ import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.graphics.Color;
 import android.graphics.Bitmap;
+import android.graphics.Rect;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.Typeface;
@@ -72,7 +73,7 @@ public final class MainActivity extends Activity {
       new android.view.animation.PathInterpolator(.18f, .75f, .30f, 1f);
   private static final String LAST_MEDIA_PACKAGE = "last_observed_media_package";
   private String query = "", renderedPage = "";
-  private boolean renderedPlayer, focusSearch, editingAppPicker;
+  private boolean renderedPlayer, focusSearch;
   private String lastHomePermissionState;
   private TextView dailyLabel;
   private TextView dailySavedMark;
@@ -354,7 +355,6 @@ public final class MainActivity extends Activity {
       dailyWordDay = b.getLong("dailyWordDay", Long.MIN_VALUE);
       dailyOffset = b.getInt("dailyOffset", 0);
       editing = b.getBoolean("editing");
-      editingAppPicker = b.getBoolean("editingAppPicker");
       String interruptedBackupSource = b.getString("backupBeforeRestoreSource");
       if (interruptedBackupSource != null)
         backupBeforeRestoreSource = Uri.parse(interruptedBackupSource);
@@ -498,6 +498,8 @@ public final class MainActivity extends Activity {
   @Override
   protected void onPause() {
     active = false;
+    if (favoriteGripOwner != null) favoriteGripOwner.clear();
+    favoriteGripOwner = null;
     cancelDailyLookup();
     updateForeground = false;
     handler.removeCallbacks(updateOnOpen);
@@ -587,7 +589,6 @@ public final class MainActivity extends Activity {
     out.putLong("dailyWordDay", dailyWordDay);
     out.putInt("dailyOffset", dailyOffset);
     out.putBoolean("editing", editing);
-    out.putBoolean("editingAppPicker", editingAppPicker);
     out.putInt("settingsTopic", settingsTopic);
     out.putInt("settingsOverviewScroll", settingsOverviewScroll);
     if (backupBeforeRestoreSource != null)
@@ -616,7 +617,6 @@ public final class MainActivity extends Activity {
       settingsTopic = -1;
       settingsOverviewScroll = 0;
       page = "home";
-      editingAppPicker = false;
       editing = false;
       expanding = false;
       render();
@@ -1610,7 +1610,6 @@ public final class MainActivity extends Activity {
       settingsTopic = pendingSettingsSearchTarget.topic;
     page = p;
     editing = false;
-    editingAppPicker = false;
     expanding = false;
     render(fromSwipe);
   }
@@ -1788,7 +1787,7 @@ public final class MainActivity extends Activity {
         ? SavedWordIndex.starredWords(wordSnapshot, starredWords) : wordSnapshot;
     boolean indexedWords = !visibleSavedWords.isEmpty();
     boolean indexedCatalog = indexedWords || (!expanding
-        && (page.equals("apps") || (page.equals("homeEditor") && editingAppPicker)));
+        && (page.equals("apps") || page.equals("homeEditor")));
     boolean railOnRight = indexedCatalog && isDrawerRailOnRight();
     kanaRail = null;
     kanaAnchors.clear();
@@ -2487,6 +2486,8 @@ public final class MainActivity extends Activity {
   }
 
   private void retireFavoriteSlot() {
+    if (favoriteInlineOrder != null) favoriteInlineOrder.clear();
+    favoriteInlineOrder = null;
     favoritesShine.reset();
     if (favoriteSlot != null && favoritePreDraw != null) {
       ViewTreeObserver observer = favoriteSlot.getViewTreeObserver();
@@ -2496,6 +2497,157 @@ public final class MainActivity extends Activity {
     favoriteSlot = null;
     favoriteTiles = null;
     favoritePreDraw = null;
+  }
+
+  private FavoriteInlineOrder favoriteInlineOrder, favoriteGripOwner;
+
+  private static final class FavoriteDragTile {
+    final AppEntry app;
+    final LinearLayout row;
+    final FrameLayout tile;
+    final TextView action;
+    final View grip;
+    final Rect bounds = new Rect();
+
+    FavoriteDragTile(AppEntry app, LinearLayout row, FrameLayout tile, TextView action, View grip) {
+      this.app = app;
+      this.row = row;
+      this.tile = tile;
+      this.action = action;
+      this.grip = grip;
+    }
+  }
+
+  /** Grip-owned local gesture. An ordinary tile touch never enters this controller. */
+  private final class FavoriteInlineOrder {
+    final LinearLayout tray;
+    final int slots, count;
+    final List<FavoriteDragTile> tiles = new ArrayList<>();
+    final int[] location = new int[2];
+    final Rect trayBounds = new Rect(), gripBounds = new Rect();
+    FavoriteDragTile source, target;
+    Drawable marker;
+    float startX, startY, originalRowLift, originalTileLift;
+    boolean dragging;
+
+    FavoriteInlineOrder(LinearLayout tray, int slots, int count) {
+      this.tray = tray;
+      this.slots = slots;
+      this.count = count;
+    }
+
+    private void bounds(View view, Rect result) {
+      view.getLocationOnScreen(location);
+      result.set(location[0], location[1], location[0] + view.getWidth(), location[1] + view.getHeight());
+    }
+
+    boolean begin(MotionEvent event) {
+      if (tiles.size() < 2 || !focusedTray()) return false;
+      float x = event.getRawX(), y = event.getRawY();
+      bounds(tray, trayBounds);
+      if (!trayBounds.contains((int) x, (int) y)) return false;
+      for (FavoriteDragTile candidate : tiles) {
+        if (candidate.grip == null || !candidate.grip.isShown()) continue;
+        bounds(candidate.grip, gripBounds);
+        if (!gripBounds.contains((int) x, (int) y)) continue;
+        android.view.accessibility.AccessibilityManager accessibility =
+            getSystemService(android.view.accessibility.AccessibilityManager.class);
+        if (accessibility != null && accessibility.isTouchExplorationEnabled()) return false;
+        source = candidate;
+        startX = x;
+        startY = y;
+        resetViewMotion(tray);
+        bounds(tray, trayBounds);
+        for (FavoriteDragTile tile : tiles) bounds(tile.tile, tile.bounds);
+        return true;
+      }
+      return false;
+    }
+
+    private boolean focusedTray() {
+      return this == favoriteInlineOrder && active && screenInteractive && page.equals("home")
+          && !expanding && tray.isAttachedToWindow() && !LauncherDialog.isShowing(MainActivity.this);
+    }
+
+    void touch(MotionEvent event) {
+      if (source == null) return;
+      if (!focusedTray() || event.getPointerCount() != 1) {
+        clear();
+        return;
+      }
+      switch (event.getActionMasked()) {
+        case MotionEvent.ACTION_MOVE:
+          move(event.getRawX(), event.getRawY());
+          break;
+        case MotionEvent.ACTION_UP:
+          if (dragging) move(event.getRawX(), event.getRawY());
+          FavoriteDragTile dragged = source, drop = target;
+          clear();
+          // The Activity still owns this pointer stream; rebuild the tray after it ends.
+          if (drop != null) handler.post(() -> {
+            if (focusedTray()) insertFavorite(dragged.app, drop.app);
+          });
+          break;
+        case MotionEvent.ACTION_CANCEL:
+        case MotionEvent.ACTION_POINTER_DOWN:
+          clear();
+          break;
+        default: break;
+      }
+    }
+
+    private void move(float x, float y) {
+      float dx = x - startX, dy = y - startY;
+      if (!dragging) {
+        int threshold = Math.max(dp(12), ViewConfiguration.get(MainActivity.this).getScaledTouchSlop());
+        if (!FavoriteReorder.crossedGripSlop(dx, dy, threshold)) return;
+        dragging = true;
+        originalRowLift = source.row.getTranslationZ();
+        originalTileLift = source.tile.getTranslationZ();
+        source.row.setTranslationZ(originalRowLift + dp(5));
+        source.tile.setTranslationZ(originalTileLift + dp(5));
+        source.tile.setAlpha(.78f);
+        sound("select");
+        queueHaptic("drag");
+      }
+      source.tile.setTranslationX(Math.max(trayBounds.left - source.bounds.left,
+          Math.min(dx, trayBounds.right - source.bounds.right)));
+      source.tile.setTranslationY(Math.max(trayBounds.top - source.bounds.top,
+          Math.min(dy, trayBounds.bottom - source.bounds.bottom)));
+      FavoriteDragTile next = null;
+      for (FavoriteDragTile tile : tiles) {
+        if (tile != source && tile.bounds.contains((int) x, (int) y)) {
+          next = tile;
+          break;
+        }
+      }
+      if (target == next) return;
+      if (target != null) target.tile.setForeground(null);
+      target = next;
+      if (target != null) {
+        if (marker == null) {
+          GradientDrawable outline = new GradientDrawable();
+          outline.setColor(Color.TRANSPARENT);
+          outline.setCornerRadius(dp(9));
+          outline.setStroke(dp(2), accent);
+          marker = outline;
+        }
+        target.tile.setForeground(marker);
+      }
+    }
+
+    void clear() {
+      if (target != null) target.tile.setForeground(null);
+      if (source != null && dragging) {
+        source.tile.setAlpha(1f);
+        source.tile.setTranslationX(0f);
+        source.tile.setTranslationY(0f);
+        source.tile.setTranslationZ(originalTileLift);
+        source.row.setTranslationZ(originalRowLift);
+      }
+      dragging = false;
+      target = source = null;
+    }
   }
 
   private void turnFavoritesPage(LinearLayout slot, int direction, int pages) {
@@ -2508,6 +2660,8 @@ public final class MainActivity extends Activity {
   private void fillFavorites(int direction) {
     LinearLayout slot = favoriteSlot;
     if (slot == null || favoriteWidth <= 0 || favoriteHeight <= 0) return;
+    if (favoriteInlineOrder != null) favoriteInlineOrder.clear();
+    favoriteInlineOrder = null;
     favoritesShine.reset();
     resetViewMotion(favoriteTiles);
     favoriteTiles = null;
@@ -2545,6 +2699,8 @@ public final class MainActivity extends Activity {
     TextView heading = fitText("よく使うアプリ", 15, 11, 1, accent);
     heading.setAccessibilityHeading(true);
     explainLabel(heading, "よく使うアプリ", "よくつかうアプリ", "Frequently used apps");
+    if (Math.min(slots, favorites.size() - favoritePage * slots) > 1) heading.setContentDescription(
+        "よく使うアプリ · Frequently used apps. Drag a tile's grip to reorder it.");
     title.addView(heading, new LinearLayout.LayoutParams(0, -1, 1));
     if (pages > 1) {
       title.addView(miniButton("‹", "", "前へ · Previous shortcuts",
@@ -2633,17 +2789,26 @@ public final class MainActivity extends Activity {
     int verticalInset = Math.min(dp(5), Math.max(0, spareHeight / 2));
     tray.setPadding(sideInset, verticalInset, sideInset, verticalInset);
     favoriteTiles = col();
+    favoriteTiles.setClipChildren(false);
+    favoriteTiles.setClipToPadding(false);
     tray.addView(favoriteTiles, lp(-1, -2));
+    FavoriteInlineOrder order = new FavoriteInlineOrder(favoriteTiles, slots, favorites.size());
+    favoriteInlineOrder = order;
+    int cellWidth = (width - 2 * sideInset - (columns - 1) * rowGap) / columns;
+    int gripSize = to - from < 2 || rowHeightPx < dp(36) ? 0
+        : !list && cellWidth >= dp(68) && rowHeightPx >= dp(60) ? 30 : 23;
     for (int index = 0; index < visibleRows; index++) {
       int start = from + index * columns;
       if (index > 0) gap(favoriteTiles, gapSize);
       LinearLayout line = row();
       line.setBaselineAligned(false);
+      line.setClipChildren(false);
+      line.setClipToPadding(false);
       for (int i = 0; i < columns; i++) {
         if (i > 0) gap(line, gapSize);
         int at = start + i;
         View cell;
-        if (at < to) cell = favoriteCell(favorites.get(at), list);
+        if (at < to) cell = favoriteCell(order, line, favorites.get(at), list, at, gripSize);
         else if (landscapeFavorites && at == to && to == favorites.size() && rowHeightPx >= dp(48)) {
           cell = miniButton("追加", "ついか", "追加 · Add a favorite app", this::openHomeAppPicker);
         } else {
@@ -2662,7 +2827,6 @@ public final class MainActivity extends Activity {
   }
 
   private void openHomeAppPicker() {
-    editingAppPicker = true;
     page = "homeEditor";
     sound("open");
     render();
@@ -2724,7 +2888,8 @@ public final class MainActivity extends Activity {
     return recessShell(dp(tray ? 11 : list ? 8 : 10), dp(1), upper, lower, rim);
   }
 
-  private View favoriteCell(AppEntry app, boolean list) {
+  private View favoriteCell(FavoriteInlineOrder order, LinearLayout row, AppEntry app,
+      boolean list, int position, int gripSize) {
     int appAccent = appColor(app);
     AppIconPalette.Face colors = lightNavigation || oledBlack
         ? AppIconPalette.favoriteFace(appAccent, edge, oledBlack)
@@ -2743,23 +2908,61 @@ public final class MainActivity extends Activity {
     // The full-size tile shows only the glyph; hold and screen readers retain the app name.
     cell.setContentDescription(app.label);
     press(cell, () -> launch(app), "select", null, null, null);
-    setExamine(cell, v -> { showHomeShortcutHelp(app); return true; });
-    cell.setAccessibilityDelegate(HOME_SHORTCUT_HELP_ACTION);
-    return cell;
+    setExamine(cell, v -> { showHomeShortcutHelp(app, position, order.count); return true; });
+    cell.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+      @Override public void onInitializeAccessibilityNodeInfo(View view,
+          android.view.accessibility.AccessibilityNodeInfo info) {
+        HOME_SHORTCUT_HELP_ACTION.onInitializeAccessibilityNodeInfo(view, info);
+        if (position > 0) info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+            R.id.favorite_move_earlier, "前へ移動 · Move shortcut earlier"));
+        if (position + 1 < order.count) info.addAction(
+            new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+                R.id.favorite_move_later, "後ろへ移動 · Move shortcut later"));
+      }
+
+      @Override public boolean performAccessibilityAction(View view, int action, Bundle args) {
+        if (order == favoriteInlineOrder && view.isAttachedToWindow()) {
+          if (action == R.id.favorite_move_earlier && position > 0) return moveFavorite(app, -1);
+          if (action == R.id.favorite_move_later && position + 1 < order.count) return moveFavorite(app, 1);
+        }
+        return super.performAccessibilityAction(view, action, args);
+      }
+    });
+    FrameLayout tile = new FrameLayout(this);
+    tile.addView(cell, new FrameLayout.LayoutParams(-1, -1));
+    View grip = null;
+    if (gripSize > 0) {
+      TextView handle = text("⠿", 13, glyphInk);
+      handle.setAlpha(.68f);
+      handle.setGravity(Gravity.CENTER);
+      handle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+      tile.addView(handle, new FrameLayout.LayoutParams(dp(gripSize), dp(gripSize), Gravity.TOP | Gravity.END));
+      grip = handle;
+    }
+    order.tiles.add(new FavoriteDragTile(app, row, tile, cell, grip));
+    return tile;
   }
 
-  private void showHomeShortcutHelp(AppEntry app) {
+  private void showHomeShortcutHelp(AppEntry app, int position, int total) {
     sound("open");
     String reading = appReading(app);
     String title = app.label + (reading.isEmpty() || reading.equals(app.label) ? "" : "\n" + reading);
-    showConsole(dialogBuilder()
+    LauncherDialog.Builder details = dialogBuilder()
         .setMessage(title + (app.kana.isEmpty() || app.kana.equals(app.label) ? "" : "\n\n" + app.kana))
         .setNegativeButton("閉じる", null)
-        .setPositiveButton("編集", (dialog, which) -> editApp(app)), "アプリの名前");
+        .setPositiveButton("編集", (dialog, which) -> editApp(app));
+    if (total > 1) details.setNeutralButton("移動 · Move shortcut", (dialog, which) -> {
+      LauncherDialog.Builder move = dialogBuilder().setNegativeButton("閉じる", null);
+      if (position > 0) move.setNeutralButton("前へ移動 · Move earlier", (d, button) -> moveFavorite(app, -1));
+      if (position + 1 < total)
+        move.setPositiveButton("後ろへ移動 · Move later", (d, button) -> moveFavorite(app, 1));
+      showConsole(move.setMessage("Move this shortcut in Home's order, including across pages."),
+          "ホームの順番 · Home shortcut order");
+    });
+    showConsole(details, "アプリの名前");
   }
 
   private void closeHomeEditor() {
-    editingAppPicker = false;
     go("home", "back");
   }
 
@@ -2900,48 +3103,13 @@ public final class MainActivity extends Activity {
         this::closeHomeEditor));
     body.addView(title);
     gap(body, 10);
-    TextView hint = editingAppPicker
-        ? glossText("追加・外すボタンでホームを変更。名前を長押しで英語名",
-            "ついか・はずすボタンでホームをへんこう。なまえをながおしでえいごめい",
-            "Use Add or Remove to change your Home shortcuts. Hold an app name for its English title.",
-            14, muted)
-        : glossText("アプリの追加・並べ替え・取り外し", "アプリのついか・ならべかえ・とりはずし",
-            "Add, reorder, or remove Home shortcuts. Tap an app name to edit it.", 14, muted);
+    TextView hint = glossText("追加・外すボタンでホームを変更",
+        "ついか・はずすボタンでホームをへんこう",
+        "Add or remove Home shortcuts. Hold an app name for its English title.", 14, muted);
     body.addView(hint);
     gap(body, 10);
-    body.addView(inspectableMenuButton(editingAppPicker ? "並べ替えに戻る" : "アプリを追加・削除",
-        editingAppPicker ? "ならべかえにもどる" : "アプリをついか・さくじょ",
-        editingAppPicker ? "Return to shortcut order" : "Add or remove Home shortcuts", () -> {
-          editingAppPicker = !editingAppPicker;
-          scroll.scrollTo(0, 0);
-          render();
-        }), lp(-1, -2));
-    gap(body, 10);
-    if (editingAppPicker) {
-      showIndexedApps(true);
-      return;
-    }
-    List<AppEntry> pinned = orderedFavorites();
-    List<String> unavailable = unavailableShortcutIds();
-    if (pinned.isEmpty() && unavailable.isEmpty() && appCatalogVerified) {
-      body.addView(glossText("選んだアプリがここに表示されます。", "えらんだアプリがここにひょうじされます",
-          "The apps you choose will appear here.", 16, muted), lp(-1, 56));
-    } else if (!pinned.isEmpty()) {
-      body.addView(glossText("取っ手を長押しして移動。名前を長押しで英語名",
-          "とってをながおししていどう。なまえをながおしでえいごめい",
-          "Hold the handle and drag to reorder, or tap the arrows. Hold an app name for its English title.",
-          13, muted));
-      gap(body, 4);
-      LinearLayout list = col();
-      body.addView(list, lp(-1, -2));
-      HomeReorderDrag drag = new HomeReorderDrag(list, scroll, pinned);
-      list.setOnDragListener(drag);
-      for (int i = 0; i < pinned.size(); i++)
-        addHomeReorderEntry(drag, pinned.get(i), i);
-    }
-    addUnavailableShortcuts(unavailable);
-    section("画面配置", "がめんはいち");
-    homeLayouts();
+    addUnavailableShortcuts(unavailableShortcutIds());
+    showIndexedApps(true);
   }
 
   private List<String> unavailableShortcutIds() {
@@ -2990,203 +3158,6 @@ public final class MainActivity extends Activity {
       body.addView(line, lp(-1, -2));
       gap(body, 5);
     }
-  }
-
-  private void addHomeReorderEntry(HomeReorderDrag drag, AppEntry app, int position) {
-    int tint = appColor(app);
-    int face = oledBlack ? bg : blend(hi, tint, lightNavigation ? .20f : .28f);
-    int base = oledBlack ? bg : blend(lo, tint, .14f);
-    int rim = blend(edge, tint, .65f);
-    int iconInk = lightNavigation ? blend(fg, tint, .28f) : blend(tint, Color.WHITE, .45f);
-    boolean stacked = contentWidth() - 2 * gutter() < 300
-        || getResources().getConfiguration().fontScale >= 1.30f;
-    LinearLayout line = row();
-    LinearLayout card = stacked ? col() : line;
-    card.setPadding(dp(3), 0, dp(3), 0);
-    card.setBackground(bowedShell(dp(10), dp(1.2f), face, base, rim));
-    LinearLayout controls = stacked ? row() : line;
-    if (stacked) controls.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-
-    LinearLayout name = row();
-    name.setGravity(Gravity.CENTER_VERTICAL);
-    View icon = iconKey(app.glyph, iconInk, 20);
-    colorAppKey(icon, tint, 8);
-    icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-    name.addView(icon, lp(32, 42));
-    TextView label = fitText(show(app.label, appReading(app)), 16, 10, 2, fg);
-    label.setGravity(Gravity.CENTER_VERTICAL);
-    name.addView(label, new LinearLayout.LayoutParams(0, -1, 1));
-    name.setContentDescription(app.label + " · Edit app");
-    press(name, () -> editApp(app), "select", null, null, null);
-    setExamine(name, v -> { appTitleHelp(v, app); return true; });
-    name.setAccessibilityDelegate(ENGLISH_APP_NAME_ACTION);
-    if (stacked) card.addView(name, lp(-1, 48));
-    else line.addView(name, new LinearLayout.LayoutParams(0, -1, 1));
-
-    TextView handle = text("⠿", 22, iconInk);
-    handle.setGravity(Gravity.CENTER);
-    handle.setHapticFeedbackEnabled(false);
-    if (drag.entries.size() > 1) {
-      handle.setContentDescription(app.label + " · Drag to reorder");
-      handle.setOnLongClickListener(v -> {
-        boolean began = v.startDragAndDrop(ClipData.newPlainText("", ""),
-            new View.DragShadowBuilder(card), app, 0);
-        if (began) {
-          sound("select");
-          queueHaptic("drag");
-        }
-        return began;
-      });
-    } else {
-      // There is no drag action with one shortcut. Explain the otherwise inert handle.
-      handle.setAlpha(.36f);
-      handle.setContentDescription(app.label + " · 並べ替えできません · Add another shortcut to reorder");
-      inspectSetting(handle, "並べ替え", "ならべかえ", "Add another Home shortcut to reorder. "
-          + "Then hold this handle and drag, or tap the arrows.");
-    }
-    controls.addView(handle, lp(48, 48));
-    controls.addView(homeMoveButton(app, -1, position > 0), lp(48, -2));
-    gap(controls, 4);
-    controls.addView(homeMoveButton(app, 1, position < drag.entries.size() - 1), lp(48, -2));
-    gap(controls, 4);
-    controls.addView(homeRemoveButton(app), lp(54, 48));
-    if (stacked) card.addView(controls, lp(-1, 52));
-
-    LinearLayout item = col();
-    View before = homeInsertionLine(), after = homeInsertionLine();
-    drag.before.add(before);
-    drag.after.add(after);
-    item.addView(before, lp(-1, 3));
-    item.addView(card, lp(-1, stacked ? -2 : 52));
-    item.addView(after, lp(-1, 3));
-    drag.list.addView(item, lp(-1, -2));
-  }
-
-  private View homeInsertionLine() {
-    View marker = new View(this);
-    marker.setBackgroundColor(accent);
-    marker.setVisibility(View.INVISIBLE);
-    return marker;
-  }
-
-  /** A local-only drag controller. The ordinary buttons still work without drag or touch input. */
-  private final class HomeReorderDrag implements View.OnDragListener {
-    final LinearLayout list;
-    final ScrollView viewport;
-    final List<AppEntry> entries;
-    final ArrayList<View> before = new ArrayList<>(), after = new ArrayList<>();
-    final int[] windowPosition = new int[2];
-    int hovered = -1, scrollStep;
-    boolean below;
-    float screenY;
-    final Runnable edgeScroll = this::scrollDuringDrag;
-
-    HomeReorderDrag(LinearLayout list, ScrollView viewport, List<AppEntry> entries) {
-      this.list = list;
-      this.viewport = viewport;
-      this.entries = entries;
-    }
-
-    @Override public boolean onDrag(View view, DragEvent event) {
-      Object payload = event.getLocalState();
-      switch (event.getAction()) {
-        case DragEvent.ACTION_DRAG_STARTED:
-          return payload instanceof AppEntry && entries.contains(payload);
-        case DragEvent.ACTION_DRAG_LOCATION:
-          mark(event.getY());
-          list.getLocationOnScreen(windowPosition);
-          screenY = windowPosition[1] + event.getY();
-          viewport.getLocationOnScreen(windowPosition);
-          int top = windowPosition[1], bottom = top + viewport.getHeight();
-          scrollStep = screenY < top + dp(46) ? -dp(12)
-              : screenY > bottom - dp(46) ? dp(12) : 0;
-          handler.removeCallbacks(edgeScroll);
-          if (scrollStep != 0) handler.postDelayed(edgeScroll, 40);
-          return true;
-        case DragEvent.ACTION_DROP:
-          mark(event.getY());
-          if (!(payload instanceof AppEntry) || hovered < 0) return false;
-          AppEntry source = (AppEntry) payload, target = entries.get(hovered);
-          boolean insertAfter = below;
-          // Do not rebuild the content while Android is still delivering the drop.
-          handler.post(() -> {
-            if (list.isAttachedToWindow() && page.equals("homeEditor") && !editingAppPicker)
-              insertFavorite(source, target, insertAfter);
-          });
-          return true;
-        case DragEvent.ACTION_DRAG_EXITED:
-        case DragEvent.ACTION_DRAG_ENDED:
-          scrollStep = 0;
-          handler.removeCallbacks(edgeScroll);
-          clearMarker();
-          return true;
-        default:
-          return true;
-      }
-    }
-
-    private void scrollDuringDrag() {
-      if (scrollStep == 0 || !list.isAttachedToWindow()) return;
-      int previous = viewport.getScrollY();
-      viewport.scrollBy(0, scrollStep);
-      list.getLocationOnScreen(windowPosition);
-      mark(screenY - windowPosition[1]);
-      if (viewport.getScrollY() != previous) handler.postDelayed(edgeScroll, 40);
-    }
-
-    private void clearMarker() {
-      if (hovered < 0) return;
-      (below ? after : before).get(hovered).setVisibility(View.INVISIBLE);
-      hovered = -1;
-    }
-
-    private void mark(float localY) {
-      int next = -1;
-      boolean nextBelow = false;
-      for (int i = 0; i < list.getChildCount(); i++) {
-        View item = list.getChildAt(i);
-        if (localY < item.getBottom() || i + 1 == list.getChildCount()) {
-          next = i;
-          nextBelow = localY >= (item.getTop() + item.getBottom()) / 2f;
-          break;
-        }
-      }
-      if (next == hovered && nextBelow == below) return;
-      clearMarker();
-      hovered = next;
-      below = nextBelow;
-      if (hovered >= 0) (below ? after : before).get(hovered).setVisibility(View.VISIBLE);
-    }
-  }
-
-  private TextView homeMoveButton(AppEntry app, int direction, boolean available) {
-    boolean up = direction < 0;
-    String english = up ? "Move up" : "Move down";
-    String title = up ? "上に移動" : "下に移動";
-    TextView arrow = button(up ? "↑" : "↓", "", english, () -> moveFavorite(app, direction));
-    String boundary = up ? "Already first." : "Already last.";
-    if (available) explainLabel(arrow, title, up ? "うえにいどう" : "したにいどう", english);
-    else explainLabel(arrow, up ? "すでに先頭です" : "すでに一番下です",
-        up ? "すでにせんとうです" : "すでにいちばんしたです", english + " unavailable. " + boundary);
-    arrow.setAccessibilityDelegate(ENGLISH_MEANING_ACTION);
-    String state = "移動不可 · Unavailable. " + boundary;
-    arrow.setContentDescription(app.label + " · " + title + " · " + english
-        + (!available && Build.VERSION.SDK_INT < 30 ? " · " + state : ""));
-    // At a boundary, don't move on tap, but keep the long-press translation available.
-    if (!available) {
-      arrow.setOnClickListener(null);
-      arrow.setClickable(false);
-      // No raised face or glow: the crossed-out glyph stays legible even on OLED black.
-      arrow.setBackground(null);
-      arrow.setTextColor(blend(fg, muted, .30f));
-      arrow.setPaintFlags(arrow.getPaintFlags() | android.graphics.Paint.STRIKE_THRU_TEXT_FLAG);
-      if (Build.VERSION.SDK_INT >= 30) arrow.setStateDescription(state);
-    }
-    return arrow;
-  }
-
-  private TextView homeRemoveButton(AppEntry app) {
-    return homeRemoveButton(app.component.flattenToString(), app.label);
   }
 
   private TextView homeRemoveButton(String key, String label) {
@@ -5271,34 +5242,60 @@ public final class MainActivity extends Activity {
     return out;
   }
 
-  private void moveFavorite(AppEntry a, int step) {
+  private boolean moveFavorite(AppEntry app, int step) {
     List<AppEntry> list = orderedFavorites();
-    int i = list.indexOf(a);
-    if (i < 0 || i + step < 0 || i + step >= list.size()) return;
-    Collections.swap(list, i, i + step);
-    saveFavoriteOrder(list);
+    int i = favoriteIndex(list, app);
+    int destination = i + step;
+    if (i < 0 || destination < 0 || destination >= list.size()
+        || !active || !page.equals("home") || expanding) return false;
+    Collections.swap(list, i, destination);
+    saveFavoriteOrder(list, app, destination, true);
+    return true;
   }
 
-  private void insertFavorite(AppEntry source, AppEntry target, boolean after) {
-    if (source.component.equals(target.component)) return;
+  private void insertFavorite(AppEntry source, AppEntry target) {
     List<AppEntry> list = orderedFavorites();
-    int sourceIndex = -1, targetIndex = -1;
-    for (int i = 0; i < list.size(); i++) {
-      if (list.get(i).component.equals(source.component)) sourceIndex = i;
-      if (list.get(i).component.equals(target.component)) targetIndex = i;
-    }
-    int destination = FavoriteReorder.insertionIndex(list.size(), sourceIndex, targetIndex, after);
+    int sourceIndex = favoriteIndex(list, source), targetIndex = favoriteIndex(list, target);
+    int destination = FavoriteReorder.dropIndex(list.size(), sourceIndex, targetIndex);
     if (destination < 0) return;
     list.add(destination, list.remove(sourceIndex));
-    saveFavoriteOrder(list);
+    saveFavoriteOrder(list, source, destination, false);
   }
 
-  private void saveFavoriteOrder(List<AppEntry> list) {
+  private int favoriteIndex(List<AppEntry> list, AppEntry app) {
+    for (int i = 0; i < list.size(); i++)
+      if (list.get(i).component.equals(app.component)) return i;
+    return -1;
+  }
+
+  private void saveFavoriteOrder(List<AppEntry> list, AppEntry moved, int position, boolean restoreFocus) {
     List<String> visible = new ArrayList<>();
     for (AppEntry app : list) visible.add(app.component.flattenToString());
     put("favoriteOrder", String.join("\n", FavoriteSlots.replaceVisible(savedFavoriteSlots(), visible)));
     sound("complete");
-    render();
+    if (favoriteInlineOrder == null || !favoriteInlineOrder.focusedTray()) {
+      render();
+      return;
+    }
+    favoritePage = position / favoriteInlineOrder.slots;
+    fillFavorites(0);
+    if (restoreFocus && favoriteInlineOrder != null) {
+      for (FavoriteDragTile tile : favoriteInlineOrder.tiles) {
+        if (!tile.app.component.equals(moved.component)) continue;
+        tile.action.postOnAnimation(() -> {
+          if (!tile.action.isAttachedToWindow()) return;
+          tile.action.requestFocus();
+          android.view.accessibility.AccessibilityManager accessibility =
+              getSystemService(android.view.accessibility.AccessibilityManager.class);
+          if (accessibility != null && accessibility.isTouchExplorationEnabled())
+            tile.action.performAccessibilityAction(
+                android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+          tile.action.announceForAccessibility(moved.label + " · Shortcut "
+              + (position + 1) + " of " + list.size());
+        });
+        break;
+      }
+    }
   }
 
   private void rememberLoadedShortcutState() {
@@ -10240,6 +10237,16 @@ public final class MainActivity extends Activity {
     if (action == MotionEvent.ACTION_DOWN) {
       swallowSectionGesture = false;
       clearWorkspaceGesture();
+      if (favoriteGripOwner != null) favoriteGripOwner.clear();
+      favoriteGripOwner = null;
+      if (favoriteInlineOrder != null && favoriteInlineOrder.begin(e)) {
+        favoriteGripOwner = favoriteInlineOrder;
+        return true;
+      }
+    } else if (favoriteGripOwner != null) {
+      favoriteGripOwner.touch(e);
+      if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) favoriteGripOwner = null;
+      return true;
     }
     if (LauncherDialog.isShowing(this)) {
       clearWorkspaceGesture();
