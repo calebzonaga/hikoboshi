@@ -1,3 +1,3 @@
-0.2.49
+0.2.50
 
-• After your connection drops, Home weather skips repeated connection checks until Android reports a new network. Cached readings and the usual refresh schedule stay in place.
+• Simple Japanese greetings now match the morning, daytime, and night markers on Home. At 11 a.m. you’ll still see a morning greeting, whether you’re using your Home clock or Tokyo time.

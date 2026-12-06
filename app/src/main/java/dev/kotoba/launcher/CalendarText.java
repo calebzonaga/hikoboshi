@@ -158,6 +158,14 @@ final class CalendarText {
   private static final String[] EVENING =
       {"お疲れさま。今日はどうだった？", "こんばんは。ゆっくりしよう。", "今日も一日お疲れさま。", "そろそろ休もうか。", "いい夢を。"};
 
+  private static String[] familiarGreetings(DayPart part) {
+    return switch (part) {
+      case MORNING -> MORNING;
+      case AFTERNOON -> MIDDAY;
+      case NIGHT -> EVENING;
+    };
+  }
+
   static String greeting(
       ZonedDateTime local, ZonedDateTime tokyo, boolean useTokyo, String name, int salt) {
     return greeting(local, tokyo, useTokyo, name, salt, false);
@@ -187,18 +195,14 @@ final class CalendarText {
     int h = active.getHour();
     String result;
     if (phrases != null || simple) {
-      if (phrases == null) phrases = h >= 5 && h < 11 ? MORNING : h >= 11 && h < 18 ? MIDDAY : EVENING;
+      if (phrases == null) phrases = familiarGreetings(DayPart.at(h));
       int count = simple ? Math.min(2, phrases.length) : phrases.length;
       result = phrases[(int) Math.floorMod(d.toEpochDay() * 31 + (h / 6) * 17 + salt, (long) count)];
     } else {
       // Retain every existing everyday line. Add the situational lines without constructing
       // merged pools or introducing work between existing clock updates.
       DayPart part = DayPart.at(h);
-      String[] familiar = switch (part) {
-        case MORNING -> MORNING;
-        case AFTERNOON -> MIDDAY;
-        case NIGHT -> EVENING;
-      };
+      String[] familiar = familiarGreetings(part);
       String[][] everyday = GreetingLines.forDayPart(part);
       String[][] seasonal = GreetingLines.forSeason(season(d, southernHemisphere && !useTokyo));
       int everydayEnd = familiar.length + everyday.length;
