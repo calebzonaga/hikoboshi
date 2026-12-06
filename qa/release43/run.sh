@@ -20,7 +20,7 @@ img='system-images;android-35;default;x86_64'
 sdkmanager --install emulator platform-tools "$img"
 echo no | avdmanager create avd --name HikoboshiUpdater43 --package "$img" --force
 adb start-server
-emulator -avd HikoboshiUpdater43 -port 5554 -prop qemu.hiko_fixture=offline43 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -accel on -memory 2048 -cores 2 >"$E/emulator.log" 2>&1 &
+emulator -avd HikoboshiUpdater43 -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -accel on -memory 2048 -cores 2 >"$E/emulator.log" 2>&1 &
 pid=$!
 export ANDROID_SERIAL=emulator-5554
 cleanup() { timeout 8 adb logcat -d -t 300 >"$E/logcat.txt" || true; kill "$pid" 2>/dev/null || true; }
@@ -30,7 +30,13 @@ for i in $(seq 1 130); do
   if [[ "$(timeout 4 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then break; fi
   sleep 1
 done
-test "$(adb shell getprop qemu.hiko_fixture | tr -d '\r')" = offline43
+test "$(adb emu avd name | head -1 | tr -d '\r')" = HikoboshiUpdater43
+test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+echo VERIFIED_DISPOSABLE_AVD
+adb shell settings put global animator_duration_scale 0
+adb shell settings put global transition_animation_scale 0
+adb shell settings put global window_animation_scale 0
 adb shell wm size 540x1170
 adb shell wm density 240
 python3 qa/release43/run-test.py "$ANDROID_HOME/platform-tools/adb" 5037 emulator-5554 "$TEST_CHECKOUT/build/direct/kotoba-next.apk" "$RUNNER_TEMP/official41.apk" "$RUNNER_TEMP/official42.apk" "$E" | tee "$E/fixture.log"

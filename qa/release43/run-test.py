@@ -30,7 +30,7 @@ def wait(tag, predicate):
     last=""
     for i in range(6):
         try:
-            sh("uiautomator dump "+G+"/window.xml")
+            print(sh("uiautomator dump "+G+"/window.xml"),flush=True)
             last=a("exec-out","cat",G+"/window.xml")
             (out/(tag+f"-{i}.xml")).write_text(last)
             nodes=list(ET.fromstring(last).iter("node"))
@@ -54,7 +54,7 @@ def tap_until(tag, pattern, package=PKG):
 assert a("get-serialno")==serial
 assert sh("getprop ro.kernel.qemu")=="1"
 assert sh("getprop ro.build.version.sdk")=="35"
-assert sh("getprop qemu.hiko_fixture")=="offline43"
+assert a("emu","avd","name").splitlines()[0].strip()=="HikoboshiUpdater43"
 sh("input keyevent KEYCODE_WAKEUP")
 sh("wm dismiss-keyguard")
 # Fresh reserved guest only: remove an older fixture APK only if explicitly marked debuggable.
@@ -65,6 +65,7 @@ if existing:
     assert a("uninstall",PKG).splitlines()[-1]=="Success"
 assert a("install","--no-streaming",debug).splitlines()[-1]=="Success"
 assert "DEBUGGABLE" in sh("dumpsys package "+PKG)
+print("Installed disposable QA app",flush=True)
 sh("mkdir -p "+G)
 run("mkdir -p cache/official-update shared_prefs files")
 put(old,"files/qa-official-installed.apk")
@@ -82,7 +83,7 @@ with tempfile.TemporaryDirectory() as temp:
         put(f,"shared_prefs/"+name)
     pref("first_open_setup.xml",'<int name="state" value="2" />')
     pref("local_release_notes.xml",'<long name="shown_version" value="43" />')
-    pref("kotoba.xml",'<boolean name="search_gesture_tip_handled" value="true" />')
+    pref("kotoba.xml",'<boolean name="motion" value="false" /><boolean name="search_gesture_tip_handled" value="true" />')
     apkpath="cache/official-update/"+FUTURE+".apk"
     for name, tag, contents, verified, expect_kept in [
         ("valid","v0.2.42",fixture,True,True),
