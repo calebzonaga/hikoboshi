@@ -29,9 +29,9 @@ def put(path, internal):
 class Node(ET.Element):
     def __bool__(self): return True
 
-def wait(tag, predicate):
+def wait(tag, predicate, attempts=6):
     last=""
-    for i in range(6):
+    for i in range(attempts):
         try:
             print(sh("uiautomator dump "+G+"/window.xml"),flush=True)
             last=a("exec-out","cat",G+"/window.xml")
@@ -50,9 +50,18 @@ def touch(node):
     x1,y1,x2,y2=map(int,re.findall(r"\d+",node.get("bounds","")))
     assert x2>x1 and y2>y1
     sh(f"input tap {(x1+x2)//2} {(y1+y2)//2}")
-def tap_until(tag, pattern, package=PKG):
-    x=wait(tag,lambda ns:find(ns,pattern,package,True) is not None)
+def tap_until(tag, pattern, package=PKG, attempts=6):
+    x=wait(tag,lambda ns:find(ns,pattern,package,True) is not None, attempts)
     touch(find(x,pattern,package,True))
+def scroll_inside():
+    root=ET.fromstring(a("exec-out","cat",G+"/window.xml"))
+    rects=[list(map(int, re.findall(r"\d+",n.get("bounds",""))))
+           for n in root.iter("node") if n.get("scrollable")=="true" and n.get("package")==PKG]
+    x1,y1,x2,y2=max(rects,key=lambda r:(r[2]-r[0])*(r[3]-r[1]))
+    x=(x1+x2)//2
+    h=y2-y1
+    sh(f"input swipe {x} {y1+int(.87*h)} {x} {y1+int(.23*h)} 340")
+    time.sleep(.4)
 
 assert a("get-serialno")==serial
 assert sh("getprop ro.kernel.qemu")=="1"
@@ -108,18 +117,18 @@ with tempfile.TemporaryDirectory() as temp:
         # Data may be lower than the viewport on the compact AVD.
         for _ in range(4):
             try:
-                tap_until(name+"-data",r"データとバックアップ|バックアップとデータ|Data and|データ")
+                tap_until(name+"-data",r"^データ( ·|$)|Data and backups",attempts=2)
                 break
             except AssertionError:
-                sh("input swipe 360 1090 360 450 330")
+                scroll_inside()
         else: raise AssertionError("Data settings not found")
         for _ in range(4):
             try:
                 ns=wait(name+"-update",lambda xs:find(xs,r"更新をインストール|Install verified update",clickable=True)
-                        if verified else find(xs,r"更新を確認|Check for updates",clickable=True))
+                        if verified else find(xs,r"更新を確認|Check for updates",clickable=True),attempts=2)
                 break
             except AssertionError:
-                sh("input swipe 360 1050 360 420 330")
+                scroll_inside()
         else: raise AssertionError("Update controls not found")
         assert (find(ns,r"更新をインストール|Install verified update",clickable=True) is not None) == verified, name
         assert ("verified_ticket" in run("cat shared_prefs/official_updates.xml")) == expect_kept, name
