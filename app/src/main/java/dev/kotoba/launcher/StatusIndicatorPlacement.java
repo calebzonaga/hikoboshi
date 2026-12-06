@@ -67,6 +67,11 @@ final class StatusIndicatorPlacement {
         y, height, Math.max(topInset, y + height));
   }
 
+  /** Keep both gauges anchored when swiping landscape tabs or rebuilding the flame view. */
+  static boolean reserveCompanion(boolean landscape, boolean enabled, boolean companionPresent) {
+    return landscape ? enabled : companionPresent;
+  }
+
   /** Leaves at least half the shared space for the battery when the window is narrow. */
   static int companionWidth(int reserved, int requested, int gap) {
     return Math.min(Math.max(0, requested), Math.max(0, reserved - Math.max(0, gap)) / 2);

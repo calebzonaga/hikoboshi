@@ -136,12 +136,18 @@ public final class MainActivity extends Activity {
   private final Handler handler = new Handler(Looper.getMainLooper());
   private final Runnable closeIdleDictionary = this::closeIdleDictionary;
   private final Runnable releaseIdleSounds = this::releaseUiSounds;
+  private final Runnable practiceRollover = this::syncPracticeFlame;
   private volatile boolean screenInteractive = true;
   private boolean screenReceiverRegistered;
   private final BroadcastReceiver screenPower = new BroadcastReceiver() {
     @Override public void onReceive(Context context, Intent intent) {
       if (!active) return;
-      if (Intent.ACTION_BATTERY_CHANGED.equals(intent.getAction())) {
+      String action = intent.getAction();
+      if (Intent.ACTION_TIME_CHANGED.equals(action) || Intent.ACTION_TIMEZONE_CHANGED.equals(action)) {
+        syncPracticeFlame();
+        return;
+      }
+      if (Intent.ACTION_BATTERY_CHANGED.equals(action)) {
         int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
         int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 0);
         int percent = level >= 0 && scale > 0 ? (int) (100L * level / scale) : -1;
@@ -157,6 +163,7 @@ public final class MainActivity extends Activity {
       syncDisplayRefresh();
       updateAmbientMotion();
       handler.removeCallbacks(tick);
+      syncPracticeFlame();
       if (next) {
         if (minuteTickNeeded()) handler.post(tick);
         refreshVisibleDaily();
@@ -525,6 +532,8 @@ public final class MainActivity extends Activity {
       IntentFilter screen = new IntentFilter(Intent.ACTION_SCREEN_ON);
       screen.addAction(Intent.ACTION_SCREEN_OFF);
       screen.addAction(Intent.ACTION_BATTERY_CHANGED);
+      screen.addAction(Intent.ACTION_TIME_CHANGED);
+      screen.addAction(Intent.ACTION_TIMEZONE_CHANGED);
       if (Build.VERSION.SDK_INT >= 33)
         registerReceiver(screenPower, screen, Context.RECEIVER_NOT_EXPORTED);
       else registerReceiver(screenPower, screen);
@@ -565,6 +574,7 @@ public final class MainActivity extends Activity {
     if (root != null) handler.postDelayed(refreshMediaSession, 180L);
     handler.removeCallbacks(tick);
     if (minuteTickNeeded()) handler.post(tick);
+    syncPracticeFlame();
     refreshVisibleDaily();
     scheduleReleaseNotes();
     updateForeground = true;
@@ -609,6 +619,7 @@ public final class MainActivity extends Activity {
     if (manager != null) optionalStartup("Stop watching connection status",
         () -> manager.unregisterNetworkCallback(statusNetworkCallback));
     handler.removeCallbacks(tick);
+    handler.removeCallbacks(practiceRollover);
     handler.removeCallbacks(mediaProgress);
     handler.removeCallbacks(refreshMediaDock);
     cancelMediaConnectionRetry();
@@ -1265,8 +1276,10 @@ public final class MainActivity extends Activity {
           openings.add(new StatusIndicatorPlacement.Opening(rect.left, rect.right));
     }
     DisplayCutout camera = physical != null ? physical : cutout;
-    int flameGap = practiceFlame == null ? 0 : dp(2);
-    int preferredFlameWidth = practiceFlame == null ? 0 : dp(40);
+    boolean reserveFlame = StatusIndicatorPlacement.reserveCompanion(landscape,
+        flag(PracticeFlame.SHOW_PREF, false), practiceFlame != null);
+    int flameGap = reserveFlame ? dp(2) : 0;
+    int preferredFlameWidth = reserveFlame ? dp(40) : 0;
     StatusIndicatorPlacement.Placement placement = StatusIndicatorPlacement.place(width, left, top, right,
         landscape, camera == null ? 0 : camera.getSafeInsetLeft(),
         camera == null ? 0 : camera.getSafeInsetRight(), openings,
@@ -2159,7 +2172,7 @@ public final class MainActivity extends Activity {
       notchBattery.setCompoundDrawablesRelativeWithIntrinsicBounds(notchBatteryIcon, null, null, null);
       surface.addView(notchWifi, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
       surface.addView(notchBattery, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
-      if (page.equals("home") && flag(PracticeFlame.SHOW_PREF, false)) {
+      if (PracticeFlame.showOnPage(flag(PracticeFlame.SHOW_PREF, false), page, expanding)) {
         TextView flame = practiceFlame = fitText("火", 14, 11, 1, muted);
         flame.setGravity(Gravity.CENTER);
         press(flame, () -> togglePracticeToday(flame), "", null, null, null);
@@ -2201,6 +2214,7 @@ public final class MainActivity extends Activity {
     });
     updateDeviceIndicators();
     updateClock();
+    syncPracticeFlame();
     syncMinuteTick();
     if (!reuseDock) updateMedia();
     Runnable openSearchKeyboard = null;
@@ -4475,7 +4489,8 @@ public final class MainActivity extends Activity {
   }
 
   private void togglePracticeToday(View target) {
-    if (target != practiceFlame || !page.equals("home") || expanding) return;
+    if (target != practiceFlame
+        || !PracticeFlame.showOnPage(flag(PracticeFlame.SHOW_PREF, false), page, expanding)) return;
     java.time.Instant now = java.time.Instant.now();
     ZoneId zone = practiceHomeZone();
     long next = PracticeFlame.afterTap(lastPracticeMark(), now, zone);
@@ -4484,13 +4499,22 @@ public final class MainActivity extends Activity {
     if (undo) edit.remove(PracticeFlame.MARKED_AT_PREF);
     else edit.putLong(PracticeFlame.MARKED_AT_PREF, next);
     edit.apply();
-    updatePracticeFlame(now, zone);
+    syncPracticeFlame();
     sound(undo ? "back" : "complete");
   }
 
-  private void updatePracticeFlame(java.time.Instant now, ZoneId zone) {
+  private void syncPracticeFlame() {
+    handler.removeCallbacks(practiceRollover);
     if (practiceFlame == null) return;
-    boolean lit = PracticeFlame.lit(lastPracticeMark(), now, zone);
+    java.time.Instant now = java.time.Instant.now();
+    ZoneId zone = practiceHomeZone();
+    long delay = PracticeFlame.resetDelay(lastPracticeMark(), now, zone);
+    updatePracticeFlame(delay > 0);
+    if (delay > 0 && active && screenInteractive && !degraded)
+      handler.postDelayed(practiceRollover, delay);
+  }
+
+  private void updatePracticeFlame(boolean lit) {
     if (practiceFlame.getContentDescription() != null && practiceFlame.isSelected() == lit) return;
     practiceFlame.setSelected(lit);
     int tint = lit ? PracticeFlame.EMBER : HomeKanjiGlow.NONE;
@@ -4505,7 +4529,6 @@ public final class MainActivity extends Activity {
     if (date == null) return;
     boolean tokyo = flag("tokyo", false);
     ZonedDateTime t = now(tokyo);
-    if (practiceFlame != null) updatePracticeFlame(t.toInstant(), practiceHomeZone());
     long minute = t.toEpochSecond() / 60;
     if (renderedMinute == minute && !lastGreeting.isEmpty() && lastTime != null
         && lastTime.getZone().equals(t.getZone())) return;
@@ -6440,11 +6463,27 @@ public final class MainActivity extends Activity {
   }
 
   private TextView drawerEditButton() {
-    return miniButton(editing ? "完了" : "編集", editing ? "かんりょう" : "へんしゅう",
-        editing ? "完了 · Finish editing apps" : "編集 · Edit app names and readings", () -> {
-          editing = !editing;
-          render();
-        });
+    String title = editing ? "完了" : "編集";
+    String reading = editing ? "かんりょう" : "へんしゅう";
+    String description = editing ? "完了 · Finish editing apps" : "編集 · Edit app names and readings";
+    TextView button = miniButton(title, reading, description, () -> {
+      editing = !editing;
+      render();
+    });
+    button.setSelected(editing);
+    if (festivalLandscapeDrawer(getResources().getConfiguration())) {
+      boolean cream = lightNavigation && !oledBlack && !editing;
+      int ink = cream ? 0xff421d17 : 0xfffff0d9;
+      int fill = oledBlack ? Color.BLACK : editing ? 0xff004b56 : cream ? 0xfffff4dd : 0xff4a3026;
+      int rim = editing ? DRAWER_GOLD : cream ? DRAWER_TEAL : 0xffc78c6d;
+      button.setTextColor(ink);
+      String guide = englishGuides() ? EnglishGuide.caption(title, description) : "";
+      button.setText(guide.isEmpty() ? show(title, reading) : englishGuideText(title, guide, ink));
+      button.setBackground(new ControlSurfaceDrawable(festivalDrawerPlate(fill, rim, 6), ink, cream));
+    } else {
+      button.setBackground(controlSurface(editing ? selectedPlate() : utilityPlate(false)));
+    }
+    return button;
   }
 
   private static final int DRAWER_VERMILION = 0xffd24b36;
@@ -7196,7 +7235,8 @@ public final class MainActivity extends Activity {
       };
       setOrientation(LinearLayout.VERTICAL);
       setPadding(dp(3), dp(5), dp(3), dp(5));
-      setBackground(menuOutline(utilityPlate(false), false));
+      // A straight guide track, not the convex shell used on controller buttons.
+      setBackground(menuOutline(menuShell(dp(5), dp(1), well, bg, insetRim()), false));
     }
 
     void populate() {
@@ -7240,10 +7280,19 @@ public final class MainActivity extends Activity {
       return "★".equals(label.getTag()) ? accent : fg;
     }
 
+    private ConsoleShellDrawable kanaCellPlate() {
+      // Keep the active palette; use the same straight-sided profile as the track.
+      if (oledBlack) return menuShell(dp(4), dp(1.65f), bg, bg, accent);
+      if (!lightNavigation)
+        return menuShell(dp(4), dp(1.25f), blend(hi, accent, .12f), lo,
+            blend(edge, accent, .65f));
+      return menuShell(dp(4), dp(1), well, bg, blend(edge, accent, .2f));
+    }
+
     private void paintAppSelection(TextView label, boolean current) {
       label.setSelected(current);
       label.setTextColor(current ? accent : inactiveAppRailInk(label));
-      if (current && appSelectionPlate == null) appSelectionPlate = selectedPlate();
+      if (current && appSelectionPlate == null) appSelectionPlate = kanaCellPlate();
       // The previous cell is cleared before the next is selected, so this drawable has one host.
       label.setBackground(current ? appSelectionPlate : null);
     }
@@ -7262,7 +7311,7 @@ public final class MainActivity extends Activity {
         label.setSelected(current);
         label.setTextColor(!label.isEnabled() ? blend(muted, bg, .48f) :
             current || item.getKey().equals("★") ? accent : fg);
-        label.setBackground(current ? selectedPlate() : null);
+        label.setBackground(current ? kanaCellPlate() : null);
       }
     }
 
@@ -7306,7 +7355,8 @@ public final class MainActivity extends Activity {
       if (preview == null || host != previewHost) {
         hidePreview();
         previewHost = host;
-        Drawable face = menuOutline(actionPlate(!oledBlack, accent), true);
+        Drawable face = menuOutline(
+            menuShell(dp(6), dp(1), oledBlack ? well : hi, oledBlack ? bg : lo, accent), true);
         preview = new KanaScrubBubble(face, fg, uiTypeface, width, height,
             Math.min(dp(30), letter.getTextSize() * 1.55f));
         previewHost.getOverlay().add(preview);
@@ -8643,7 +8693,7 @@ public final class MainActivity extends Activity {
         PLAYER_BETA, false, this::betaToggleChanged);
     if (betaEnabled())
       body.addView(settingsButton("再生プレーヤーを開く", "さいせいプレーヤーをひらく",
-          "Open Now Playing (Beta)", () -> showBetaPlayer(true)), lp(-1, 48));
+          "Open Now Playing (Beta)", this::summonBetaPlayer), lp(-1, 48));
     toggle(body, "波打つ再生バー", "なみうつさいせいバー",
         "Show a glowing wave on the played portion, including while paused if animations are enabled.",
         MEDIA_WAVE, false, this::updateAmbientMotion);
@@ -8775,6 +8825,13 @@ public final class MainActivity extends Activity {
       refreshMediaConnection();
     }
     render();
+  }
+
+  private void summonBetaPlayer() {
+    if (betaLayer != null) return;
+    showBetaPlayer(true);
+    // A committed entrance gets one cue; restore after rotation stays quiet.
+    if (betaLayer != null) sound("open");
   }
 
   private void showBetaPlayer(boolean animate) {
@@ -11693,7 +11750,7 @@ public final class MainActivity extends Activity {
           homeLayouts();
           gap(body, 10);
           toggle(body, "練習の火", "れんしゅうのひ",
-              "Practice flame. Tap the 火 beside the Home battery to mark or unmark today’s practice.",
+              "Practice flame. The 火 beside the battery works on Home, Kotoba, and Apps. Tap to mark or unmark today.",
               PracticeFlame.SHOW_PREF, false, this::render);
           gap(body, 18);
           drawerRailSettings();
@@ -12834,6 +12891,10 @@ public final class MainActivity extends Activity {
   }
 
   private boolean canStartHomeVerticalSwipe(MotionEvent e) {
+    return canStartHomeVerticalSwipe(e, false);
+  }
+
+  private boolean canStartHomeVerticalSwipe(MotionEvent e, boolean expandedPlayerOrigin) {
     if (!page.equals("home") || editing || expanding || root == null || workspace == null
         || (scroll != null && scroll.getScrollY() != 0)) return false;
     android.view.accessibility.AccessibilityManager access =
@@ -12850,9 +12911,23 @@ public final class MainActivity extends Activity {
     int left = betaTouchLocation[0], width = root.getWidth();
     workspace.getLocationOnScreen(betaTouchLocation);
     int height = workspace.getHeight();
-    int verticalInset = Math.max(dp(15), Math.round(height * .10f));
+    int verticalInset = MainPageSwipe.playerOriginInset(height, dp(9), dp(15),
+        expandedPlayerOrigin);
     return MainPageSwipe.containsHomeVerticalOrigin(e.getRawX(), e.getRawY(), left, width,
         betaTouchLocation[1], height, leftInset, rightInset, verticalInset);
+  }
+
+  private boolean isLandscapePlayerGesture() {
+    return getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+  }
+
+  private boolean betaDismissDisplayGap(View display, float x, float y) {
+    if (display == null || !display.isShown() || betaLayer == null) return false;
+    betaLayer.getLocationOnScreen(betaTouchLocation);
+    int safeTop = betaTouchLocation[1] + betaLayer.getPaddingTop();
+    display.getLocationOnScreen(betaTouchLocation);
+    return MainPageSwipe.containsPlayerDisplayGap(x, y, betaTouchLocation[0], display.getWidth(),
+        safeTop, betaTouchLocation[1]);
   }
 
   private boolean handleBetaSwipe(MotionEvent e) {
@@ -12867,11 +12942,13 @@ public final class MainActivity extends Activity {
       betaSwipeX = e.getRawX();
       betaSwipeY = e.getRawY();
       View dismissSurface = betaPlayerView == null ? null : betaPlayerView.dismissGestureSurface();
+      boolean landscape = isLandscapePlayerGesture();
       betaSwipeArmed = betaSwipeHiding
           ? !betaClosing && (betaTouchInside(dismissSurface, betaSwipeX, betaSwipeY, Integer.MAX_VALUE)
               || betaTouchInside(betaLayer, betaSwipeX, betaSwipeY,
-                  betaLayer.getPaddingTop() + dp(24)))
-          : canStartHomeVerticalSwipe(e);
+                  betaLayer.getPaddingTop() + dp(24))
+              || betaDismissDisplayGap(dismissSurface, betaSwipeX, betaSwipeY))
+          : canStartHomeVerticalSwipe(e, landscape);
     } else if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP) {
       boolean consumed = betaSwipeConsumed;
       betaSwipeArmed = betaSwipeConsumed = false;
@@ -12884,14 +12961,19 @@ public final class MainActivity extends Activity {
         return false;
       }
       float dx = e.getRawX() - betaSwipeX, dy = e.getRawY() - betaSwipeY;
-      if (MainPageSwipe.qualifiesHomeVertical(dx, dy, dp(betaSwipeHiding ? 36 : 48),
+      int threshold = dp(MainPageSwipe.playerSwipeTravel(isLandscapePlayerGesture(), betaSwipeHiding));
+      if (MainPageSwipe.qualifiesHomeVertical(dx, dy, threshold,
           betaSwipeHiding)) {
         cancelChildTouch(e);
         clearWorkspaceGesture();
         betaSwipeArmed = false;
         betaSwipeConsumed = true;
-        if (betaSwipeHiding) closeBetaPlayer(true);
-        else showBetaPlayer(true);
+        if (betaSwipeHiding) {
+          if (betaLayer != null && !betaClosing) {
+            closeBetaPlayer(true);
+            sound("back");
+          }
+        } else summonBetaPlayer();
       } else if (Math.abs(dx) > dp(30) && Math.abs(dx) > Math.abs(dy)) betaSwipeArmed = false;
     }
     return betaSwipeConsumed;

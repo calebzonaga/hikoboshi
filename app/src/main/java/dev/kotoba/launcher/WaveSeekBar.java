@@ -27,7 +27,10 @@ final class WaveSeekBar extends SeekBar {
   private final float[] samples = new float[WAVE_COLUMNS];
   private final int pixel;
   private final int accent;
-  private final boolean pixelStyle;
+  private boolean pixelStyle;
+  private boolean playerPixelRail;
+  private final Paint railPaint = new Paint();
+  private int playerPlayed, playerUnplayed;
   private ColorStateList straightTint;
   private boolean waveEnabled;
   private boolean waveAnimate;
@@ -55,6 +58,20 @@ final class WaveSeekBar extends SeekBar {
     this.accent = accent;
     this.pixelStyle = pixelStyle;
     pixel = Math.max(1, Math.round(2f * getResources().getDisplayMetrics().density));
+  }
+
+  /** The MP3 player has no thumb; Home keeps its original native fallback track. */
+  void setPlayerPixelRail(boolean enabled, int played, int unplayed) {
+    if (playerPixelRail == enabled && playerPlayed == played && playerUnplayed == unplayed) return;
+    playerPixelRail = enabled;
+    pixelStyle = enabled;
+    playerPlayed = played;
+    playerUnplayed = unplayed;
+    livePathDirty = true;
+    pathStart = Float.NaN;
+    sampledPhase = Float.NaN;
+    waveStrokes = null;
+    invalidate();
   }
 
   void setWaveState(boolean enabled, boolean animate) {
@@ -145,8 +162,8 @@ final class WaveSeekBar extends SeekBar {
 
   @Override
   protected synchronized void onDraw(Canvas canvas) {
-    super.onDraw(canvas);
-    if (!overlayVisible) return;
+    if (!playerPixelRail) super.onDraw(canvas);
+    if (!overlayVisible && !playerPixelRail) return;
 
     float range = (float) getMax() - getMin();
     float fraction = range <= 0 ? 0f : (getProgress() - getMin()) / range;
@@ -168,12 +185,22 @@ final class WaveSeekBar extends SeekBar {
       length = (thumbX - start) * direction;
       center = thumbYOffset + thumbBounds.exactCenterY();
     }
+    float y = pixelStyle ? Math.round(center - .5f * pixel) + .5f * pixel : center;
+    if (playerPixelRail) {
+      length = PixelSeekRail.playedLength(right - left, fraction, pixel);
+      float join = start + direction * length;
+      // Draw only the unplayed side under a waveform, so there is never a second line.
+      drawPixelRail(canvas, join, rtl ? left : right, y, playerUnplayed);
+      if (!overlayVisible) {
+        drawPixelRail(canvas, start, join, y, playerPlayed);
+        return;
+      }
+    }
     if (fraction <= 0f || length <= 0f) {
       stopTicks();
       return;
     }
 
-    float y = pixelStyle ? Math.round(center - .5f * pixel) + .5f * pixel : center;
     float amplitude = Math.min(1.7f * pixel, Math.max(0f, 0.5f * (getHeight()
         - getPaddingTop() - getPaddingBottom()) - 2.5f * pixel));
     float end = start + direction * length;
@@ -207,6 +234,15 @@ final class WaveSeekBar extends SeekBar {
         ? AmbientCadence.pixelWaveCanMove(length, pixel, amplitude) : amplitude > 0f;
     if (shouldAnimate() && visibleMotion) scheduleTick();
     else stopTicks();
+  }
+
+  private void drawPixelRail(Canvas canvas, float start, float end, float y, int color) {
+    float left = Math.min(start, end), right = Math.max(start, end);
+    if (right <= left) return;
+    float cap = Math.min(.5f * pixel, .25f * (right - left));
+    railPaint.setColor(color);
+    canvas.drawRect(left + cap, y - pixel, right - cap, y + pixel, railPaint);
+    canvas.drawRect(left, y - .5f * pixel, right, y + .5f * pixel, railPaint);
   }
 
   private void updateLivePath(float start, float direction, float length, float end,

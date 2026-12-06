@@ -72,6 +72,21 @@ final class MainPageSwipe {
         && y > top + verticalInset && y < (float) top + height - verticalInset;
   }
 
+  static int playerSwipeTravel(boolean landscape, boolean dismiss) {
+    return landscape ? (dismiss ? 24 : 32) : (dismiss ? 26 : 48);
+  }
+
+  static int playerOriginInset(int height, int compactMinimum, int normalMinimum, boolean landscape) {
+    return Math.max(landscape ? compactMinimum : normalMinimum,
+        Math.round(height * (landscape ? .06f : .10f)));
+  }
+
+  /** Only unused space above the display: never the adjacent wheel or menu rows. */
+  static boolean containsPlayerDisplayGap(float x, float y, int displayLeft, int displayWidth,
+      int safeTop, int displayTop) {
+    return containsTabOrigin(x, y, displayLeft, safeTop, displayWidth, displayTop - safeTop);
+  }
+
   static boolean qualifiesHomeVertical(float dx, float dy, float threshold, boolean downward) {
     float travel = downward ? dy : -dy;
     return travel >= threshold && travel > 1.5f * Math.abs(dx);

@@ -1,5 +1,6 @@
 package dev.kotoba.launcher;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 
@@ -15,6 +16,18 @@ final class PracticeFlame {
 
   static ZoneId homeZone(ZoneId selectedHome, ZoneId device) {
     return selectedHome == null ? device : selectedHome;
+  }
+
+  static boolean showOnPage(boolean enabled, String page, boolean expanded) {
+    return enabled && !expanded && MainPageSwipe.isMainPage(page);
+  }
+
+  /** No repeating per-minute work on the tabs that don't otherwise need a clock. */
+  static long resetDelay(long markedAtMillis, Instant now, ZoneId homeZone) {
+    if (!lit(markedAtMillis, now, homeZone)) return 0L;
+    Instant midnight = now.atZone(homeZone).toLocalDate().plusDays(1)
+        .atStartOfDay(homeZone).toInstant();
+    return Math.max(1L, Duration.between(now, midnight).toMillis() + 40L);
   }
 
   static long afterTap(long markedAtMillis, Instant now, ZoneId homeZone) {

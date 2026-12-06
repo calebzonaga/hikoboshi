@@ -1,8 +1,11 @@
-0.2.35
-• 16-bit controls keep their original outlines with finer pixel steps, including the MP3 player wheel.
-• The Home grid holds eight apps. Existing extra favorites remain available in List and Edit.
-• The MP3 player has a larger, fixed-size display and a smaller wheel in portrait and landscape. The wheel only scrolls. Play/Pause sits in the center of the separate handheld-style diamond, with Menu above, Select below, and Previous and Next on either side. Swipe down on the display or use Android Back to exit; there is no X button.
-• With Now Playing enabled, swipe up from the middle of Home to open the player. Swipe down there to open Search. Tapping the media dock still returns to the active app.
-• Real-audio progress now draws one continuous, roomier waveform that meets the thumb. It falls back to a normal progress line when the source does not supply audio samples.
-• The MP3 display’s CRT filter stays inside its bezel.
-• The Practice Flame has a stronger ember color in light mode. Tap again to undo today’s mark.
+0.2.36
+• The MP3 player gives most of the face to a larger display, in one fixed handheld layout: the larger glass, wheel and button diamond keep their physical sizes and positions as you rotate the device. Only the screen UI and button markings turn.
+• The wheel and diamond share one compact control deck, with OK in the middle and Play/Pause at the bottom of the diamond.
+• Landscape player gestures are easier to start and take less travel. If vibration is enabled, opening with a swipe gives one haptic cue.
+• A small glowing power indicator sits in the bezel. It is not a button; swipe down to leave the player.
+• In 16-bit mode the player’s seek bar has pixel edges even without waveform data. Smooth mode is unchanged.
+• The Practice Flame stays beside the battery on Home, Kotoba, and Apps. The status indicators keep their place when you change tabs in landscape.
+• The kana selector is straight-sided with small corner steps in every view, in portrait and landscape.
+• The whole player stays fixed in landscape. Track lists still scroll, and swipe-down still dismisses.
+• The App Drawer’s Edit and Done buttons use the drawer palette. A shorter swipe down also dismisses the player in portrait.
+• The player has a sound cue when summoned and when dismissed by swipe. Wheel and button cues still follow your sound and vibration settings.

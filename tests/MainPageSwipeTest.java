@@ -2,6 +2,7 @@ package dev.kotoba.launcher;
 
 public class MainPageSwipeTest {
   public static void main(String[] args) {
+    verifyPlayerGestures();
     check(MainPageSwipe.isMainPage("home") && MainPageSwipe.isMainPage("vocab")
         && MainPageSwipe.isMainPage("apps"), "Only the three primary tabs participate");
     check(!MainPageSwipe.isMainPage("settings") && !MainPageSwipe.isMainPage("dictionary")
@@ -79,5 +80,26 @@ public class MainPageSwipeTest {
 
   private static void check(boolean condition, String label) {
     if (!condition) throw new AssertionError(label);
+  }
+  private static void verifyPlayerGestures() {
+    int open = MainPageSwipe.playerSwipeTravel(true, false);
+    int dismiss = MainPageSwipe.playerSwipeTravel(true, true);
+    if (open != 32 || dismiss != 24 || MainPageSwipe.playerSwipeTravel(false, false) != 48
+        || MainPageSwipe.playerSwipeTravel(false, true) != 26)
+      throw new AssertionError("Incorrect player travel thresholds");
+    if (!MainPageSwipe.qualifiesHomeVertical(5, -32, open, false)
+        || MainPageSwipe.qualifiesHomeVertical(25, -32, open, false)
+        || MainPageSwipe.qualifiesHomeVertical(5, 32, open, false)
+        || !MainPageSwipe.qualifiesHomeVertical(0, 24, dismiss, true))
+      throw new AssertionError("Player gestures lost strict direction/axis qualification");
+    if (MainPageSwipe.playerOriginInset(300, 9, 15, true) != 18
+        || MainPageSwipe.playerOriginInset(300, 9, 15, false) != 30
+        || MainPageSwipe.playerOriginInset(80, 9, 15, true) != 9)
+      throw new AssertionError("Incorrect Home origin margins");
+    if (!MainPageSwipe.containsPlayerDisplayGap(140, 28, 100, 320, 16, 48)
+        || MainPageSwipe.containsPlayerDisplayGap(421, 28, 100, 320, 16, 48)
+        || MainPageSwipe.containsPlayerDisplayGap(140, 48, 100, 320, 16, 48)
+        || MainPageSwipe.containsPlayerDisplayGap(140, 15, 100, 320, 16, 48))
+      throw new AssertionError("Dismiss gap crossed into wheel, display, or system inset");
   }
 }

@@ -44,6 +44,16 @@ public final class PracticeFlameTest {
           == HomeKanjiGlow.ink(PracticeFlame.EMBER, false, dark[6], dark[4], dark[0]),
           "existing dark glow is unchanged");
     }
+    for (String tab : new String[] {"home", "vocab", "apps"}) {
+      check(PracticeFlame.showOnPage(true, tab, false), "same flame on tab: " + tab);
+      check(!PracticeFlame.showOnPage(false, tab, false), "preference off: " + tab);
+      check(!PracticeFlame.showOnPage(true, tab, true), "no status flame in expanded dock: " + tab);
+    }
+    check(!PracticeFlame.showOnPage(true, "search", false), "secondary pages keep their own chrome");
+    check(PracticeFlame.resetDelay(lit, later, home) == 120_040L, "one wake at Home midnight");
+    check(PracticeFlame.resetDelay(lit, midnight, home) == 0L, "no timers after the flame goes out");
+    check(PracticeFlame.resetDelay(shortDay, Instant.ofEpochMilli(shortDay), home) == 82_800_040L,
+        "one-shot honors the 23-hour DST day");
     System.out.println("Practice flame uses the Home/device civil day and clears at DST midnight.");
   }
 

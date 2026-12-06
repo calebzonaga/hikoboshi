@@ -14,6 +14,25 @@ final class StatusIndicatorPlacementTest {
     if (!condition) throw new AssertionError(name);
   }
 
+  private static void stableLandscape(int left, int right, int cameraLeft, int cameraRight) {
+    StatusIndicatorPlacement.Placement home = landscape(780, left, right, cameraLeft, cameraRight, true, true);
+    StatusIndicatorPlacement.Placement away = landscape(780, left, right, cameraLeft, cameraRight, true, false);
+    check(home.wifiX == away.wifiX && home.batteryX == away.batteryX && home.batteryWidth == away.batteryWidth
+        && home.y == away.y && home.reserveTop == away.reserveTop,
+        "Switching landscape tabs does not move either real gauge, even before a companion is bound");
+    check(home.wifiX >= left && home.batteryX + home.batteryWidth <= 780 - right,
+        "The whole stable cluster still fits between camera and system insets");
+    StatusIndicatorPlacement.Placement off = landscape(780, left, right, cameraLeft, cameraRight, false, true);
+    check(off.batteryWidth == 66, "Turning off the feature removes its slot");
+  }
+
+  private static StatusIndicatorPlacement.Placement landscape(int width, int left, int right,
+      int cameraLeft, int cameraRight, boolean enabled, boolean present) {
+    boolean reserve = StatusIndicatorPlacement.reserveCompanion(true, enabled, present);
+    return StatusIndicatorPlacement.place(width, left, 0, right, true, cameraLeft, cameraRight,
+        Collections.emptyList(), 56, reserve ? 108 : 66, 18, 10, 8, 78, 17);
+  }
+
   public static void main(String[] args) {
     StatusIndicatorPlacement.Opening centered = new StatusIndicatorPlacement.Opening(172, 220);
     StatusIndicatorPlacement.Placement p = place(392, 0, 26, 0, false, 0, 0, centered);
@@ -59,6 +78,12 @@ final class StatusIndicatorPlacementTest {
         "No companion squeezed into a zero-width battery");
     check(StatusIndicatorPlacement.companionWidth(66, 0, 0) == 0,
         "Toggle off leaves the former battery and inset unchanged");
+    check(!StatusIndicatorPlacement.reserveCompanion(false, true, false)
+        && StatusIndicatorPlacement.reserveCompanion(false, true, true),
+        "No change to the portrait companion position");
+    stableLandscape(96, 0, 96, 0);
+    stableLandscape(0, 96, 0, 96);
+    stableLandscape(0, 16, 0, 0);
     System.out.println("Status indicator placement and practice flame companion tests passed");
   }
 }

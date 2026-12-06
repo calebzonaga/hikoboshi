@@ -15,6 +15,14 @@ javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
 java -cp "$OUT" dev.kotoba.launcher.BetaPlayerSheetMotionTest
 
 javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
+  app/src/main/java/dev/kotoba/launcher/BetaPlayerLayout.java tests/BetaPlayerLayoutTest.java
+java -cp "$OUT" dev.kotoba.launcher.BetaPlayerLayoutTest
+
+javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
+  app/src/main/java/dev/kotoba/launcher/PixelSeekRail.java tests/PixelSeekRailTest.java
+java -cp "$OUT" dev.kotoba.launcher.PixelSeekRailTest
+
+javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
   app/src/main/java/dev/kotoba/launcher/FavoriteGridSlots.java tests/FavoriteGridSlotsTest.java
 java -cp "$OUT" dev.kotoba.launcher.FavoriteGridSlotsTest
 
