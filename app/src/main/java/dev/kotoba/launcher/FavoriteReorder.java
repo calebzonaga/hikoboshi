@@ -10,4 +10,13 @@ final class FavoriteReorder {
     int newIndex = target + (insertAfter ? 1 : 0) - (source < target ? 1 : 0);
     return newIndex == source ? -1 : newIndex;
   }
+
+  /** Drop on an occupied tile to take its current logical position. */
+  static int dropIndex(int size, int source, int target) {
+    return insertionIndex(size, source, target, target > source);
+  }
+
+  static boolean crossedGripSlop(float dx, float dy, int threshold) {
+    return threshold > 0 && dx * dx + dy * dy >= (float) threshold * threshold;
+  }
 }

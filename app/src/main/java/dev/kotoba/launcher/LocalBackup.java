@@ -21,7 +21,8 @@ final class LocalBackup {
           "appLayout",
           "language",
           "name",
-          "note",
+          MemoTimeline.LEGACY_NOTE,
+          MemoTimeline.PREF,
           HomeWeather.City.HOME_PREF,
           TrainRoster.PREF,
           SerialStory.BOOKMARK,
@@ -39,8 +40,12 @@ final class LocalBackup {
   }
 
   static byte[] encodeUtf8(SharedPreferences prefs) throws JSONException {
+    Map<String, ?> snapshot;
+    synchronized (MemoTimeline.LOCK) {
+      snapshot = prefs.getAll();
+    }
     JSONObject entries = new JSONObject();
-    for (Map.Entry<String, ?> e : prefs.getAll().entrySet()) {
+    for (Map.Entry<String, ?> e : snapshot.entrySet()) {
       String k = e.getKey();
       Object v = e.getValue();
       if (v instanceof String && isText(k)) entries.put(k, v);
@@ -52,6 +57,15 @@ final class LocalBackup {
     for (HomeQuickActions.Slot slot : HomeQuickActions.Slot.values())
       entries.put(slot.preference, HomeQuickActions.read(slot, entries.optString(slot.preference, null)).encode());
     entries.put(TrainRoster.PREF, TrainRoster.read(entries.optString(TrainRoster.PREF, null)).stored);
+    MemoTimeline.Record timeline;
+    try {
+      timeline = MemoTimeline.backupRecord(MemoTimeline.fromPreferences(snapshot));
+    } catch (IllegalStateException invalid) {
+      throw new JSONException("Invalid memo timeline");
+    }
+    entries.put(MemoTimeline.PREF, timeline.timeline);
+    if (timeline.note == null) entries.remove(MemoTimeline.LEGACY_NOTE);
+    else entries.put(MemoTimeline.LEGACY_NOTE, timeline.note);
     validateKnownEntries(entries);
     byte[] payload = new JSONObject()
         .put("format", "kotoba-backup")
@@ -70,8 +84,8 @@ final class LocalBackup {
   static final class Preview {
     private final JSONObject entries;
     final Instant createdAt;
-    final int savedWordCount, starCount, homePinCount;
-    final boolean hasNote;
+    final int savedWordCount, starCount, homePinCount, memoPostCount;
+    final boolean hasNote, includesMemoTimeline;
 
     private Preview(JSONObject entries, Instant createdAt) throws JSONException {
       this.entries = entries;
@@ -95,7 +109,9 @@ final class LocalBackup {
         if (starred.contains(SavedWordIndex.starIdentity(word))) count++;
       starCount = count;
       homePinCount = stringEntries(entries.optJSONArray("favorites")).size();
-      hasNote = !entries.optString("note", "").trim().isEmpty();
+      memoPostCount = countMemoPosts(memoRecord(entries));
+      includesMemoTimeline = entries.has(MemoTimeline.PREF);
+      hasNote = memoPostCount != 0;
     }
   }
 
@@ -138,9 +154,16 @@ final class LocalBackup {
   }
 
   static boolean restore(SharedPreferences prefs, Preview preview) throws JSONException {
-    JSONObject entries = preview.entries;
+    synchronized (MemoTimeline.LOCK) {
+      return restoreLocked(prefs, preview.entries);
+    }
+  }
+
+  private static boolean restoreLocked(SharedPreferences prefs, JSONObject entries)
+      throws JSONException {
     SharedPreferences.Editor out = prefs.edit();
     for (String key : prefs.getAll().keySet()) {
+      if (isMemoPreference(key)) continue;
       // Older backups cannot reset preferences they didn't yet support.
       if ((HomeWeather.City.HOME_PREF.equals(key) || TrainRoster.PREF.equals(key)
           || HomeQuickActions.isPreference(key)) && !entries.has(key)) continue;
@@ -149,6 +172,7 @@ final class LocalBackup {
     }
     for (Iterator<String> keys = entries.keys(); keys.hasNext(); ) {
       String key = keys.next();
+      if (isMemoPreference(key)) continue;
       Object value = entries.get(key);
       if (isText(key)) {
         String v = (String) value;
@@ -171,6 +195,16 @@ final class LocalBackup {
     if (AppearanceMode.isLegacyOled(entries.optString("mode", ""))) {
       out.putString("mode", AppearanceMode.DARK);
       out.putBoolean(AppearanceMode.OLED_PREF, true);
+    }
+    MemoTimeline.Record incoming = memoRecord(entries);
+    try {
+      if (incoming.timeline != null) MemoTimeline.put(out, MemoTimeline.backupRecord(incoming));
+      else if (entries.has(MemoTimeline.LEGACY_NOTE)) {
+        MemoTimeline.Record current = MemoTimeline.fromPreferences(prefs.getAll());
+        MemoTimeline.put(out, MemoTimeline.restoreRecord(current, incoming, true));
+      }
+    } catch (IllegalStateException invalid) {
+      throw new JSONException("Invalid memo timeline");
     }
     // Called on the IO worker. Do not report success before Android confirms the write.
     return out.commit();
@@ -205,6 +239,24 @@ final class LocalBackup {
         for (int i = 0; i < values.length(); i++)
           if (!(values.get(i) instanceof String)) throw invalidType(key);
       }
+    }
+    countMemoPosts(memoRecord(entries));
+  }
+
+  private static boolean isMemoPreference(String key) {
+    return MemoTimeline.PREF.equals(key) || MemoTimeline.LEGACY_NOTE.equals(key);
+  }
+
+  private static MemoTimeline.Record memoRecord(JSONObject entries) throws JSONException {
+    return new MemoTimeline.Record(entries.has(MemoTimeline.PREF) ? entries.getString(MemoTimeline.PREF) : null,
+        entries.has(MemoTimeline.LEGACY_NOTE) ? entries.getString(MemoTimeline.LEGACY_NOTE) : null);
+  }
+
+  private static int countMemoPosts(MemoTimeline.Record timeline) throws JSONException {
+    try {
+      return MemoTimeline.postCount(timeline);
+    } catch (IllegalStateException invalid) {
+      throw new JSONException("Invalid memo timeline");
     }
   }
 

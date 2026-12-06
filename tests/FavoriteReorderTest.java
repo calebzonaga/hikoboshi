@@ -19,7 +19,24 @@ public final class FavoriteReorderTest {
     reject(5, 2, 2, true);
     reject(5, -1, 2, true);
     reject(5, 1, 5, false);
-    System.out.println("FavoriteReorderTest: 11 passed");
+    for (int source = 0; source < pins.size(); source++)
+      for (int target = 0; target < pins.size(); target++)
+        if (FavoriteReorder.dropIndex(pins.size(), source, target) != (source == target ? -1 : target))
+          throw new AssertionError("Inline drop must take the occupied tile's old position");
+    if (FavoriteReorder.dropIndex(3, -1, 2) != -1 || FavoriteReorder.dropIndex(3, 1, 3) != -1)
+      throw new AssertionError("No source or no occupied drop target");
+    List<String> reordered = new ArrayList<>(Arrays.asList("camera", "contacts", "calendar"));
+    int move = FavoriteReorder.dropIndex(reordered.size(), 2, 0);
+    reordered.add(move, reordered.remove(2));
+    if (!FavoriteSlots.replaceVisible(Arrays.asList("camera", "disabled", "contacts", "calendar"), reordered)
+        .equals(Arrays.asList("calendar", "disabled", "camera", "contacts")))
+      throw new AssertionError("Reorder must retain unavailable favorite slots");
+    if (FavoriteReorder.crossedGripSlop(4, 4, 12)
+        || !FavoriteReorder.crossedGripSlop(12, 0, 12)
+        || !FavoriteReorder.crossedGripSlop(0, -12, 12)
+        || !FavoriteReorder.crossedGripSlop(9, 9, 12))
+      throw new AssertionError("Grip movement should be deliberate and work on any grid axis");
+    System.out.println("Favorite reorder: occupied drops, both axes, and unavailable slot retention passed");
   }
 
   private static void check(List<String> pins, int from, int target, boolean after, String expected) {
