@@ -1971,6 +1971,7 @@ public final class MainActivity extends Activity {
         && (page.equals("apps") || page.equals("homeEditor")));
     boolean railOnRight = indexedCatalog && isDrawerRailOnRight();
     kanaRail = null;
+    horizontalAppSelector = null;
     kanaAnchors.clear();
     Configuration windowConfig = getResources().getConfiguration();
     boolean landscapeConsole = fixedHome && phoneLandscape(windowConfig);
@@ -6238,10 +6239,223 @@ public final class MainActivity extends Activity {
     gap(body, 6);
   }
 
+  private static final String HORIZONTAL_DRAWER_PREF = "horizontalLandscapeDrawer";
+  private ComponentName horizontalDrawerApp;
+  private HorizontalAppSelector horizontalAppSelector;
+
+  private void showHorizontalDrawer() {
+    if (!appsLoaded || apps.isEmpty()) {
+      showIndexedApps(false);
+      return;
+    }
+    HorizontalAppSelector selector = new HorizontalAppSelector();
+    horizontalAppSelector = selector;
+    // Reuse the established rail, including its empty-group disabled states and Examine.
+    for (int bucket = 0; bucket < AppDrawerIndex.SECTION_ORDER.size(); bucket++)
+      if (drawerApps.start(bucket) < drawerApps.end(bucket))
+        kanaAnchors.put(AppDrawerIndex.SECTION_ORDER.get(bucket), selector);
+    body.addView(selector, lp(-1, -2));
+    if (kanaRail != null) kanaRail.populate();
+    selector.showApp(selector.current);
+  }
+
+  private final class HorizontalAppSelector extends LinearLayout {
+    private final LinearLayout cards;
+    private final TextView section, back, forward;
+    private final String language = get("language", "ruby");
+    private final DrawerRowStyle names = new DrawerRowStyle(language, false);
+    private final int threshold = ViewConfiguration.get(MainActivity.this).getScaledTouchSlop() * 2;
+    private int current;
+    private float startX, startY;
+    private boolean dragging;
+    private View center;
+
+    HorizontalAppSelector() {
+      super(MainActivity.this);
+      setOrientation(VERTICAL);
+      setPadding(dp(5), dp(4), dp(5), dp(5));
+      setBackground(menuSurface(12));
+      if (horizontalDrawerApp != null) for (int i = 0; i < apps.size(); i++) {
+        if (!horizontalDrawerApp.equals(appAt(i).component)) continue;
+        current = i;
+        break;
+      }
+      section = text("", 13, fg);
+      section.setGravity(Gravity.CENTER);
+      section.setAccessibilityHeading(true);
+      if (Build.VERSION.SDK_INT >= 19)
+        section.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+      addView(section, lp(-1, -2));
+      gap(this, 4);
+      LinearLayout strip = row();
+      strip.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+      strip.setBaselineAligned(false);
+      back = selectorArrow(false);
+      forward = selectorArrow(true);
+      strip.addView(back, lp(48, 48));
+      cards = row();
+      cards.setBaselineAligned(false);
+      cards.setPadding(dp(4), 0, dp(4), 0);
+      strip.addView(cards, new LinearLayout.LayoutParams(0, -2, 1f));
+      strip.addView(forward, lp(48, 48));
+      addView(strip, lp(-1, -2));
+    }
+
+    private TextView selectorArrow(boolean next) {
+      TextView arrow = fitText(next ? "›" : "‹", 24, 18, 1, accent);
+      arrow.setGravity(Gravity.CENTER);
+      arrow.setBackground(controlSurface(utilityPlate(true)));
+      arrow.setContentDescription(next ? "次のアプリ · Next app" : "前のアプリ · Previous app");
+      pressDrawerRow(arrow, () -> move(next ? 1 : -1, false), "navigate", false);
+      return arrow;
+    }
+
+    private AppEntry appAt(int offset) {
+      return apps.get(drawerApps.catalogIndex(offset));
+    }
+
+    void selectSection(String key) {
+      int bucket = AppDrawerIndex.SECTION_ORDER.indexOf(key);
+      if (bucket >= 0 && drawerApps.start(bucket) < drawerApps.end(bucket))
+        showApp(drawerApps.start(bucket));
+    }
+
+    private void move(int direction, boolean restoreFocus) {
+      int next = HorizontalDrawerSelection.step(current, direction, apps.size());
+      if (next < 0 || next == current) return;
+      showApp(next);
+      if (restoreFocus) center.requestFocus();
+    }
+
+    void showApp(int offset) {
+      int bucket = HorizontalDrawerSelection.section(drawerApps, offset);
+      if (bucket < 0) return;
+      current = offset;
+      AppEntry selected = appAt(offset);
+      horizontalDrawerApp = selected.component;
+      String key = AppDrawerIndex.SECTION_ORDER.get(bucket);
+      if (kanaRail != null) kanaRail.highlight(key);
+      String group = key.equals("★") ? "★ システム" : key;
+      String position = (offset - drawerApps.start(bucket) + 1) + " / "
+          + (drawerApps.end(bucket) - drawerApps.start(bucket));
+      section.setText(group + "   " + position);
+      section.setContentDescription((key.equals("★") ? "★ システム · System apps" : key + " · Kana group")
+          + ", " + position);
+      back.setEnabled(offset > 0);
+      forward.setEnabled(offset + 1 < apps.size());
+      back.setAlpha(back.isEnabled() ? 1f : .40f);
+      forward.setAlpha(forward.isEnabled() ? 1f : .40f);
+      cards.removeAllViews();
+      addCard(HorizontalDrawerSelection.neighbor(drawerApps, offset, -1), false);
+      gap(cards, 5);
+      addCard(offset, true);
+      gap(cards, 5);
+      addCard(HorizontalDrawerSelection.neighbor(drawerApps, offset, 1), false);
+    }
+
+    private void addCard(int offset, boolean selected) {
+      LinearLayout.LayoutParams weight = new LinearLayout.LayoutParams(0, -2, selected ? 1.7f : 1f);
+      if (offset < 0) {
+        cards.addView(new Space(MainActivity.this), weight);
+        return;
+      }
+      AppEntry app = appAt(offset);
+      LinearLayout card = col();
+      card.setGravity(Gravity.CENTER);
+      card.setMinimumHeight(dp(selected ? 100 : 83));
+      card.setPadding(dp(5), dp(5), dp(5), dp(5));
+      int tone = appColor(app);
+      card.setBackground(controlSurface(selected
+          ? bowedShell(dp(11), dp(2), hi, lo, blend(accent, tone, .40f))
+          : utilityPlate(false)));
+      View icon = iconKey(app.drawerGlyph, tone, selected ? 24 : 19);
+      colorAppKey(icon, tone, 8);
+      icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+      card.addView(icon, lp(selected ? 38 : 30, selected ? 38 : 30));
+      gap(card, 2);
+      String reading = appReading(app);
+      TextView title = fitText(names.label(app.label, reading), selected ? 16 : 13, 10, 2, fg);
+      title.setGravity(Gravity.CENTER);
+      title.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+      card.addView(title, lp(-1, -2));
+      String guide = EnglishGuide.MODE.equals(language) ? app.drawerEnglishGuide
+          : names.showReading(app.label, reading) ? reading : "";
+      if (!guide.isEmpty()) {
+        TextView support = fitText(guide, 10, 8, 1, muted);
+        support.setGravity(Gravity.CENTER);
+        support.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        card.addView(support, lp(-1, -2));
+      }
+      card.setContentDescription(app.label + (guide.isEmpty() ? "" : " · " + guide)
+          + (selected ? editing ? " · Edit app" : " · Open app" : " · Focus app"));
+      card.setSelected(selected);
+      pressDrawerRow(card, () -> {
+        if (!selected) showApp(offset);
+        else if (editing) editApp(app);
+        else launch(app);
+      }, selected ? "select" : "navigate", false);
+      setExamine(card, v -> { appTitleHelp(card, app); return true; });
+      card.setAccessibilityDelegate(ENGLISH_APP_NAME_ACTION);
+      if (selected) {
+        center = card;
+        card.setOnKeyListener((view, key, event) -> {
+          if (key != android.view.KeyEvent.KEYCODE_DPAD_LEFT
+              && key != android.view.KeyEvent.KEYCODE_DPAD_RIGHT) return false;
+          int direction = key == android.view.KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1;
+          if (HorizontalDrawerSelection.step(current, direction, apps.size()) == current) return false;
+          if (event.getAction() == android.view.KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+            sound("navigate");
+            move(direction, true);
+          }
+          return true;
+        });
+      }
+      cards.addView(card, weight);
+    }
+
+    @Override public boolean onInterceptTouchEvent(MotionEvent e) {
+      int action = e.getActionMasked();
+      if (action == MotionEvent.ACTION_DOWN) {
+        startX = e.getX();
+        startY = e.getY();
+        dragging = false;
+      } else if (action == MotionEvent.ACTION_MOVE && e.getPointerCount() == 1
+          && HorizontalDrawerSelection.horizontalDrag(e.getX() - startX, e.getY() - startY, threshold)) {
+        android.view.accessibility.AccessibilityManager manager =
+            getSystemService(android.view.accessibility.AccessibilityManager.class);
+        if (manager != null && manager.isTouchExplorationEnabled()) return false;
+        dragging = true;
+        getParent().requestDisallowInterceptTouchEvent(true);
+        return true;
+      }
+      return super.onInterceptTouchEvent(e);
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent e) {
+      if (!dragging) return super.onTouchEvent(e);
+      int action = e.getActionMasked();
+      if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP
+          || action == MotionEvent.ACTION_POINTER_DOWN) {
+        float dx = e.getX() - startX, dy = e.getY() - startY;
+        if (action == MotionEvent.ACTION_UP && HorizontalDrawerSelection.horizontalDrag(dx, dy, threshold)) {
+          int direction = dx < 0f ? 1 : -1;
+          if (HorizontalDrawerSelection.step(current, direction, apps.size()) != current) {
+            sound("navigate");
+            move(direction, false);
+          }
+        }
+        dragging = false;
+        getParent().requestDisallowInterceptTouchEvent(false);
+      }
+      return true;
+    }
+  }
+
   private void appsPage() {
     if (festivalLandscapeDrawer(getResources().getConfiguration())) {
       addFestivalDrawerBanner();
-      showIndexedApps(false);
+      if (flag(HORIZONTAL_DRAWER_PREF, false)) showHorizontalDrawer();
+      else showIndexedApps(false);
       return;
     }
     LinearLayout top = row();
@@ -6649,6 +6863,10 @@ public final class MainActivity extends Activity {
   }
 
   private void jumpKanaSection(String key, boolean smooth) {
+    if (horizontalAppSelector != null) {
+      horizontalAppSelector.selectSection(key);
+      return;
+    }
     View anchor = kanaAnchors.get(key);
     if (anchor == null || kanaRail == null || scroll == null) return;
     kanaRail.highlight(key);
@@ -10950,6 +11168,13 @@ public final class MainActivity extends Activity {
               PracticeFlame.SHOW_PREF, false, this::render);
           gap(body, 18);
           drawerRailSettings();
+          gap(body, 10);
+          settingsSwitch(body, "横画面のアプリ選択", "よこがめんのアプリせんたく",
+              "Horizontal app selection", flag(HORIZONTAL_DRAWER_PREF, false),
+              enabled -> put(HORIZONTAL_DRAWER_PREF, enabled));
+          body.addView(settingsCaption("横画面のアプリを左右に選べます。",
+              "Select apps side to side in landscape. Portrait and Saved Words stay the same.",
+              13, muted), lp(-1, -2));
           break;
         case 1: appearanceSettings(); break;
         case 2: languageSettings(); break;
