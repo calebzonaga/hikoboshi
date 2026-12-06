@@ -72,10 +72,11 @@ print("Installed disposable QA app",flush=True)
 sh("mkdir -p "+G)
 run("mkdir -p cache/official-update shared_prefs files")
 put(old,"files/qa-official-installed.apk")
+sh("cmd connectivity airplane-mode enable")
 sh("svc wifi disable")
-sh("svc data disable")
+assert sh("settings get global airplane_mode_on")=="1"
 assert sh("settings get global wifi_on")=="0"
-assert sh("settings get global mobile_data") in ("0","null")
+print("Guest airplane mode on; Wi-Fi off",flush=True)
 a("logcat","-b","crash","-c")
 
 with tempfile.TemporaryDirectory() as temp:
