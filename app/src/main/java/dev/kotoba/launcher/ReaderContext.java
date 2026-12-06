@@ -53,6 +53,11 @@ final class ReaderContext {
     }
   }
 
+  /** Plain text lookup never uses hidden hints from a previously rendered ruby passage. */
+  static List<int[]> visibleRubyHints(boolean rubyVisible, List<int[]> cached) {
+    return rubyVisible ? cached : List.of();
+  }
+
   /** First span whose end touches or follows offset. Reader spans are ordered and disjoint. */
   static int firstEndingAtOrAfter(List<int[]> spans, int offset) {
     int low = 0, high = spans.size();

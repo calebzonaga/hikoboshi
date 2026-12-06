@@ -62,6 +62,19 @@ final class ReaderContextTest {
     var after = ReaderContext.tapRanges(split, 4, breaks, java.util.List.of());
     check(after.stream().allMatch(r -> r.start >= 4 && r.start <= 4 && r.end > 4)
         && after.get(0).end == 7, "all ranges contain the hit and no range crosses punctuation");
+    String joined = "はに";
+    int[] tokens = {0, 1, 2};
+    java.util.List<int[]> cachedRuby = java.util.List.of(new int[] {0, 2});
+    var plainBefore = ReaderContext.tapRanges(joined, 0, tokens,
+        ReaderContext.visibleRubyHints(false, java.util.List.of()));
+    var showing = ReaderContext.tapRanges(joined, 0, tokens,
+        ReaderContext.visibleRubyHints(true, cachedRuby));
+    var plainAfter = ReaderContext.tapRanges(joined, 0, tokens,
+        ReaderContext.visibleRubyHints(false, cachedRuby));
+    check(plainBefore.get(0).combined && !showing.get(0).combined && plainAfter.get(0).combined
+        && plainBefore.size() == plainAfter.size()
+        && ReaderContext.visibleRubyHints(true, cachedRuby) == cachedRuby,
+        "turning ruby off restores plain ranking without losing the cached annotated hints");
     var whitespace = ReaderContext.tapRanges("日本 語", 2, new int[] {0, 2, 3, 4}, java.util.List.of());
     check(whitespace.isEmpty(), "white space never looks up the adjacent word");
     Lexicon.Word homophone = new Lexicon.Word("埴", "はに", "clay", "");

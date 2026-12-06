@@ -5401,8 +5401,11 @@ public final class MainActivity extends Activity {
           @Override public boolean onDown(MotionEvent event) { return true; }
           @Override public boolean onSingleTapUp(MotionEvent event) {
             if (passage.hasSelection()) return false;
-            int at = readerTappedOffset(passage, spans, event.getX(), event.getY());
-            readerTap(passage, status, source, spans, at);
+            // The annotated passage is cached, but hidden ruby must not affect a
+            // plain tap's candidate ranking after the user turns it off.
+            List<int[]> shownHints = ReaderContext.visibleRubyHints(readerFurigana, spans);
+            int at = readerTappedOffset(passage, shownHints, event.getX(), event.getY());
+            readerTap(passage, status, source, shownHints, at);
             return false;
           }
         });
@@ -8437,12 +8440,15 @@ public final class MainActivity extends Activity {
     if (mediaEqualizer == null) return;
     boolean playing = playing(playbackState);
     boolean show = flag(MEDIA_VISUALIZER, true) && (playing || paused(playbackState));
+    mediaEqualizer.setPlayback(show, playing,
+        show && active && screenInteractive && !betaSheetCoversDock() && motion());
+  }
+
+  private boolean betaSheetCoversDock() {
     FrameLayout sheet = betaLayer;
-    boolean covered = sheet != null && Color.alpha(bg) == 255
+    return sheet != null && Color.alpha(bg) == 255
         && BetaPlayerSheetMotion.coversDock(betaClosing, betaTransition != null,
             sheet.getAlpha(), sheet.getTranslationY());
-    mediaEqualizer.setPlayback(show, playing,
-        show && active && screenInteractive && !covered && motion());
   }
 
   private void updateMediaWave() {
@@ -8451,7 +8457,7 @@ public final class MainActivity extends Activity {
     boolean enabled = flag(MEDIA_WAVE, false) && duration() > 0 && (seek.isEnabled() || showingTrack);
     // A paused track still has visuals. The native seek target and progress clock are separate.
     seek.setWaveState(enabled, enabled && active && screenInteractive && showingTrack && motion());
-    seek.setLiveWaveform(flag(MEDIA_LIVE_WAVE, false), currentWaveform());
+    syncDockWaveformSamples();
     seek.setInteractionActive(seeking);
   }
 
@@ -8815,8 +8821,14 @@ public final class MainActivity extends Activity {
     return isBetaLocal() ? localWaveSamples : liveWaveSamples;
   }
 
-  private void renderWaveformSamples() {
+  private void syncDockWaveformSamples() {
     if (seek != null) seek.setLiveWaveform(flag(MEDIA_LIVE_WAVE, false), currentWaveform());
+  }
+
+  private void renderWaveformSamples() {
+    // A fully covered dock need not copy every PCM frame. Keep the latest
+    // upstream frame for the visible player and for the first frame on dismissal.
+    if (!betaSheetCoversDock()) syncDockWaveformSamples();
     updateBetaWaveform();
   }
 
@@ -9150,11 +9162,13 @@ public final class MainActivity extends Activity {
     if (animate && (betaTransition != null || betaLayer.getAlpha() > 0f)) {
       // The dock is visible again as soon as the departing sheet starts moving.
       updateMediaVisualizer();
+      syncDockWaveformSamples();
       animateBetaPlayer(true);
     } else removeBetaLayer();
   }
 
   private void removeBetaLayer() {
+    boolean hadPlayerLayer = betaLayer != null;
     android.animation.ValueAnimator animator = betaTransition;
     betaTransition = null;
     if (animator != null) animator.cancel();
@@ -9168,6 +9182,7 @@ public final class MainActivity extends Activity {
     betaClosing = false;
     syncPlayerTrainMotion();
     updateMediaVisualizer();
+    if (hadPlayerLayer) syncDockWaveformSamples();
   }
 
   private void seekBetaPlayerBy(long deltaMs) {

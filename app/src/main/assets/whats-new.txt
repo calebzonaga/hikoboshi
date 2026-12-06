@@ -1,3 +1,4 @@
-0.2.41
+0.2.42
 
-• Reader can now look up the dictionary form of common Japanese past-negative verbs, such as 食べなかった → 食べる and 読まなかった → 読む, without changing the original passage.
+• Reader lookups work the same way before and after you turn furigana off.
+• The Home media dock skips waveform redraws while the full player covers it and catches up when you return.
