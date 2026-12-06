@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.hikoboshi.eqfixture">
+  <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
+  <instrumentation android:name=".EqRunner" android:targetPackage="dev.kotoba.launcher.next"/>
+  <application android:label="Hikoboshi test tone" android:debuggable="true">
+    <activity android:name=".GrantTone" android:exported="true"/>
+    <provider android:name=".ToneProvider" android:authorities="dev.hikoboshi.eqfixture.tone" android:exported="true" android:grantUriPermissions="true"/>
+  </application>
+</manifest>

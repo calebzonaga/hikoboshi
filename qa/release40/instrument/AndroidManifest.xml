@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="qa.hikoboshi.backup40">
+  <application android:label="Disposable Hikoboshi backups">
+    <activity android:name=".GrantFixtures" android:exported="true"/>
+    <provider android:name=".Fixtures" android:authorities="qa.hikoboshi.backup40.fixtures"
+              android:exported="true" android:grantUriPermissions="true" android:process=":fixtures"/>
+  </application>
+  <instrumentation android:name=".BackupTest" android:targetPackage="dev.kotoba.launcher.next"/>
+</manifest>
