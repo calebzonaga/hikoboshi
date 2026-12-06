@@ -350,7 +350,7 @@ final class LauncherDialog implements DialogInterface {
     // Match the bowed Favorites tiles while preserving button bounds and primary emphasis.
     ConsoleShellDrawable buttonPlate = ConsoleShellDrawable.bowed(dp(10),
         dp(primary ? 1.5f : 1.4f), top, bottom, primary ? accent : edge)
-        .pixelEdges(spec.typeface != null);
+        .pixelControl(spec.typeface != null, spec.activity.getResources().getDisplayMetrics().density);
     if (spec.neonOutline) buttonPlate.neonOutline(accent, primary ? .58f : .32f);
     view.setBackground(new RippleDrawable(ColorStateList.valueOf((accent & 0x00ffffff) | 0x48000000),
         buttonPlate, null));

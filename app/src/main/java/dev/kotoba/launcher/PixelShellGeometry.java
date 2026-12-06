@@ -9,10 +9,15 @@ final class PixelShellGeometry {
   private PixelShellGeometry() {}
 
   static final class ContourKey {
-    private final int shape, left, top, right, bottom, radius;
+    private final int shape, left, top, right, bottom, radius, grid;
 
     ContourKey(int shape, float left, float top, float right, float bottom, float radius) {
+      this(shape, left, top, right, bottom, radius, 1);
+    }
+
+    ContourKey(int shape, float left, float top, float right, float bottom, float radius, int grid) {
       this.shape = shape;
+      this.grid = grid;
       this.left = Float.floatToIntBits(left);
       this.top = Float.floatToIntBits(top);
       this.right = Float.floatToIntBits(right);
@@ -23,7 +28,7 @@ final class PixelShellGeometry {
     @Override public boolean equals(Object other) {
       if (!(other instanceof ContourKey)) return false;
       ContourKey k = (ContourKey) other;
-      return shape == k.shape && left == k.left && top == k.top && right == k.right
+      return shape == k.shape && grid == k.grid && left == k.left && top == k.top && right == k.right
           && bottom == k.bottom && radius == k.radius;
     }
 
@@ -32,7 +37,7 @@ final class PixelShellGeometry {
       hash = hash * 31 + top;
       hash = hash * 31 + right;
       hash = hash * 31 + bottom;
-      return hash * 31 + radius;
+      return (hash * 31 + radius) * 31 + grid;
     }
   }
 
@@ -50,22 +55,33 @@ final class PixelShellGeometry {
     }
   }
 
+  static int controlGrid(float cornerPx, int nominalGrid) {
+    // Keep a readable stair even on miniature controls, rather than collapsing
+    // a short corner into a single block or changing the external dimensions.
+    return Math.max(1, Math.min(nominalGrid, (int) (cornerPx * .5f)));
+  }
+
   /** Receives a single closed smooth contour as Path.approximate() triples. */
   static void trace(float[] points, float left, float top, float right, float bottom,
       Point move, Point line) {
-    float x = snap(points[1], left, right), y = snap(points[2], top, bottom);
+    trace(points, left, top, right, bottom, 1, move, line);
+  }
+
+  static void trace(float[] points, float left, float top, float right, float bottom,
+      int grid, Point move, Point line) {
+    float x = snap(points[1], left, right, grid), y = snap(points[2], top, bottom, grid);
     move.at(x, y);
     for (int i = 4; i + 1 < points.length; i += 3) {
-      float nextX = snap(points[i], left, right), nextY = snap(points[i + 1], top, bottom);
+      float nextX = snap(points[i], left, right, grid), nextY = snap(points[i + 1], top, bottom, grid);
       float dx = nextX - x, dy = nextY - y;
       if (dx != 0 && dy != 0) {
         // Subdivide only diagonals; long flat sides still use one segment.
         boolean alongX = Math.abs(dx) >= Math.abs(dy);
-        int steps = (int) Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)));
+        int steps = (int) Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / grid);
         float priorX = x, priorY = y;
         for (int j = 1; j <= steps; j++) {
-          float atX = snap(x + dx * j / steps, left, right);
-          float atY = snap(y + dy * j / steps, top, bottom);
+          float atX = snap(x + dx * j / steps, left, right, grid);
+          float atY = snap(y + dy * j / steps, top, bottom, grid);
           if (atX != priorX && atY != priorY) {
             // Mirror the corner order on opposite sides of the silhouette.
             if (alongX == (dx * dy > 0)) line.at(atX, priorY);
@@ -81,10 +97,16 @@ final class PixelShellGeometry {
     }
   }
 
-  private static float snap(float value, float low, float high) {
+  private static float snap(float value, float low, float high, int grid) {
     // Keep the original flat edges, including fractional bevel insets.
     if (value <= low) return low;
     if (value >= high) return high;
-    return Math.min(high, low + Math.round(value - low));
+    if (grid == 1) return Math.min(high, low + Math.round(value - low));
+    // Anchor stairs to the nearer edge. Opposite corners then retain the same
+    // block widths even when the measured button width isn't a grid multiple.
+    float midpoint = low + (high - low) * .5f;
+    if (value > midpoint)
+      return Math.max(midpoint, high - Math.round((high - value) / grid) * grid);
+    return Math.min(midpoint, low + Math.round((value - low) / grid) * grid);
   }
 }

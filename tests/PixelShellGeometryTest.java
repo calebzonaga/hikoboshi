@@ -23,8 +23,29 @@ public final class PixelShellGeometryTest {
         "inner fractional bounds retained");
     List<float[]> flat = stepped(0, 0, 780, 360, 0, 0, 780, 0, 780, 360, 0, 360, 0, 0);
     check(flat.size() == 5, "large rectangles add no points");
+    strongerControlCorners();
     repeatedGeometry();
     System.out.println("Pixel shell geometry: stepped corners, flat edges, and fractional bounds passed.");
+  }
+
+  private static void strongerControlCorners() {
+    check(PixelShellGeometry.controlGrid(2.9f, 8) == 1, "tiny corners keep fine steps");
+    check(PixelShellGeometry.controlGrid(18f, 6) == 6, "regular buttons use the design grid");
+    List<float[]> coarse = gridStepped(0, 0, 101, 43, 5, 15, 0, 86, 0,
+        101, 15, 101, 28, 86, 43, 15, 43, 0, 28, 0, 15, 15, 0);
+    check(coarse.size() <= 32 && coarse.get(0)[0] == 15 && coarse.get(1)[0] == 86,
+        "three pronounced steps and intact flat edge");
+    for (int i = 2; i <= 7; i++) {
+      float[] next = coarse.get(i), previous = coarse.get(i - 1);
+      check(Math.abs(next[0] - previous[0]) + Math.abs(next[1] - previous[1]) == 5,
+          "coarse stair tread has design-grid length");
+    }
+    for (float[] point : coarse)
+      check(coarse.stream().anyMatch(mirror -> mirror[0] == 101 - point[0] && mirror[1] == point[1]),
+          "odd measured width still has mirrored ends");
+    PixelShellGeometry.ContourKey fine = new PixelShellGeometry.ContourKey(0, 0, 0, 101, 43, 15);
+    PixelShellGeometry.ContourKey bold = new PixelShellGeometry.ContourKey(0, 0, 0, 101, 43, 15, 5);
+    check(!fine.equals(bold), "fine card and coarse button contour cache entries are distinct");
   }
 
   private static void repeatedGeometry() {
@@ -53,6 +74,10 @@ public final class PixelShellGeometryTest {
   }
 
   private static List<float[]> stepped(float l, float t, float r, float b, float... points) {
+    return gridStepped(l, t, r, b, 1, points);
+  }
+
+  private static List<float[]> gridStepped(float l, float t, float r, float b, int grid, float... points) {
     float[] approx = new float[points.length / 2 * 3];
     for (int i = 0; i < points.length / 2; i++) {
       approx[3 * i + 1] = points[2 * i];
@@ -67,7 +92,7 @@ public final class PixelShellGeometryTest {
       }
       path.add(new float[] {x, y});
     };
-    PixelShellGeometry.trace(approx, l, t, r, b, sink, sink);
+    PixelShellGeometry.trace(approx, l, t, r, b, grid, sink, sink);
     return path;
   }
 

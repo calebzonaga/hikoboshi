@@ -136,6 +136,13 @@ public final class MainActivity extends Activity {
   private final BroadcastReceiver screenPower = new BroadcastReceiver() {
     @Override public void onReceive(Context context, Intent intent) {
       if (!active) return;
+      if (Intent.ACTION_BATTERY_CHANGED.equals(intent.getAction())) {
+        int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+        int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 0);
+        int percent = level >= 0 && scale > 0 ? (int) (100L * level / scale) : -1;
+        if (percent != cachedBattery) dirtyDeviceIndicators();
+        return;
+      }
       boolean next = Intent.ACTION_SCREEN_ON.equals(intent.getAction());
       if (next == screenInteractive) return;
       screenInteractive = next;
@@ -186,7 +193,7 @@ public final class MainActivity extends Activity {
   private ScrollView scroll;
   private KanaRail kanaRail;
   private final Map<String, View> kanaAnchors = new LinkedHashMap<>();
-  private TextView date, weekday, season, dayPart, status, mediaTitle, mediaSub, practiceFlame;
+  private TextView date, weekday, season, dayPart, mediaTitle, mediaSub, practiceFlame;
   private GreetingTickerView greet;
   private SegmentClockView clock;
   private TextView notchWifi, notchBattery;
@@ -209,15 +216,15 @@ public final class MainActivity extends Activity {
   private final ConnectivityManager.NetworkCallback statusNetworkCallback =
       new ConnectivityManager.NetworkCallback() {
         @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
-          connectionIndicators.schedule();
+          dirtyDeviceIndicators();
         }
 
         @Override public void onLost(Network network) {
-          connectionIndicators.schedule();
+          dirtyDeviceIndicators();
         }
       };
-  private HandheldBatteryDrawable headerBatteryIcon, notchBatteryIcon;
-  private long lastIndicatorRead = -1;
+  private HandheldBatteryDrawable notchBatteryIcon;
+  private boolean deviceIndicatorsDirty = true;
   private int cachedBattery = -1, cachedWifiBars = WifiBadgeSignal.UNKNOWN;
   private TextView indicatorsRenderedFor;
   private int displayedBattery = -1, displayedWifiBars = WifiBadgeSignal.UNKNOWN;
@@ -508,6 +515,7 @@ public final class MainActivity extends Activity {
       if (screenReceiverRegistered) return;
       IntentFilter screen = new IntentFilter(Intent.ACTION_SCREEN_ON);
       screen.addAction(Intent.ACTION_SCREEN_OFF);
+      screen.addAction(Intent.ACTION_BATTERY_CHANGED);
       if (Build.VERSION.SDK_INT >= 33)
         registerReceiver(screenPower, screen, Context.RECEIVER_NOT_EXPORTED);
       else registerReceiver(screenPower, screen);
@@ -525,6 +533,7 @@ public final class MainActivity extends Activity {
         }
       }
     });
+    deviceIndicatorsDirty = true;
     connectionIndicators.refreshNow();
     updateHomeWeather();
     renderAppCatalogIfNeeded();
@@ -1135,14 +1144,17 @@ public final class MainActivity extends Activity {
   private LandscapeHomeInsets landscapeHomeInsets;
 
   private void attachInsets(View content, View playbackDock) {
-    final boolean useDisplayCutout = content == root && phoneLandscape(getResources().getConfiguration());
+    Configuration config = getResources().getConfiguration();
+    final boolean hasStatusOverlay = content == root && notchWifi != null;
+    final boolean useDisplayCutout = content == root && (phoneLandscape(config)
+        || hasStatusOverlay && config.orientation == Configuration.ORIENTATION_LANDSCAPE);
     LandscapeHomeInsets local = useDisplayCutout ? landscapeHomeInsets : null;
     if (local != null && playbackDock != null)
       local.add(playbackDock, LandscapeHomeInsets.LEFT | LandscapeHomeInsets.RIGHT);
-    final WindowInsets[] lastInsets = useDisplayCutout ? new WindowInsets[1] : null;
+    final WindowInsets[] lastInsets = useDisplayCutout || hasStatusOverlay ? new WindowInsets[1] : null;
     final int[] screen = useDisplayCutout ? new int[2] : null;
     final android.graphics.Point displaySize = useDisplayCutout ? new android.graphics.Point() : null;
-    if (useDisplayCutout) {
+    if (lastInsets != null) {
       // Initial window insets can arrive before this viewport has screen bounds.
       content.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
         if (lastInsets[0] != null && (l != oldL || r != oldR || local != null && (t != oldT || b != oldB)))
@@ -1189,7 +1201,7 @@ public final class MainActivity extends Activity {
     DisplayCutout physical = null;
     int realWidth = 0;
     if (screen != null && view == root && view.getWidth() > 0
-        && phoneLandscape(getResources().getConfiguration())) {
+        && getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE) {
       android.view.Display display = view.getDisplay();
       physical = display == null ? null : display.getCutout();
       if (display != null && (local != null || physical != null
@@ -1212,7 +1224,9 @@ public final class MainActivity extends Activity {
         }
       }
     }
-    int safeTop = top + dp(3);
+    int indicatorReserve = view == root && notchWifi != null && notchBattery != null
+        ? placeNotchIndicators(view, cutout, physical, left, top, right) : top;
+    int safeTop = indicatorReserve + dp(3);
     if (view.getPaddingLeft() != left || view.getPaddingTop() != safeTop
         || view.getPaddingRight() != right || view.getPaddingBottom() != bottom)
       view.setPadding(left, safeTop, right, bottom);
@@ -1220,8 +1234,6 @@ public final class MainActivity extends Activity {
         || betaLayer.getPaddingTop() != safeTop || betaLayer.getPaddingRight() != right
         || betaLayer.getPaddingBottom() != bottom))
       betaLayer.setPadding(left, safeTop, right, bottom);
-    if (view == root && notchWifi != null && notchBattery != null)
-      placeNotchIndicators(view, cutout, left, top, right);
     if (playbackDock != null) {
       int visibility = keyboard ? View.GONE : View.VISIBLE;
       if (playbackDock.getVisibility() != visibility) playbackDock.setVisibility(visibility);
@@ -1229,49 +1241,51 @@ public final class MainActivity extends Activity {
     if (local != null) local.setGeometry(physical, realWidth, insets);
   }
 
-  private void placeNotchIndicators(View content, DisplayCutout cutout, int left, int top, int right) {
+  private int placeNotchIndicators(View content, DisplayCutout cutout, DisplayCutout physical,
+      int left, int top, int right) {
     int width = content.getWidth();
     if (width <= 0) width = getWindow().getDecorView().getWidth();
     if (width <= 0) width = getResources().getDisplayMetrics().widthPixels;
-    android.graphics.Rect camera = null;
-    if (cutout != null && top >= dp(17)) {
-      for (android.graphics.Rect rect : cutout.getBoundingRects()) {
-        if (rect.top <= 1 && rect.bottom > 0 && rect.bottom <= top
-            && rect.left - left >= dp(78) && width - rect.right - right >= dp(78)) {
-          camera = rect;
-          break;
-        }
-      }
+    boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+    List<StatusIndicatorPlacement.Opening> openings = new ArrayList<>();
+    if (cutout != null && top > 0) {
+      for (android.graphics.Rect rect : cutout.getBoundingRects())
+        if (rect.top <= 1 && rect.bottom > 0 && rect.bottom <= top)
+          openings.add(new StatusIndicatorPlacement.Opening(rect.left, rect.right));
     }
-    if (camera == null) {
-      notchWifi.setVisibility(View.GONE);
-      notchBattery.setVisibility(View.GONE);
-      if (status != null) status.setVisibility(View.VISIBLE);
-      return;
-    }
-    int margin = dp(10);
-    placeNotchIndicator(notchWifi, top, left + margin, width - camera.left + margin);
-    placeNotchIndicator(notchBattery, top, camera.right + margin, right + margin);
-    notchWifi.setVisibility(View.VISIBLE);
-    notchBattery.setVisibility(View.VISIBLE);
-    if (status != null) status.setVisibility(View.INVISIBLE);
+    DisplayCutout camera = physical != null ? physical : cutout;
+    StatusIndicatorPlacement.Placement placement = StatusIndicatorPlacement.place(width, left, top, right,
+        landscape, camera == null ? 0 : camera.getSafeInsetLeft(),
+        camera == null ? 0 : camera.getSafeInsetRight(), openings,
+        dp(56), dp(66), dp(18), dp(10), dp(8), dp(78), dp(17));
+    placeNotchIndicator(notchWifi, placement.wifiWidth, placement.height, placement.wifiX, placement.y);
+    placeNotchIndicator(notchBattery, placement.batteryWidth, placement.height,
+        placement.batteryX, placement.y);
+    return placement.reserveTop;
   }
 
-  private void placeNotchIndicator(View indicator, int height, int left, int right) {
+  private void placeNotchIndicator(View indicator, int width, int height, int left, int top) {
     FrameLayout.LayoutParams existing = (FrameLayout.LayoutParams) indicator.getLayoutParams();
-    if (!ConfigurationRenderPolicy.notchChanged(existing.width, existing.height, existing.gravity,
-        existing.leftMargin, existing.rightMargin, -1, height, Gravity.TOP, left, right)) return;
-    // Keep the same params object and request a layout only when the geometry changes.
-    existing.width = -1;
-    existing.height = height;
-    existing.gravity = Gravity.TOP;
-    existing.leftMargin = left;
-    existing.rightMargin = right;
-    indicator.setLayoutParams(existing);
+    if (existing.width != width || existing.height != height || existing.leftMargin != left
+        || existing.topMargin != top) {
+      existing.width = width;
+      existing.height = height;
+      existing.leftMargin = left;
+      existing.topMargin = top;
+      indicator.setLayoutParams(existing);
+    }
+    int visibility = width > 0 ? View.VISIBLE : View.GONE;
+    if (indicator.getVisibility() != visibility) indicator.setVisibility(visibility);
   }
 
   private TextView newNotchIndicator(int gravity) {
     TextView view = text("", 11, muted);
+    // Like the gauge glyphs, these status readouts stay compact at large font scales.
+    // Both still expose their unabridged spoken descriptions and Examine actions.
+    view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 11);
+    view.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+    view.setIncludeFontPadding(false);
+    view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
     view.setSingleLine();
     view.setEllipsize(TextUtils.TruncateAt.END);
     view.setGravity(gravity | Gravity.CENTER_VERTICAL);
@@ -1382,7 +1396,8 @@ public final class MainActivity extends Activity {
   }
 
   private ConsoleShellDrawable bowedShell(float radius, float bevel, int upper, int lower, int rim) {
-    return ConsoleShellDrawable.bowed(radius, bevel, upper, lower, rim).pixelEdges(pixelStyle());
+    return ConsoleShellDrawable.bowed(radius, bevel, upper, lower, rim)
+        .pixelControl(pixelStyle(), getResources().getDisplayMetrics().density);
   }
 
   private ConsoleShellDrawable recessShell(float radius, float bevel, int upper, int lower, int rim) {
@@ -1391,7 +1406,8 @@ public final class MainActivity extends Activity {
 
   private ConsoleShellDrawable iconShell(float radius, float bevel, AppIconPalette.Face colors,
       int halo, boolean light) {
-    return ConsoleShellDrawable.bowedIcon(radius, bevel, colors, halo, light).pixelEdges(pixelStyle());
+    return ConsoleShellDrawable.bowedIcon(radius, bevel, colors, halo, light)
+        .pixelControl(pixelStyle(), getResources().getDisplayMetrics().density);
   }
 
   private ConsoleShellDrawable menuShell(float radius, float bevel, int upper, int lower, int rim) {
@@ -1885,7 +1901,7 @@ public final class MainActivity extends Activity {
         && MainPageSwipe.isMainPage(oldPage) && MainPageSwipe.isMainPage(page)
         && dock != null && navigation != null && dock.getParent() instanceof ViewGroup
         && priorBackground == bg && priorAccent == accent && priorTypeface == uiTypeface;
-    date = weekday = season = dayPart = status = dailyLabel = practiceFlame = null;
+    date = weekday = season = dayPart = dailyLabel = practiceFlame = null;
     if (greet != null) greet.setAmbientActive(false);
     greet = null;
     dailySavedMark = null;
@@ -1901,7 +1917,7 @@ public final class MainActivity extends Activity {
     indicatorsRenderedFor = null;
     weatherMarker = localWeather = tokyoWeather = null;
     notchWifi = notchBattery = null;
-    headerBatteryIcon = notchBatteryIcon = null;
+    notchBatteryIcon = null;
     expandedTitle = expandedArtist = expandedGlyph = null;
     expandedArt = null;
     if (!reuseDock) {
@@ -2096,17 +2112,17 @@ public final class MainActivity extends Activity {
       updateDockSelection();
     } else buildDock();
     View windowContent = root;
-    if (fixedHome) {
+    if (!expanding && MainPageSwipe.isMainPage(page)) {
       FrameLayout surface = new FrameLayout(this);
-      surface.setBackgroundColor(bg);
+      if (fixedHome) surface.setBackgroundColor(bg);
       surface.addView(root, new FrameLayout.LayoutParams(-1, -1));
       notchWifi = newNotchIndicator(Gravity.END);
       notchBattery = newNotchIndicator(Gravity.START);
       notchBatteryIcon = batteryIcon();
       notchBattery.setCompoundDrawablePadding(dp(4));
       notchBattery.setCompoundDrawablesRelativeWithIntrinsicBounds(notchBatteryIcon, null, null, null);
-      surface.addView(notchWifi, new FrameLayout.LayoutParams(-1, 0, Gravity.TOP));
-      surface.addView(notchBattery, new FrameLayout.LayoutParams(-1, 0, Gravity.TOP));
+      surface.addView(notchWifi, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
+      surface.addView(notchBattery, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
       windowContent = surface;
     }
     attachInsets(root, dock);
@@ -2137,6 +2153,7 @@ public final class MainActivity extends Activity {
     else if (y > 0 && current != null) current.post(() -> {
       if (current == scroll) current.scrollTo(0, y);
     });
+    updateDeviceIndicators();
     updateClock();
     syncMinuteTick();
     if (!reuseDock) updateMedia();
@@ -2496,15 +2513,6 @@ public final class MainActivity extends Activity {
       }
     });
     top.addView(brand, lp(-2, -1));
-    gap(top, 8);
-    status = text("", 10, muted);
-    status.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-    status.setSingleLine();
-    headerBatteryIcon = batteryIcon();
-    status.setCompoundDrawablePadding(dp(4));
-    status.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, headerBatteryIcon, null);
-    status.setEllipsize(TextUtils.TruncateAt.END);
-    top.addView(status, new LinearLayout.LayoutParams(0, -1, 1));
     return top;
   }
 
@@ -4357,7 +4365,6 @@ public final class MainActivity extends Activity {
           ? englishGuideText(greeting, GreetingEnglish.translate(greeting), muted)
           : annotate(greeting));
     }
-    updateDeviceIndicators();
     updateHomeWeather();
   }
 
@@ -4497,36 +4504,39 @@ public final class MainActivity extends Activity {
   }
 
   private boolean deviceIndicatorsCanRefresh() {
-    return active && screenInteractive && !degraded;
+    return active && screenInteractive && !degraded && notchWifi != null && notchBattery != null;
+  }
+
+  private void dirtyDeviceIndicators() {
+    deviceIndicatorsDirty = true;
+    connectionIndicators.schedule();
   }
 
   private void refreshDeviceIndicatorsNow() {
-    lastIndicatorRead = -1;
+    deviceIndicatorsDirty = true;
     updateDeviceIndicators();
   }
 
   private void updateDeviceIndicators() {
-    if (status == null) return;
+    if (!deviceIndicatorsCanRefresh()) return;
     optionalStartup("Device indicators", () -> {
-      long now = SystemClock.elapsedRealtime();
-      if (lastIndicatorRead < 0 || now - lastIndicatorRead >= 15_000L) {
+      if (deviceIndicatorsDirty) {
         BatteryManager bm = getSystemService(BatteryManager.class);
         cachedBattery = bm == null ? -1 : bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
         cachedWifiBars = readWifiBadge();
-        lastIndicatorRead = now;
+        deviceIndicatorsDirty = false;
       }
       int actual = cachedBattery, wifiBars = cachedWifiBars;
       boolean capMode = flag(BatteryDisplayScale.PREF, false);
-      if (indicatorsRenderedFor == status && actual == displayedBattery
+      if (indicatorsRenderedFor == notchWifi && actual == displayedBattery
           && capMode == displayedBattery80Mode && wifiBars == displayedWifiBars) return;
-      indicatorsRenderedFor = status;
+      indicatorsRenderedFor = notchWifi;
       displayedBattery = actual;
       displayedBattery80Mode = capMode;
       displayedWifiBars = wifiBars;
       int level = BatteryDisplayScale.displayedPercent(actual, capMode);
       String battery = level == BatteryDisplayScale.UNKNOWN ? "" : level + "%";
       String batteryDescription = BatteryDisplayScale.description(actual, capMode);
-      if (headerBatteryIcon != null) headerBatteryIcon.setBatteryPercent(level);
       if (notchBatteryIcon != null) notchBatteryIcon.setBatteryPercent(level);
       String wifiDescription = WifiBadgeSignal.description(wifiBars);
       String wifiHeading = WifiBadgeSignal.label(wifiBars);
@@ -4542,11 +4552,6 @@ public final class MainActivity extends Activity {
         notchBattery.setContentDescription(batteryDescription);
         explainLabel(notchBattery, "電池", "でんち", batteryDescription);
       }
-      SpannableStringBuilder summary = new SpannableStringBuilder().append(wifiBadge(wifiBars));
-      if (!battery.isEmpty()) summary.append("   ").append(battery);
-      status.setText(summary);
-      status.setContentDescription(wifiDescription + " · " + batteryDescription);
-      explainLabel(status, wifiHeading, wifiReading, wifiDescription + "\n" + batteryDescription);
     });
   }
 

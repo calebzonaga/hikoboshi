@@ -2,36 +2,29 @@ package dev.kotoba.launcher;
 
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
-import android.graphics.LinearGradient;
-import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
-import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.LayerDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
+import android.view.ViewTreeObserver;
 import java.util.ArrayList;
 import java.util.Random;
 
-/** Gives one occupied Favorites tile a soft, occasional console-style reflection. */
+/** Gives one visible Favorites tile a soft, occasional CRT scanline flutter. */
 final class FavoritesShine {
-  private static final long MIN_REST_MS = 9000L;
-  private static final int EXTRA_REST_MS = 7001;
-  private static final long SWEEP_MS = 760L;
-
   private final Handler handler = new Handler(Looper.getMainLooper());
   private final Random random = new Random();
   private final ArrayList<Entry> entries = new ArrayList<>();
-  private final Matrix shaderMatrix = new Matrix();
-  private final float[] transform = {1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f};
-  private final Paint sheen = new Paint(Paint.ANTI_ALIAS_FLAG);
-  private final LinearGradient gradient = new LinearGradient(0f, 0f, 1f, 0f,
-      new int[] {0x00F5FFFF, 0x0CD8F6FF, 0x25FFFFFF, 0x0BECFAFF, 0x00F5FFFF},
-      new float[] {0f, .3f, .51f, .69f, 1f}, Shader.TileMode.CLAMP);
+  private final Paint scan = new Paint();
+  private final Rect visible = new Rect();
+  private final ViewTreeObserver.OnGlobalLayoutListener laidOut = this::onViewportChanged;
+  private final ViewTreeObserver.OnScrollChangedListener scrolled = this::onViewportChanged;
+  private ViewTreeObserver viewport;
   private final Runnable nextSweep = this::beginSweep;
   private final Runnable nextFrame = this::animateSweep;
   private boolean enabled;
@@ -39,10 +32,6 @@ final class FavoritesShine {
   private long startedAt;
   private Entry active;
   private Object lastIdentity;
-
-  FavoritesShine() {
-    sheen.setShader(gradient);
-  }
 
   void register(View tile, ConsoleShellDrawable face) {
     register(tile, face, null);
@@ -55,12 +44,14 @@ final class FavoritesShine {
     entries.add(entry);
     tile.setBackground(entry.background);
     tile.addOnAttachStateChangeListener(entry);
+    observeViewport(tile);
     queueSweep();
   }
 
   /** Prior to replacing the tray, release its targets and any pending work. */
   void reset() {
     stop();
+    stopObserving();
     for (Entry entry : entries) {
       entry.tile.removeOnAttachStateChangeListener(entry);
       if (entry.tile.getBackground() == entry.background) entry.tile.setBackground(entry.face);
@@ -73,8 +64,48 @@ final class FavoritesShine {
   /** The caller supplies the effective motion preference and Home/window visibility. */
   void setEnabled(boolean value) {
     enabled = value;
-    if (value) queueSweep();
-    else stop();
+    if (value) {
+      for (Entry entry : entries) {
+        if (entry.tile.isAttachedToWindow()) {
+          observeViewport(entry.tile);
+          break;
+        }
+      }
+      queueSweep();
+    } else {
+      stop();
+      stopObserving();
+    }
+  }
+
+  private void observeViewport(View tile) {
+    if (!enabled || !tile.isAttachedToWindow()) return;
+    ViewTreeObserver observer = tile.getViewTreeObserver();
+    if (!observer.isAlive() || observer == viewport) return;
+    stopObserving();
+    viewport = observer;
+    viewport.addOnGlobalLayoutListener(laidOut);
+    viewport.addOnScrollChangedListener(scrolled);
+  }
+
+  private void stopObserving() {
+    if (viewport != null && viewport.isAlive()) {
+      viewport.removeOnGlobalLayoutListener(laidOut);
+      viewport.removeOnScrollChangedListener(scrolled);
+    }
+    viewport = null;
+  }
+
+  private void onViewportChanged() {
+    if (!enabled) return;
+    if (active != null && !isUsable(active)) clearSweep();
+    for (Entry entry : entries) {
+      if (isUsable(entry)) {
+        queueSweep();
+        return;
+      }
+    }
+    stop();
   }
 
   private void stop() {
@@ -86,7 +117,7 @@ final class FavoritesShine {
   private void clearSweep() {
     handler.removeCallbacks(nextFrame);
     if (active != null) {
-      active.overlay.setPosition(-1f);
+      active.overlay.setStep(-1);
       active = null;
     }
   }
@@ -96,7 +127,7 @@ final class FavoritesShine {
     for (Entry entry : entries) {
       if (!isUsable(entry)) continue;
       waiting = true;
-      handler.postDelayed(nextSweep, MIN_REST_MS + random.nextInt(EXTRA_REST_MS));
+      handler.postDelayed(nextSweep, FavoriteCrtTiming.rest(random.nextInt(FavoriteCrtTiming.REST_CHOICES)));
       return;
     }
   }
@@ -127,40 +158,43 @@ final class FavoritesShine {
     if (active == null) return;
     long now = SystemClock.uptimeMillis();
     long elapsed = now - startedAt;
-    if (!enabled || !isUsable(active) || active.tile.isPressed()
-        || elapsed >= SWEEP_MS) {
+    int step = FavoriteCrtTiming.step(elapsed);
+    if (!enabled || !isUsable(active) || active.tile.isPressed() || step < 0) {
       clearSweep();
       queueSweep();
       return;
     }
-    active.overlay.setPosition(elapsed / (float) SWEEP_MS);
-    handler.postDelayed(nextFrame, AmbientCadence.delayUntilNextFrame(now, 2));
+    active.overlay.setStep(step);
+    handler.postDelayed(nextFrame, FavoriteCrtTiming.next(elapsed));
   }
 
-  private static boolean isUsable(Entry entry) {
+  private boolean isUsable(Entry entry) {
     View tile = entry.tile;
     return tile.isAttachedToWindow() && tile.isShown()
         && tile.getWindowVisibility() == View.VISIBLE && tile.getAlpha() > 0f
-        && tile.getBackground() == entry.background;
+        && tile.getBackground() == entry.background && tile.getLocalVisibleRect(visible)
+        && !visible.isEmpty();
   }
 
   private final class Entry implements View.OnAttachStateChangeListener {
     final View tile;
     final ConsoleShellDrawable face;
     final Object identity;
-    final Polish overlay;
+    final Scanlines overlay;
     final LayerDrawable background;
 
     Entry(View tile, ConsoleShellDrawable face, Object identity) {
       this.tile = tile;
       this.face = face;
       this.identity = identity;
-      overlay = new Polish(face);
+      int pixel = Math.max(1, Math.round(tile.getResources().getDisplayMetrics().density * .7f));
+      overlay = new Scanlines(face, pixel);
       background = new LayerDrawable(new Drawable[] {face, overlay});
       background.setPaddingMode(LayerDrawable.PADDING_MODE_STACK);
     }
 
     @Override public void onViewAttachedToWindow(View ignored) {
+      observeViewport(tile);
       queueSweep();
     }
 
@@ -178,39 +212,38 @@ final class FavoritesShine {
     }
   }
 
-  private final class Polish extends Drawable {
+  private final class Scanlines extends Drawable {
     private final ConsoleShellDrawable face;
-    private float position = -1f;
+    private final int pixel;
+    private int step = -1;
     private int alpha = 255;
     private ColorFilter filter;
 
-    Polish(ConsoleShellDrawable face) {
+    Scanlines(ConsoleShellDrawable face, int pixel) {
       this.face = face;
+      this.pixel = pixel;
     }
 
-    void setPosition(float value) {
-      if (position == value) return;
-      position = value;
+    void setStep(int value) {
+      if (step == value) return;
+      step = value;
       invalidateSelf();
     }
 
     @Override public void draw(Canvas canvas) {
       Rect b = getBounds();
-      if (position < 0f || alpha == 0 || b.isEmpty()) return;
-      float breadth = Math.min(b.width() * .34f, b.height() * .67f);
-      float lean = b.height() * .44f;
-      float span = b.width() + breadth + lean;
-      // The stripe tilts into the sweep; its entire gradient has zero alpha at both
-      // ends, so it can enter and leave without an edge flash.
-      transform[0] = breadth;
-      transform[1] = -.44f;
-      transform[2] = b.left - breadth + span * position + .44f * b.top;
-      shaderMatrix.setValues(transform);
-      gradient.setLocalMatrix(shaderMatrix);
-      sheen.setAlpha(alpha);
-      sheen.setColorFilter(filter);
+      if (step < 0 || alpha == 0 || b.isEmpty()) return;
+      int y = b.top + Math.round(b.height() * (.24f + .50f * step / (FavoriteCrtTiming.STEPS - 1)));
       int save = canvas.save();
-      if (face.clipToFace(canvas)) canvas.drawRect(b, sheen);
+      if (face.clipToFace(canvas)) {
+        scan.setColorFilter(filter);
+        scan.setColor((FavoriteCrtTiming.dark(step) * alpha / 255) << 24);
+        canvas.drawRect(b.left, y - 4 * pixel, b.right, y - 3 * pixel, scan);
+        canvas.drawRect(b.left, y - 2 * pixel, b.right, y - pixel, scan);
+        canvas.drawRect(b.left, y + 2 * pixel, b.right, y + 3 * pixel, scan);
+        scan.setColor(((FavoriteCrtTiming.light(step) * alpha / 255) << 24) | 0x00D0F3FF);
+        canvas.drawRect(b.left, y, b.right, y + pixel, scan);
+      }
       canvas.restoreToCount(save);
     }
 

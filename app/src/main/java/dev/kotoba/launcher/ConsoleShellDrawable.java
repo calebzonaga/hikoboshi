@@ -47,6 +47,7 @@ final class ConsoleShellDrawable extends Drawable {
   private final Path outer = new Path(), inner = new Path();
   private boolean ready, hasBevel, pixelEdges;
   private Path smoothOuter, transparentRim;
+  private int controlPixelGrid = 1;
   private int alpha = 255;
 
   static ConsoleShellDrawable bowed(float radiusPx, float bevelPx, int top, int bottom, int edge) {
@@ -85,6 +86,17 @@ final class ConsoleShellDrawable extends Drawable {
       invalidateSelf();
     }
     return this;
+  }
+
+  ConsoleShellDrawable pixelControl(boolean enabled, float density) {
+    int grid = enabled ? Math.max(1, Math.round(2.5f * density)) : 1;
+    boolean rebuild = ready && pixelEdges == enabled && controlPixelGrid != grid;
+    controlPixelGrid = grid;
+    if (rebuild) {
+      onBoundsChange(getBounds());
+      invalidateSelf();
+    }
+    return pixelEdges(enabled);
   }
 
   /** Layer translucent strokes like the playback wave, with no blur or animation layer. */
@@ -141,6 +153,9 @@ final class ConsoleShellDrawable extends Drawable {
     center.inset(inset, inset);
     createShape(outer, shell, cornerPx);
     createShape(inner, center, Math.max(0f, cornerPx - inset * .55f));
+    // Different bevel insets can snap to different coarse columns. Intersect
+    // once per size to prevent a face corner from painting outside its shell.
+    if (controlPixelGrid > 1 && hasBevel) inner.op(outer, Path.Op.INTERSECT);
     if (recessed && hasBevel && topColor == Color.TRANSPARENT && bottomColor == Color.TRANSPARENT) {
       if (transparentRim == null) transparentRim = new Path();
       transparentRim.rewind();
@@ -220,8 +235,9 @@ final class ConsoleShellDrawable extends Drawable {
       if (path == outer) smoothOuter = outer;
       return;
     }
+    int grid = PixelShellGeometry.controlGrid(effectiveCorner, controlPixelGrid);
     PixelShellGeometry.ContourKey key = new PixelShellGeometry.ContourKey(
-        shape.ordinal(), r.left, r.top, r.right, r.bottom, effectiveCorner);
+        shape.ordinal(), r.left, r.top, r.right, r.bottom, effectiveCorner, grid);
     CachedContour cached;
     synchronized (PIXEL_CONTOURS) {
       cached = PIXEL_CONTOURS.get(key);
@@ -229,7 +245,7 @@ final class ConsoleShellDrawable extends Drawable {
     if (cached == null) {
       Path smooth = new Path(), stepped = new Path();
       createSmoothShape(smooth, r, effectiveCorner);
-      PixelShellGeometry.trace(smooth.approximate(.20f), r.left, r.top, r.right, r.bottom,
+      PixelShellGeometry.trace(smooth.approximate(.20f), r.left, r.top, r.right, r.bottom, grid,
           stepped::moveTo, stepped::lineTo);
       stepped.close();
       cached = new CachedContour(smooth, stepped);
