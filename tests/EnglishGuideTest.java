@@ -30,6 +30,17 @@ final class EnglishGuideTest {
     expect("新版", "完了。", "");
     expect(null, "Settings", "");
     expect("未知のラベル", null, "");
+    check("CRTフィルター · CRT filter".equals(
+        EnglishGuide.rowDescription("CRTフィルター", "CRTフィルター · CRT filter", "", true)),
+        "Settings switch reads the visible English guide once");
+    check("ダーク · Dark · 選択中".equals(
+        EnglishGuide.rowDescription("ダーク", "ダーク · Dark", " · 選択中", true)),
+        "Settings choice preserves selected status after the guide");
+    check("ダーク · 選択中".equals(
+        EnglishGuide.rowDescription("ダーク", "ダーク · Dark", " · 選択中", false)),
+        "Other language modes preserve the original announcement");
+    check("不明".equals(EnglishGuide.rowDescription("不明", null, "", true)),
+        "Missing caption falls back to the Japanese title");
     System.out.println("EnglishGuideTest passed");
   }
 

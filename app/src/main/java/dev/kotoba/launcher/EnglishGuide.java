@@ -159,6 +159,14 @@ final class EnglishGuide {
     return fallback;
   }
 
+  /** Reuse the same combined label as the visual caption; let the control own its status. */
+  static String rowDescription(String japanese, CharSequence captionedLabel, String suffix,
+      boolean useEnglishGuides) {
+    CharSequence label = useEnglishGuides && captionedLabel != null && captionedLabel.length() > 0
+        ? captionedLabel : japanese;
+    return label.toString() + suffix;
+  }
+
   private static String labelKey(String label) {
     return LEADING_MARKS.matcher(Normalizer.normalize(label, Normalizer.Form.NFKC).trim())
         .replaceFirst("").trim();

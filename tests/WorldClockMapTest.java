@@ -2,6 +2,7 @@ package dev.kotoba.launcher;
 
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.List;
 
 public final class WorldClockMapTest {
   public static void main(String[] args) {
@@ -17,6 +18,23 @@ public final class WorldClockMapTest {
     check(WorldClockMap.nearestPin(WorldClockMap.pinX(HomeWeather.City.TOKYO) + .2,
         WorldClockMap.pinY(HomeWeather.City.TOKYO), .4) == HomeWeather.City.TOKYO,
         "Tap near a valid pin previews that city");
+
+    double scale = 2.6; // 234 dp map interior on a narrow window.
+    List<HomeWeather.City> europe = WorldClockMap.nearbyPins(
+        WorldClockMap.pinX(HomeWeather.City.LONDON), WorldClockMap.pinY(HomeWeather.City.LONDON),
+        17 / scale, 7 / scale);
+    check(europe.get(0) == HomeWeather.City.LONDON && europe.contains(HomeWeather.City.PARIS),
+        "Crowded Europe pins present real closest city choices");
+    check(!europe.contains(HomeWeather.City.CAIRO), "Do not group unrelated pins");
+    for (HomeWeather.City direct : List.of(HomeWeather.City.TOKYO, HomeWeather.City.PERTH))
+      check(WorldClockMap.nearbyPins(WorldClockMap.pinX(direct), WorldClockMap.pinY(direct),
+          17 / scale, 7 / scale).equals(List.of(direct)), "Direct pin stays a one-step preview");
+    check(WorldClockMap.nearbyPins(WorldClockMap.pinX(HomeWeather.City.TOKYO),
+        WorldClockMap.pinY(HomeWeather.City.TOKYO), 9, 8).equals(List.of(HomeWeather.City.TOKYO)),
+        "Even on a very tight map, a centered Tokyo tap previews Tokyo directly");
+    check(WorldClockMap.nearbyPins(12, 23, 3, 2).isEmpty(), "Ocean has no arbitrary alternatives");
+    check(WorldClockMap.nearbyPins(25, 10, 100, 100).size() == 4,
+        "Only show a short chooser even under extreme overlap");
 
     int[] runs = WorldClockMap.landRuns();
     check(java.util.Arrays.hashCode(runs) == 1950620974, "scanline optimization keeps the exact coastline pixels");

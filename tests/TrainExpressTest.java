@@ -7,7 +7,26 @@ final class TrainExpressTest {
     motion();
     gestures();
     streaks();
+    accessibleSpeed();
     System.out.println("Train Express preserves phase and distinguishes taps, drags, holds and cancels.");
+  }
+
+
+  private static void accessibleSpeed() {
+    check(TrainSpeedAction.nextExpress(false, false), "Normal switches to Express");
+    check(!TrainSpeedAction.nextExpress(true, false), "Express switches to normal");
+    check(TrainSpeedAction.nextExpress(false, true) && TrainSpeedAction.nextExpress(true, true),
+        "Speed action from static always shows Express");
+    check(TrainSpeedAction.label(false, false).contains("Switch to Express speed (2×)"),
+        "Normal names the next action");
+    check(TrainSpeedAction.label(true, false).contains("Return to normal speed (1×)"),
+        "Express names the next action");
+    check(TrainSpeedAction.label(false, true).contains("Show train at Express speed (2×)"),
+        "Static discloses that the action wakes the scenery");
+    check(TrainSpeedAction.description(false, false).contains("normal speed (1×)")
+        && TrainSpeedAction.description(true, false).contains("Express train (2×)")
+        && TrainSpeedAction.description(true, true).contains("TV static."),
+        "Accessibility description discloses the current mode");
   }
 
   private static void motion() {

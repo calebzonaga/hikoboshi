@@ -6,6 +6,7 @@ import android.graphics.Paint;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import java.util.List;
 import java.util.function.Consumer;
 
 /** Pixel silhouette and city-pin previews; the adjacent real city list is the keyboard/a11y route. */
@@ -15,15 +16,16 @@ final class WorldClockPixelView extends View {
   private final int[] landRuns = WorldClockMap.landRuns();
   private final float[] pinX = new float[WorldClockMap.PINS.length];
   private final float[] pinY = new float[WorldClockMap.PINS.length];
-  private final Consumer<HomeWeather.City> preview;
-  private final float hitRadius;
+  private final Consumer<List<HomeWeather.City>> preview;
+  private final float hitRadius, crowdRadius;
   private final int slop;
-  private HomeWeather.City selected, clicked;
+  private HomeWeather.City selected;
+  private List<HomeWeather.City> clicked;
   private float left, top, scale, downX, downY;
   private boolean tracking;
 
   WorldClockPixelView(Context context, int ocean, int land, int grid, int normalPin,
-      int selectedPin, Consumer<HomeWeather.City> preview) {
+      int selectedPin, Consumer<List<HomeWeather.City>> preview) {
     super(context);
     this.ocean = ocean;
     this.land = land;
@@ -32,6 +34,7 @@ final class WorldClockPixelView extends View {
     this.selectedPin = selectedPin;
     this.preview = preview;
     hitRadius = 17f * getResources().getDisplayMetrics().density;
+    crowdRadius = 7f * getResources().getDisplayMetrics().density;
     slop = ViewConfiguration.get(context).getScaledTouchSlop();
     // Closely packed pins are optional shortcuts. Every target has a real labeled list button.
     setClickable(true);
@@ -117,9 +120,12 @@ final class WorldClockPixelView extends View {
         return true;
       case MotionEvent.ACTION_UP:
         if (tracking && !outsideSlop(event)) {
-          clicked = WorldClockMap.nearestPin((event.getX() - left) / scale,
-              (event.getY() - top) / scale, hitRadius / scale);
-          if (clicked != null) performClick();
+          List<HomeWeather.City> pins = WorldClockMap.nearbyPins((event.getX() - left) / scale,
+              (event.getY() - top) / scale, hitRadius / scale, crowdRadius / scale);
+          if (!pins.isEmpty()) {
+            clicked = pins;
+            performClick();
+          }
         }
         tracking = false;
         return true;
@@ -134,10 +140,10 @@ final class WorldClockPixelView extends View {
 
   @Override public boolean performClick() {
     boolean handled = super.performClick();
-    HomeWeather.City pin = clicked;
+    List<HomeWeather.City> pins = clicked;
     clicked = null;
-    if (pin == null) return handled;
-    preview.accept(pin);
+    if (pins == null || pins.isEmpty()) return handled;
+    preview.accept(pins);
     return true;
   }
 }

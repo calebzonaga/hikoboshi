@@ -1,7 +1,11 @@
 package dev.kotoba.launcher;
 
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
 
 /** Offline map geometry and preview-only selections. The map does not define time-zone borders. */
 final class WorldClockMap {
@@ -104,6 +108,33 @@ final class WorldClockMap {
       }
     }
     return nearest;
+  }
+
+  /** Disambiguate physically crowded pins, not all of the map points inside the broad hit area. */
+  static List<HomeWeather.City> nearbyPins(double x, double y, double hitRadius, double crowdRadius) {
+    HomeWeather.City nearest = nearestPin(x, y, hitRadius);
+    if (nearest == null) return Collections.emptyList();
+    if (!(crowdRadius > 0.0)) return Collections.singletonList(nearest);
+    double primaryX = pinX(nearest), primaryY = pinY(nearest);
+    // Tokyo is the map's designated comparison pin; preserve a centered tap on it.
+    if (nearest == HomeWeather.City.TOKYO && distanceSquared(x, y, nearest) <= .5 * .5)
+      return Collections.singletonList(nearest);
+    List<HomeWeather.City> choices = new ArrayList<>(4);
+    choices.add(nearest);
+    for (HomeWeather.City city : PINS) {
+      if (city != nearest
+          && distanceSquared(primaryX, primaryY, city) <= crowdRadius * crowdRadius
+          && distanceSquared(x, y, city) <= hitRadius * hitRadius) choices.add(city);
+    }
+    if (choices.size() == 1) return choices;
+    choices.sort(Comparator.comparingDouble((HomeWeather.City city) -> distanceSquared(x, y, city))
+        .thenComparing(city -> city.english));
+    return choices.size() <= 4 ? choices : choices.subList(0, 4);
+  }
+
+  private static double distanceSquared(double x, double y, HomeWeather.City city) {
+    double dx = x - pinX(city), dy = y - pinY(city);
+    return dx * dx + dy * dy;
   }
 
   static final class Selection {

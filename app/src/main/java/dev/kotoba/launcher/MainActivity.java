@@ -1787,7 +1787,7 @@ public final class MainActivity extends Activity {
     class Preview {
       WorldClockMap.Selection selection =
           new WorldClockMap.Selection(savedHomeCity(), flag("tokyo", false));
-      TextView home, tokyo, clock;
+      TextView home, tokyo, clock, cityList;
       WorldClockPixelView map;
 
       void update(WorldClockMap.Selection next) {
@@ -1820,14 +1820,18 @@ public final class MainActivity extends Activity {
     sources.addView(preview.tokyo, stack ? lp(-1, -2) : new LinearLayout.LayoutParams(0, -2, 1));
     panel.addView(sources, lp(-1, -2));
     gap(panel, 8);
-    panel.addView(text("Tap near a square to preview its city, or choose from the city list. Nothing changes until you apply.", 13, fg),
+    panel.addView(text("Tap a pin or choose from the city list. Apply to save.", 13, fg),
         lp(-1, -2));
     gap(panel, 6);
 
     int ocean = oledBlack ? Color.BLACK : well;
     preview.map = new WorldClockPixelView(this, ocean, blend(ocean, muted, .52f),
         blend(ocean, muted, .22f), readableSecondary(accent, ocean, well), fg,
-        city -> performWithFeedback("select", () -> preview.update(preview.selection.pin(city))));
+        cities -> performWithFeedback("select", () -> {
+          if (cities.size() == 1) preview.update(preview.selection.pin(cities.get(0)));
+          else showNearbyWorldClockCities(preview.cityList, cities,
+              city -> preview.update(preview.selection.pin(city)));
+        }));
     panel.addView(preview.map, lp(-1, 144));
     preview.clock = text("", 15, fg);
     preview.clock.setPadding(dp(10), dp(7), dp(10), dp(7));
@@ -1837,6 +1841,7 @@ public final class MainActivity extends Activity {
     gap(panel, 8);
     TextView list = button("都市一覧", "としいちらん", "Choose a city from the list.",
         null);
+    preview.cityList = list;
     list.setText("都市一覧 · Choose from city list");
     list.setContentDescription("都市一覧 · Choose from city list");
     list.setOnClickListener(v -> performWithFeedback("select",
@@ -1857,6 +1862,19 @@ public final class MainActivity extends Activity {
           prefsEdit.apply();
           render();
         }), "世界時計 · World clock");
+  }
+
+  private void showNearbyWorldClockCities(View opener, List<HomeWeather.City> cities,
+      java.util.function.Consumer<HomeWeather.City> preview) {
+    CharSequence[] names = new CharSequence[cities.size()];
+    for (int i = 0; i < cities.size(); i++) {
+      HomeWeather.City city = cities.get(i);
+      names[i] = city.japanese + " · " + city.english + "\n" + city.zone.getId();
+    }
+    showConsole(dialogBuilder().allowNested().returnFocusTo(opener)
+        .setMessage("These pins are close together. Choose a city to preview its clock.")
+        .setItems(names, (dialog, which) -> preview.accept(cities.get(which)))
+        .setNegativeButton("戻る · Cancel", null), "近くの都市 · Nearby cities");
   }
 
   private void updateWorldClockSource(TextView button, String label, boolean selected) {
@@ -3170,20 +3188,42 @@ public final class MainActivity extends Activity {
       showTrainStation(opener, train);
       return true;
     });
-    trainCard.setAccessibilityDelegate(examineAction("駅で列車を選ぶ · Choose a train at the station"));
-    trainCard.setOnTouchListener(new TrainCardTouch(trainCard, examineTouch,
-        () -> performWithFeedback("select", () -> {
-          boolean wasStatic = flag(TRAIN_STATIC, false);
-          trainExpress = wasStatic || !trainExpress;
-          train.setExpress(trainExpress);
-          if (wasStatic) {
-            put(TRAIN_STATIC, false);
-            train.setStaticMode(false);
-          }
-          describeTrainCard(trainCard, false);
-          if (trainExpress) train.playExpressStreaks();
-        }), () -> active && screenInteractive && dailyTrain == train
-            && !LauncherDialog.isShowing(this)));
+    java.util.function.BooleanSupplier trainAvailable = () ->
+        active && screenInteractive && dailyTrain == train && !LauncherDialog.isShowing(this);
+    Runnable changeSpeed = () -> performWithFeedback("select", () -> {
+      boolean wasStatic = flag(TRAIN_STATIC, false);
+      trainExpress = TrainSpeedAction.nextExpress(trainExpress, wasStatic);
+      train.setExpress(trainExpress);
+      if (wasStatic) {
+        put(TRAIN_STATIC, false);
+        train.setStaticMode(false);
+      }
+      describeTrainCard(trainCard, false);
+      if (trainExpress) train.playExpressStreaks();
+    });
+    trainCard.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+      @Override public void onInitializeAccessibilityNodeInfo(
+          View host, android.view.accessibility.AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfo(host, info);
+        if (!host.isEnabled()) return;
+        info.removeAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK);
+        info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+            android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK,
+            "駅で列車を選ぶ · Choose a train at the station"));
+        info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+            R.id.train_speed_action, TrainSpeedAction.label(trainExpress, flag(TRAIN_STATIC, false))));
+      }
+
+      @Override public boolean performAccessibilityAction(View host, int action, Bundle arguments) {
+        if (action != R.id.train_speed_action)
+          return super.performAccessibilityAction(host, action, arguments);
+        if (host != trainCard || !host.isEnabled() || !host.isAttachedToWindow()
+            || !host.isShown() || !host.hasWindowFocus() || !trainAvailable.getAsBoolean()) return false;
+        changeSpeed.run();
+        return true;
+      }
+    });
+    trainCard.setOnTouchListener(new TrainCardTouch(trainCard, examineTouch, changeSpeed, trainAvailable));
     split.addView(trainCard, new LinearLayout.LayoutParams(0, -1, 1f));
     parent.addView(split, lp(-1, cardHeight));
   }
@@ -3191,10 +3231,7 @@ public final class MainActivity extends Activity {
   private void describeTrainCard(View card, boolean staticMode) {
     card.setSelected(staticMode);
     TrainRoster.Choice choice = TrainRoster.read(get(TrainRoster.PREF, ""));
-    String scenery = staticMode
-        ? "テレビの砂嵐 · TV static. Tap to show the train."
-        : trainExpress ? "特急列車 · Express train. Tap to show TV static."
-            : "列車 · Train scenery. Tap to show TV static.";
+    String scenery = TrainSpeedAction.description(trainExpress, staticMode);
     card.setContentDescription(scenery
         + (choice == TrainRoster.Choice.AUTO ? "" : " " + choice.title + " · " + choice.english + ".")
         + " Hold to open the train station.");
@@ -8495,14 +8532,17 @@ public final class MainActivity extends Activity {
                       if (fallback)
                         wordResults.addView(glossText("オフライン辞書を読み込めませんでした。", "オフラインじしょをよみこめませんでした。", "The offline dictionary couldn’t be loaded.", 14, muted));
                       if (result.isEmpty() && !fallback) {
-                        addSearchStatus(wordResults, "辞書に一致する言葉はありません。",
-                            "じしょにいっちすることばはありません。", "No matching dictionary entries.");
-                        if (!response.suggestions.isEmpty())
+                        if (!response.suggestions.isEmpty()) {
+                          // Start with a useful next action, not two competing empty-state announcements.
                           addDictionarySpellingSuggestions(wordResults, e, q, response.suggestions);
-                        else if (dictionaryPage)
-                          addSearchStatus(wordResults, "別の表記や、かな・英語で検索してください。",
-                              "べつのひょうきや、かな・えいごでけんさくしてください。",
-                              "Try another spelling, kana, or English.");
+                        } else {
+                          addSearchStatus(wordResults, "辞書に一致する言葉はありません。",
+                              "じしょにいっちすることばはありません。", "No matching dictionary entries.");
+                          if (dictionaryPage)
+                            addSearchStatus(wordResults, "別の表記や、かな・英語で検索してください。",
+                                "べつのひょうきや、かな・えいごでけんさくしてください。",
+                                "Try another spelling, kana, or English.");
+                        }
                       }
                       if (!result.isEmpty() && !dictionaryPage) {
                         gap(wordResults, 12);
@@ -9665,13 +9705,15 @@ public final class MainActivity extends Activity {
     line.setBackground(controlSurface(plate));
     line.setPadding(dp(12), dp(8), dp(12), dp(8));
     if (page.equals("settings")) line.setMinimumHeight(dp(54));
-    line.addView(label(k, r, 16, ink, readingInk, meaning), new LinearLayout.LayoutParams(0, -2, 1));
+    LinearLayout words = label(k, r, 16, ink, readingInk, meaning);
+    line.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
     TextView check = text(checked ? "●" : "○", 18, markerColor);
     check.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
     line.addView(check, lp(24, 32));
     line.setContentDescription(k + (checked ? " · 選択中" : ""));
     press(line, run, "select", k, r, meaning);
     if (page.equals("settings")) {
+      setSettingsRowSpokenLabel(line, words, k, checked ? " · 選択中" : "");
       line.setSelected(checked);
       inspectSetting(line, k, r, meaning);
     }
@@ -9697,7 +9739,8 @@ public final class MainActivity extends Activity {
     LinearLayout line = row();
     line.setMinimumHeight(dp(56));
     line.setPaddingRelative(dp(11), dp(5), dp(3), dp(5));
-    line.addView(label(k, r, 16, meaning), new LinearLayout.LayoutParams(0, -2, 1));
+    LinearLayout words = label(k, r, 16, meaning);
+    line.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
     Switch sw = new Switch(this);
     sw.setHapticFeedbackEnabled(false);
     applyUiTypeface(sw);
@@ -9712,7 +9755,7 @@ public final class MainActivity extends Activity {
     inspectSetting(line, k, r, meaning);
     inspectSetting(sw, k, r, meaning);
     if (page.equals("settings")) {
-      line.setContentDescription(k);
+      setSettingsRowSpokenLabel(line, words, k, "");
       line.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
       sw.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
       // One TalkBack stop reports the action, state, and Examine help for the whole row.
@@ -9729,6 +9772,17 @@ public final class MainActivity extends Activity {
     line.addView(sw, lp(65, 48));
     p.addView(line, lp(-1, -2));
     return line;
+  }
+
+  private void setSettingsRowSpokenLabel(View row, View words, String japanese, String suffix) {
+    // Reuse the visible label's gloss rather than generating a second independent translation.
+    boolean english = englishGuides();
+    row.setContentDescription(EnglishGuide.rowDescription(japanese, words.getContentDescription(),
+        suffix, english));
+    if (english) {
+      row.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+      words.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+    }
   }
 
   private void updateAmbientMotion() {

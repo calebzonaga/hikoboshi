@@ -15,7 +15,7 @@ javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
 java -cp "$OUT" dev.kotoba.launcher.UpdateCacheTest
 
 javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
-  app/src/main/java/dev/kotoba/launcher/{TrainMotionClock,TrainTapGesture,TrainExpressStreaks}.java \
+  app/src/main/java/dev/kotoba/launcher/{TrainMotionClock,TrainTapGesture,TrainSpeedAction,TrainExpressStreaks}.java \
   tests/TrainExpressTest.java
 java -cp "$OUT" dev.kotoba.launcher.TrainExpressTest
 
