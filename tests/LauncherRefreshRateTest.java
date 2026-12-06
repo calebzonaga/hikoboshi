@@ -13,21 +13,28 @@ public final class LauncherRefreshRateTest {
     check(60f, LauncherRefreshRate.includeMode(60, 1080, 2340, 1080, 2160, 90),
         "also match height");
     long first = LauncherRefreshRate.extendInput(100);
-    if (!LauncherRefreshRate.requestFast(true, true, false, 100, first)
-        || !LauncherRefreshRate.requestFast(true, true, false, first - 1, first)
-        || LauncherRefreshRate.requestFast(true, true, false, first, first)
-        || LauncherRefreshRate.requestFast(true, false, false, 100, first)
-        || LauncherRefreshRate.requestFast(false, true, false, 100, first)
-        || LauncherRefreshRate.requestFast(true, true, false, 100, 0))
+    if (!LauncherRefreshRate.requestFast(true, true, 100, first)
+        || !LauncherRefreshRate.requestFast(true, true, first - 1, first)
+        || LauncherRefreshRate.requestFast(true, true, first, first)
+        || LauncherRefreshRate.requestFast(true, false, 100, first)
+        || LauncherRefreshRate.requestFast(false, true, 100, first)
+        || LauncherRefreshRate.requestFast(true, true, 100, 0))
       throw new AssertionError("Expected fast mode only during focused input and its tail");
     long next = LauncherRefreshRate.extendInput(first - 1);
     if (LauncherRefreshRate.remaining(first, next) != LauncherRefreshRate.INPUT_GRACE_MS - 1
         || LauncherRefreshRate.remaining(next + 1, next) != 0)
       throw new AssertionError("Continuous input didn't extend the same lease");
-    if (!LauncherRefreshRate.requestFast(true, false, true, next + 1, next)
-        || LauncherRefreshRate.requestFast(false, true, true, 100, first))
-      throw new AssertionError("Visible motion needs a steady refresh preference, never off screen");
-    System.out.println("18 launcher refresh rate, motion and passive-idle checks passed");
+    int idleFastRequests = 0;
+    for (long elapsed = 0; elapsed < 60_000; elapsed += 33) {
+      if (LauncherRefreshRate.requestFast(true, true, next + elapsed, next))
+        idleFastRequests++;
+    }
+    if (idleFastRequests != 0) throw new AssertionError("Ambient frames retained fast mode");
+    long resumed = LauncherRefreshRate.extendInput(next + 60_000);
+    if (!LauncherRefreshRate.requestFast(true, true, next + 60_000, resumed)
+        || LauncherRefreshRate.requestFast(false, true, next + 60_000, resumed))
+      throw new AssertionError("First input didn't rearm, or nonvisible window retained the request");
+    System.out.println("1,819 passive-ambient evaluations: 0 fast requests; input prearms supported rates");
   }
 
   private static float rate(float... modes) {

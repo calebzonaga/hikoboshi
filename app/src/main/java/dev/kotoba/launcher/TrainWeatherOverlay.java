@@ -16,6 +16,7 @@ final class TrainWeatherOverlay {
   private final Path marks = new Path(), highlights = new Path();
   private HomeWeather.Condition condition = HomeWeather.Condition.UNAVAILABLE;
   private int cachedWidth = -1;
+  private boolean skyReady, skyOvercast;
   private int rasterKey = -1;
   private Bitmap raster;
 
@@ -38,6 +39,7 @@ final class TrainWeatherOverlay {
 
   void draw(Canvas canvas, int width, boolean night, boolean oled) {
     if (width <= 0 || condition == HomeWeather.Condition.CLEAR
+        || condition == HomeWeather.Condition.CLOUDY
         || condition == HomeWeather.Condition.UNAVAILABLE) return;
     if (width > MAX_RASTER_WIDTH) {
       drawArt(canvas, width, night, oled);
@@ -58,20 +60,60 @@ final class TrainWeatherOverlay {
     canvas.drawBitmap(raster, 0, 0, stamp);
   }
 
-  private void drawArt(Canvas canvas, int width, boolean night, boolean oled) {
-    if (width != cachedWidth) layout(width);
+  /** Paint one moving sky bank before the landscape; precipitation remains in the foreground. */
+  void drawSky(Canvas canvas, int width, int offset, boolean night, boolean oled) {
     boolean fog = condition == HomeWeather.Condition.FOG;
     boolean storm = condition == HomeWeather.Condition.THUNDER;
-    // Dull the clear-sky art underneath without changing the landscape, clock or OLED bezel.
-    if (!oled) {
+    boolean overcast = !fog && condition != HomeWeather.Condition.CLEAR
+        && condition != HomeWeather.Condition.UNAVAILABLE;
+    if (!skyReady || overcast != skyOvercast) layoutSky(overcast);
+    if (!oled && (fog || overcast)) {
       ink.setColor(night ? (storm ? 0xba101d2a : 0x70131c28)
           : (storm ? 0xcc394b60 : fog ? 0xa0bec7c4 : 0xa66a7d8e));
       canvas.drawRect(0, 0, width, fog ? 23 : 15, ink);
     }
-    ink.setColor(night || oled ? 0xb2475a6a : 0xc3697b88);
-    canvas.drawPath(cloudsShade, ink);
-    ink.setColor(night || oled ? 0x9e718595 : 0xc6c2cdd2);
-    canvas.drawPath(clouds, ink);
+    int shade = night || oled ? 0xb2475a6a : 0xc3697b88;
+    int face = overcast ? (night || oled ? 0xca8196a8 : 0xe2c2cdd2)
+        : oled ? 0xff7894a1 : night ? 0xff627d92 : 0xffecf2eb;
+    int save = canvas.save();
+    canvas.translate(-offset, 0);
+    for (int tile = -offset; tile < width; tile += TrainCloudMotion.PERIOD) {
+      if (overcast) {
+        ink.setColor(shade);
+        canvas.drawPath(cloudsShade, ink);
+      }
+      ink.setColor(face);
+      canvas.drawPath(clouds, ink);
+      canvas.translate(TrainCloudMotion.PERIOD, 0);
+    }
+    canvas.restoreToCount(save);
+  }
+
+  private void layoutSky(boolean overcast) {
+    skyReady = true;
+    skyOvercast = overcast;
+    clouds.rewind();
+    cloudsShade.rewind();
+    if (overcast) {
+      for (int i = 0; i < TrainCloudMotion.WEATHER_COUNT; i++) {
+        int x = TrainCloudMotion.weatherX(i), y = TrainCloudMotion.weatherY(i);
+        rect(cloudsShade, x, y + 3, x + 22, y + 7);
+        rect(clouds, x + 2, y + 2, x + 19, y + 5);
+        rect(clouds, x + 6, y, x + 15, y + 3);
+      }
+    } else {
+      for (int i = 0; i < TrainCloudMotion.CLEAR_COUNT; i++) {
+        int x = TrainCloudMotion.clearX(i), y = TrainCloudMotion.clearY(i);
+        rect(clouds, x, y + 2, x + 16, y + 5);
+        rect(clouds, x + 3, y + 1, x + 13, y + 3);
+        rect(clouds, x + 6, y, x + 10, y + 2);
+      }
+    }
+  }
+
+  private void drawArt(Canvas canvas, int width, boolean night, boolean oled) {
+    if (width != cachedWidth) layout(width);
+    boolean storm = condition == HomeWeather.Condition.THUNDER;
     switch (condition) {
       case FOG:
         ink.setColor(night || oled ? 0x726d8590 : 0x8ddfe9e4);
@@ -90,18 +132,8 @@ final class TrainWeatherOverlay {
 
   private void layout(int width) {
     cachedWidth = width;
-    clouds.rewind();
-    cloudsShade.rewind();
     marks.rewind();
     highlights.rewind();
-    if (condition != HomeWeather.Condition.FOG) {
-      for (int x = -12, count = 0; x < width; x += 27, count++) {
-        int y = 4 + count * 5 % 7;
-        rect(cloudsShade, x, y + 3, x + 22, y + 7);
-        rect(clouds, x + 2, y + 2, x + 19, y + 5);
-        rect(clouds, x + 6, y, x + 15, y + 3);
-      }
-    }
     switch (condition) {
       case FOG:
         rect(marks, 0, 19, width, 21);

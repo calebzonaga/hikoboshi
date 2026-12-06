@@ -131,6 +131,22 @@ final class TrainExpressTest {
     check(TrainCloudMotion.offset(beat, 0, loop) == 1, "Clouds drift one distant pixel at a time");
     check(TrainCloudMotion.offset(beat, 599, loop) == 0, "Cloud seam wraps without a gap");
     check(TrainCloudMotion.offset(0, -1, loop) == 599, "Cropped starting point stays inside the tile");
+    check(TrainCloudMotion.PERIOD == loop
+        && TrainCloudMotion.startingOffset(true) != TrainCloudMotion.startingOffset(false),
+        "Both city phases use the same physical period without depending on viewport width");
+    int previousX = TrainCloudMotion.weatherX(0);
+    for (int i = 1; i < TrainCloudMotion.WEATHER_COUNT; i++) {
+      int x = TrainCloudMotion.weatherX(i);
+      check(x - previousX >= 28 && x - previousX <= 29, "Overcast clouds share a regular spacing");
+      check(TrainCloudMotion.weatherY(i) >= 4 && TrainCloudMotion.weatherY(i) <= 10,
+          "Overcast artwork stays clear of the track");
+      previousX = x;
+    }
+    check(loop + TrainCloudMotion.weatherX(0) - previousX == 29 && previousX + 22 < loop,
+        "Last overcast cloud fits before the seam; leading spacing is continuous");
+    check(TrainCloudMotion.clearX(0) == 35
+        && TrainCloudMotion.clearX(TrainCloudMotion.CLEAR_COUNT - 1) + 16 < loop,
+        "Existing clear cloud shapes snap to whole source pixels and fit each repeated tile");
     TrainMotionClock clouds = new TrainMotionClock(TrainCloudMotion.cycleMs(loop));
     TrainMotionClock terrain = new TrainMotionClock(TrainCloudMotion.cycleMs(loop));
     clouds.setRunning(true, 10);

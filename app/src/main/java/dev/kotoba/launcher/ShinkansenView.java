@@ -12,7 +12,7 @@ import android.view.View;
 /** Original miniature railway panorama, composed on a fixed pixel-art grid. */
 final class ShinkansenView extends View {
   private static final int HEIGHT = 64, LOOP = 960;
-  private static final int PIXEL_HEIGHT = 40, PIXEL_LOOP = LOOP * PIXEL_HEIGHT / HEIGHT;
+  private static final int PIXEL_HEIGHT = 40, PIXEL_LOOP = TrainCloudMotion.PERIOD;
   private static final float GRID = (float) PIXEL_HEIGHT / HEIGHT;
   private static final float SPEED = 34f, TIE = 10f;
   private static final int TRACK_TOP = 31, TRACK_PERIOD = 25; // Four 6.25-pixel sleeper intervals.
@@ -229,7 +229,7 @@ final class ShinkansenView extends View {
     long now = SystemClock.uptimeMillis();
     boolean running = canRun();
     travel.setRunning(running && !staticMode, now);
-    clouds.setRunning(running && !staticMode && !night, now);
+    clouds.setRunning(running && !staticMode, now);
     if ((!running || !staticMode) && staticResumedAt >= 0) {
       staticElapsed = noiseTime(now) % STATIC_CYCLE_MS;
       staticResumedAt = -1;
@@ -245,9 +245,8 @@ final class ShinkansenView extends View {
   }
 
   private int cloudOffset(long now) {
-    if (staticMode || night) return -1;
-    int base = Math.round((tokyo ? 226f : 142f) * GRID - sampleWidth * .16f);
-    return TrainCloudMotion.offset(clouds.positionAt(now), base, PIXEL_LOOP);
+    if (staticMode) return -1;
+    return TrainCloudMotion.offset(clouds.positionAt(now), TrainCloudMotion.startingOffset(tokyo), PIXEL_LOOP);
   }
 
   private long noiseTime(long now) {
@@ -326,7 +325,8 @@ final class ShinkansenView extends View {
     Bitmap track = trackBitmap(tokyo, night, oled);
     Bitmap train = trainBitmap(model);
     canvas.drawColor(oled ? 0xff000000 : night ? 0xff172b43 : tokyo ? 0xff9ac9db : 0xffb1d3db);
-    if (lastDrawnCloudOffset >= 0) drawClouds(canvas, lastDrawnCloudOffset);
+    if (lastDrawnCloudOffset >= 0)
+      weatherOverlay.drawSky(canvas, sampleWidth, lastDrawnCloudOffset, night, oled);
     for (int x = -panoramaOffset; x < sampleWidth; x += PIXEL_LOOP)
       canvas.drawBitmap(picture, x, 0, ink);
     weatherOverlay.draw(canvas, sampleWidth, night, oled);
@@ -353,22 +353,6 @@ final class ShinkansenView extends View {
     }
     canvas.drawBitmap(train, null, trainDestination, ink);
     canvas.restoreToCount(save);
-  }
-
-  private void drawClouds(Canvas canvas, int offset) {
-    ink.setColor(oled ? 0xff7894a1 : 0xffecf2eb);
-    // Original three rectangles, now in a separate slow layer behind the hills and skyline.
-    for (int tile = -offset; tile < sampleWidth; tile += PIXEL_LOOP) {
-      for (int x = 56; x < 930; x += 158) {
-        float left = tile + x * GRID;
-        if (left + 26 * GRID <= 0 || left >= sampleWidth) continue;
-        int y = 9 + x % 7;
-        canvas.drawRect(left, (y + 4) * GRID, left + 26 * GRID, (y + 8) * GRID, ink);
-        canvas.drawRect(left + 4 * GRID, (y + 2) * GRID, left + 21 * GRID, (y + 5) * GRID, ink);
-        canvas.drawRect(left + 9 * GRID, y * GRID, left + 16 * GRID, (y + 3) * GRID, ink);
-      }
-    }
-    ink.setColor(0xffffffff);
   }
 
   private static Bitmap staticPicture(boolean light) {

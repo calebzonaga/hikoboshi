@@ -12,9 +12,8 @@ final class LauncherRefreshRate {
     return Math.max(0L, deadline - uptime);
   }
 
-  static boolean requestFast(boolean visible, boolean focused, boolean visibleMotion,
-      long uptime, long deadline) {
-    return visible && (visibleMotion || focused && remaining(uptime, deadline) > 0);
+  static boolean requestFast(boolean visible, boolean focused, long uptime, long deadline) {
+    return visible && focused && remaining(uptime, deadline) > 0;
   }
 
   static float includeMode(float best, int width, int height, int modeWidth, int modeHeight,

@@ -1,4 +1,5 @@
-0.2.45
+0.2.46
 
-• You can remove an imported EPUB from the Yomu bookshelf to make room for another. The original file is untouched, and removal asks for confirmation.
-• Yomu tells you when an import needs more shelf space.
+• Hikoboshi asks for fast display refresh during interaction instead of keeping it on while idle.
+• Opening and closing the player no longer runs the dock waveform or decorative train animation at the same time as the slide. Visible effects resume afterward; playback continues.
+• Home’s app-tile CRT sweep doesn’t run behind the player. Clouds in the train scenes drift on one layer in day, night, and weather.

@@ -93,6 +93,7 @@ public final class MainActivity extends Activity {
   private View betaUnderlay;
   private int betaUnderlayAccessibility;
   private android.animation.ValueAnimator betaTransition;
+  private boolean betaEntering;
   private final BetaMp3PlaybackService.Listener betaSessionListener = new BetaMp3PlaybackService.Listener() {
     @Override public void onSessionChanged(MediaSession.Token token) {
       localWaveSamples = null;
@@ -1384,14 +1385,12 @@ public final class MainActivity extends Activity {
 
   private void syncDisplayRefresh() {
     long now = SystemClock.uptimeMillis();
-    // Keep a stable display preference while visible motion is running. Battery savings
-    // should not involve changing the display mode under a moving train or playback bar.
+    // Ambient effects keep their own cadence; only input and UI transitions
+    // need the brief high-refresh request. Idle leaves the OS panel policy alone.
     boolean visible = active && screenInteractive && !degraded;
-    boolean visibleMotion = visible && motion() &&
-        (clock != null || dailyTrain != null || visibleMediaMotion());
     boolean requested = LauncherRefreshRate.requestFast(visible,
-        hasWindowFocus(), visibleMotion, now, fastUntil);
-    boolean needsExpiry = requested && !visibleMotion;
+        hasWindowFocus(), now, fastUntil);
+    boolean needsExpiry = requested;
     if (needsExpiry && !fastExpiryPending) {
       fastExpiryPending = handler.postAtTime(fastExpiry, fastUntil);
     } else if (!needsExpiry && fastExpiryPending) {
@@ -1401,12 +1400,6 @@ public final class MainActivity extends Activity {
     if (requested == fastRequested) return;
     fastRequested = requested;
     applyDisplayRefresh(requested);
-  }
-
-  private boolean visibleMediaMotion() {
-    if (!(playing(playbackState) || paused(playbackState))) return false;
-    return mediaEqualizer != null && flag(MEDIA_VISUALIZER, true)
-        || seek != null && !flag(MEDIA_LIVE_WAVE, false) && flag(MEDIA_WAVE, false) && duration() > 0;
   }
 
   private void applyDisplayRefresh(boolean fast) {
@@ -1438,6 +1431,7 @@ public final class MainActivity extends Activity {
   private void enter(View view, int distance, long duration) {
     resetViewMotion(view);
     if (!motion()) return;
+    noteInteractiveInput(); // Also prewarm short transitions started by accessibility/actions.
     view.setAlpha(.87f);
     view.setTranslationY(dp(distance));
     view.animate().alpha(1f).translationY(0f).setDuration(duration)
@@ -1452,6 +1446,7 @@ public final class MainActivity extends Activity {
       enter(view, 6, 190);
       return;
     }
+    noteInteractiveInput();
     int direction = Integer.compare(after, before);
     // Translate the existing render nodes without blending the whole page each frame.
     view.setTranslationX(dp(18) * direction);
@@ -8560,7 +8555,7 @@ public final class MainActivity extends Activity {
     boolean playing = playing(playbackState);
     boolean show = flag(MEDIA_VISUALIZER, true) && (playing || paused(playbackState));
     mediaEqualizer.setPlayback(show, playing,
-        show && active && screenInteractive && !betaSheetCoversDock() && motion());
+        show && active && screenInteractive && !betaSheetCoversDock() && !betaSheetInFlight() && motion());
   }
 
   private boolean betaSheetCoversDock() {
@@ -8570,12 +8565,31 @@ public final class MainActivity extends Activity {
             sheet.getAlpha(), sheet.getTranslationY());
   }
 
-  private void updateMediaWave() {
+  private boolean betaSheetInFlight() {
+    return betaLayer != null && (betaEntering || betaClosing || betaTransition != null);
+  }
+
+  private void syncPlayerSheetMotion() {
+    syncHomeDecoration();
+    syncPlayerTrainMotion();
+    updateMediaVisualizer();
+    syncDockDecorativeWave();
+    if (!betaSheetInFlight()) renderWaveformSamples();
+  }
+
+  private void syncDockDecorativeWave() {
     if (seek == null) return;
     boolean showingTrack = playing(playbackState) || paused(playbackState);
     boolean enabled = flag(MEDIA_WAVE, false) && duration() > 0 && (seek.isEnabled() || showingTrack);
-    // A paused track still has visuals. The native seek target and progress clock are separate.
-    seek.setWaveState(enabled, enabled && active && screenInteractive && showingTrack && motion());
+    // Keep the wave enabled and its phase intact while the opaque sheet covers it.
+    // A paused track still animates when visible; native seek and PCM are separate.
+    seek.setWaveState(enabled, enabled && active && screenInteractive && showingTrack
+        && !betaSheetCoversDock() && !betaSheetInFlight() && motion());
+  }
+
+  private void updateMediaWave() {
+    if (seek == null) return;
+    syncDockDecorativeWave();
     syncDockWaveformSamples();
     seek.setInteractionActive(seeking);
   }
@@ -8948,6 +8962,7 @@ public final class MainActivity extends Activity {
   private void renderWaveformSamples() {
     // A fully covered dock need not copy every PCM frame. Keep the latest
     // upstream frame for the visible player and for the first frame on dismissal.
+    if (betaSheetInFlight()) return;
     if (!betaSheetCoversDock()) syncDockWaveformSamples();
     updateBetaWaveform();
   }
@@ -8957,7 +8972,7 @@ public final class MainActivity extends Activity {
     boolean real = flag(MEDIA_LIVE_WAVE, false);
     boolean showingTrack = !betaQueueArmed && (playing(playbackState) || paused(playbackState));
     boolean decorative = flag(MEDIA_WAVE, false) && showingTrack && duration() > 0;
-    betaPlayerView.setWaveform(decorative, decorative && active && screenInteractive && motion(),
+    betaPlayerView.setWaveform(decorative, decorative && active && screenInteractive && !betaSheetInFlight() && motion(),
         real, betaQueueArmed ? null : currentWaveform());
   }
 
@@ -9147,6 +9162,8 @@ public final class MainActivity extends Activity {
     if (content == null || content.getChildCount() == 0) return;
     betaOpenWanted = true;
     betaClosing = false;
+    betaEntering = animate && motion();
+    if (betaEntering) noteInteractiveInput();
     betaUnderlay = content.getChildAt(0);
     betaUnderlayAccessibility = betaUnderlay.getImportantForAccessibility();
     betaUnderlay.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
@@ -9213,15 +9230,12 @@ public final class MainActivity extends Activity {
     scenery.setTrainModel(TrainRoster.read(get(TrainRoster.PREF, "")).model);
     betaPlayerView.setScenicTrain(scenery);
     overlay.addView(betaPlayerView, new FrameLayout.LayoutParams(-1, -1));
-    content.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
-    syncPlayerTrainMotion();
-    updateBetaTrack(seek == null ? 0 : seek.getProgress(), duration());
-    if (!animate || !motion()) {
-      updateMediaVisualizer();
-      return;
-    }
     // Keep the first frame hidden until its bottom-sheet travel distance is measured.
-    overlay.setAlpha(0f);
+    if (betaEntering) overlay.setAlpha(0f);
+    content.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+    updateBetaTrack(seek == null ? 0 : seek.getProgress(), duration());
+    syncPlayerSheetMotion();
+    if (!betaEntering) return;
     ViewTreeObserver observer = overlay.getViewTreeObserver();
     observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
       @Override public boolean onPreDraw() {
@@ -9247,7 +9261,8 @@ public final class MainActivity extends Activity {
       else {
         layer.setTranslationY(0f);
         layer.setAlpha(1f);
-        updateMediaVisualizer();
+        betaEntering = false;
+        syncPlayerSheetMotion();
       }
       return;
     }
@@ -9267,7 +9282,8 @@ public final class MainActivity extends Activity {
         if (betaClosing) removeBetaLayer();
         else {
           layer.setTranslationY(0f);
-          updateMediaVisualizer();
+          betaEntering = false;
+          syncPlayerSheetMotion();
         }
       }
     });
@@ -9280,8 +9296,10 @@ public final class MainActivity extends Activity {
     if (betaLayer == null || betaClosing) return;
     betaClosing = true;
     if (animate && (betaTransition != null || betaLayer.getAlpha() > 0f)) {
-      // The dock is visible again as soon as the departing sheet starts moving.
-      updateMediaVisualizer();
+      if (motion()) noteInteractiveInput();
+      // Paint one current sample before moving the sheet; resume decorative ticks after it leaves.
+      syncPlayerSheetMotion();
+      updateBetaWaveform();
       syncDockWaveformSamples();
       animateBetaPlayer(true);
     } else removeBetaLayer();
@@ -9289,6 +9307,7 @@ public final class MainActivity extends Activity {
 
   private void removeBetaLayer() {
     boolean hadPlayerLayer = betaLayer != null;
+    betaEntering = false;
     android.animation.ValueAnimator animator = betaTransition;
     betaTransition = null;
     if (animator != null) animator.cancel();
@@ -9300,9 +9319,7 @@ public final class MainActivity extends Activity {
     betaPlayerView = null;
     betaLayer = null;
     betaClosing = false;
-    syncPlayerTrainMotion();
-    updateMediaVisualizer();
-    if (hadPlayerLayer) syncDockWaveformSamples();
+    if (hadPlayerLayer) syncPlayerSheetMotion();
   }
 
   private void seekBetaPlayerBy(long deltaMs) {
@@ -13358,16 +13375,23 @@ public final class MainActivity extends Activity {
   private void syncPlayerTrainMotion() {
     boolean animate = active && screenInteractive && motion();
     if (dailyTrain != null) dailyTrain.setMotionEnabled(animate && betaLayer == null);
-    if (betaPlayerView != null) betaPlayerView.setScenicTrainMotion(animate && !betaClosing);
+    if (betaPlayerView != null) betaPlayerView.setScenicTrainMotion(animate && !betaSheetInFlight());
+  }
+
+  private void syncHomeDecoration() {
+    // Android's local visibility does not detect an opaque sibling covering the Home scene.
+    boolean animate = active && screenInteractive && motion() && !betaSheetCoversDock()
+        && !betaSheetInFlight();
+    favoritesShine.setEnabled(animate && page.equals("home") && !expanding);
+    if (clock != null) clock.setColonPulseEnabled(animate);
+    if (greet != null) greet.setAmbientActive(animate && page.equals("home"));
   }
 
   private void updateAmbientMotion() {
     boolean animate = active && screenInteractive && motion();
-    favoritesShine.setEnabled(animate && page.equals("home") && !expanding);
-    if (clock != null) clock.setColonPulseEnabled(animate);
+    syncHomeDecoration();
     syncPlayerTrainMotion();
     if (libraryShelf != null) libraryShelf.setMotionEnabled(animate && page.equals("library") && !expanding);
-    if (greet != null) greet.setAmbientActive(animate && page.equals("home"));
     updateMediaVisualizer();
     updateMediaWave();
     syncDisplayRefresh();
