@@ -22,6 +22,24 @@ public final class HomeWindowLayoutTest {
     check(HomeWindowLayout.cutoutOverlap(96, 96, 684) == 0, "system-fitted window gets no second inset");
     check(HomeWindowLayout.cutoutOverlap(96, 120, 660) == 0, "window is already clear of notch");
     check(HomeWindowLayout.cutoutOverlap(0, 0, 780) == 0, "no physical cutout adds no padding");
+    check(HomeWindowLayout.reclaimSide(96, 96, 20, 8, 142, 160, 201, 6) == 76,
+        "left clock safely above lens retains the gesture margin");
+    check(HomeWindowLayout.reclaimSide(96, 96, 28, 221, 349, 160, 201, 6) == 68,
+        "mirrored right dock below the same lens retains system padding");
+    check(HomeWindowLayout.reclaimSide(96, 96, 20, 139, 157, 160, 201, 6) == 0,
+        "nearby row remains protected even if it barely clears the lens");
+    check(HomeWindowLayout.reclaimSide(96, 96, 20, 171, 229, 160, 201, 6) == 0,
+        "row aligned with the cutout cannot reclaim");
+    check(HomeWindowLayout.reclaimSide(96, 96, 20, 220, 250, 0, 0, 6) == 0,
+        "missing lens geometry stays padded");
+    check(HomeWindowLayout.reclaimSide(100, 96, 24, 220, 250, 160, 201, 6) == 0,
+        "excess window inset may be system navigation and is never reclaimed");
+    check(HomeWindowLayout.reclaimSide(24, 24, 24, 220, 250, 160, 201, 6) == 0,
+        "narrow side band fully needed by system gestures");
+    check(HomeWindowLayout.bottomReserve(24, 24, false) == 0, "fully pre-inset OS band not counted twice");
+    check(HomeWindowLayout.bottomReserve(24, 12, false) == 24, "partial or ambiguous navigation band protected");
+    check(HomeWindowLayout.bottomReserve(24, 0, false) == 24, "full-screen dock stays above home gesture bar");
+    check(HomeWindowLayout.bottomReserve(160, 180, true) == 160, "keyboard padding is never reclaimed");
     check(HomeWindowLayout.PHONE_LANDSCAPE_HOME_MIN <= 360 - 86 - 24 - 3,
         "standard landscape fits above 86dp dock, navigation and root padding");
     check(HomeWindowLayout.PHONE_LANDSCAPE_HOME_MIN >= 98 + 48 + 53 + 12 + 10,

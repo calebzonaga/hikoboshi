@@ -33,6 +33,20 @@ final class HomeWindowLayout {
     return Math.min(windowWidth, Math.max(0, displayInset - Math.max(0, outsideWindow)));
   }
 
+  static int reclaimSide(int padded, int physicalBand, int protectedSystem,
+      int rowTop, int rowBottom, int lensTop, int lensBottom, int clearance) {
+    if (padded <= 0 || physicalBand != padded || protectedSystem >= padded
+        || rowTop >= rowBottom || lensTop >= lensBottom) return 0;
+    if ((long) rowBottom + clearance > lensTop && (long) rowTop - clearance < lensBottom) return 0;
+    return padded - Math.max(0, protectedSystem);
+  }
+
+  static int bottomReserve(int bottom, int outsideWindow, boolean keyboard) {
+    // An inset already entirely outside the measured window is not reserved twice.
+    // A partly fitted band is ambiguous on old devices; don't assume coordinates.
+    return !keyboard && outsideWindow >= bottom ? 0 : bottom;
+  }
+
   static boolean compact(int height) {
     return height > 0 && height < 690;
   }

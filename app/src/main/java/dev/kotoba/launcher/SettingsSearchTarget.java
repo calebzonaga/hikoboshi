@@ -20,6 +20,8 @@ enum SettingsSearchTarget {
   PLAYBACK_ACCESS(5, "playbackAccess", "通知へのアクセス", "つうちへのアクセス",
       "Playback notification access", "media access", "notification access", "通知アクセス"),
   WAVE(5, "mediaWave", "波打つ再生バー", "なみうつさいせいバー", "Playback wave", "progress wave"),
+  LIVE_WAVE(5, "mediaLiveWave", "曲の実波形", "きょくのじつはけい",
+      "Song waveform", "live waveform", "real waveform", "実波形"),
   VISUALIZER(5, "mediaVisualizer", "ミニビジュアライザー", "ミニビジュアライザー",
       "Mini visualizer", "visualizer");
 

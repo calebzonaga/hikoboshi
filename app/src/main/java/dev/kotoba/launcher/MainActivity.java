@@ -112,6 +112,8 @@ public final class MainActivity extends Activity {
         updateMedia();
         connectionIndicators.refreshNow();
       } else {
+        discardWaveConsent();
+        stopLiveWave();
         cancelDailyLookup();
         connectionIndicators.cancel();
         handler.removeCallbacks(mediaProgress);
@@ -182,6 +184,15 @@ public final class MainActivity extends Activity {
   private int displayedBattery = -1, displayedWifiBars = WifiBadgeSignal.UNKNOWN;
   private boolean displayedBattery80Mode;
   private static final String MEDIA_WAVE = "mediaWave";
+  private static final String MEDIA_LIVE_WAVE = "mediaLiveWave";
+  // Projection consent and sample data live in memory for one foreground session only.
+  private String waveConsentPackage = "", waveSessionPackage = "";
+  private Intent waveApprovedConsent;
+  private final Runnable expireWaveApproval = this::discardWaveConsent;
+  private int liveWaveState = LiveWaveformCapture.IDLE;
+  private boolean waveSamplingEnabled;
+  private float[] liveWaveSamples;
+  private TextView waveStatusLine;
   private static final String MEDIA_VISUALIZER = "mediaVisualizer";
   private static final String MEDIA_PIXEL_ART = "mediaPixelArt";
   private final java.util.concurrent.ThreadPoolExecutor coverIo = IdleWorker.serial("Hikoboshi-cover");
@@ -503,6 +514,10 @@ public final class MainActivity extends Activity {
   @Override
   protected void onPause() {
     active = false;
+    // A pending OS consent flow may return on resume; an already-granted token
+    // may not sit unused through a separate trip out of the launcher.
+    if (waveApprovedConsent != null) discardWaveConsent();
+    stopLiveWave();
     if (favoriteGripOwner != null) favoriteGripOwner.clear();
     favoriteGripOwner = null;
     cancelDailyLookup();
@@ -569,6 +584,8 @@ public final class MainActivity extends Activity {
 
   @Override
   protected void onDestroy() {
+    discardWaveConsent();
+    stopLiveWave();
     cancelPendingSearch();
     cancelDailyLookup();
     cancelMediaConnectionRetry();
@@ -1062,15 +1079,20 @@ public final class MainActivity extends Activity {
     }
   }
 
+  private LandscapeHomeInsets landscapeHomeInsets;
+
   private void attachInsets(View content, View playbackDock) {
     final boolean useDisplayCutout = content == root && phoneLandscape(getResources().getConfiguration());
+    LandscapeHomeInsets local = useDisplayCutout ? landscapeHomeInsets : null;
+    if (local != null && playbackDock != null)
+      local.add(playbackDock, LandscapeHomeInsets.LEFT | LandscapeHomeInsets.RIGHT);
     final WindowInsets[] lastInsets = useDisplayCutout ? new WindowInsets[1] : null;
     final int[] screen = useDisplayCutout ? new int[2] : null;
     final android.graphics.Point displaySize = useDisplayCutout ? new android.graphics.Point() : null;
     if (useDisplayCutout) {
       // Initial window insets can arrive before this viewport has screen bounds.
       content.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
-        if (lastInsets[0] != null && (l != oldL || r != oldR))
+        if (lastInsets[0] != null && (l != oldL || r != oldR || local != null && (t != oldT || b != oldB)))
           applyInsets(view, playbackDock, lastInsets[0], screen, displaySize);
       });
     }
@@ -1110,19 +1132,30 @@ public final class MainActivity extends Activity {
       bottom = Math.max(bottom,
           Math.max(insets.getStableInsetBottom(), insets.getSystemWindowInsetBottom()));
     }
+    LandscapeHomeInsets local = view == root ? landscapeHomeInsets : null;
+    DisplayCutout physical = null;
+    int realWidth = 0;
     if (screen != null && view == root && view.getWidth() > 0
         && phoneLandscape(getResources().getConfiguration())) {
       android.view.Display display = view.getDisplay();
-      DisplayCutout physical = display == null ? null : display.getCutout();
-      if (physical != null && (physical.getSafeInsetLeft() != 0 || physical.getSafeInsetRight() != 0)) {
+      physical = display == null ? null : display.getCutout();
+      if (display != null && (local != null || physical != null
+          && (physical.getSafeInsetLeft() != 0 || physical.getSafeInsetRight() != 0))) {
         display.getRealSize(displaySize);
-        if (displaySize.x > 0) {
-          view.getLocationOnScreen(screen);
+        realWidth = displaySize.x;
+        view.getLocationOnScreen(screen);
+        if (physical != null && realWidth > 0) {
           int width = view.getWidth();
           left = Math.max(left, HomeWindowLayout.cutoutOverlap(
               physical.getSafeInsetLeft(), screen[0], width));
           right = Math.max(right, HomeWindowLayout.cutoutOverlap(
-              physical.getSafeInsetRight(), displaySize.x - (screen[0] + width), width));
+              physical.getSafeInsetRight(), realWidth - (screen[0] + width), width));
+        }
+        if (local != null && displaySize.y > 0 && view.getHeight() > 0) {
+          boolean hasTransientInset = keyboard || (Build.VERSION.SDK_INT < 30
+              && insets.getSystemWindowInsetBottom() > insets.getStableInsetBottom());
+          bottom = HomeWindowLayout.bottomReserve(bottom, displaySize.y - screen[1] - view.getHeight(),
+              hasTransientInset);
         }
       }
     }
@@ -1136,6 +1169,7 @@ public final class MainActivity extends Activity {
       int visibility = keyboard ? View.GONE : View.VISIBLE;
       if (playbackDock.getVisibility() != visibility) playbackDock.setVisibility(visibility);
     }
+    if (local != null) local.setGeometry(physical, realWidth, insets);
   }
 
   private void placeNotchIndicators(View content, DisplayCutout cutout, int left, int top, int right) {
@@ -1228,7 +1262,7 @@ public final class MainActivity extends Activity {
   private boolean visibleMediaMotion() {
     if (!(playing(playbackState) || paused(playbackState))) return false;
     return mediaEqualizer != null && flag(MEDIA_VISUALIZER, true)
-        || seek != null && flag(MEDIA_WAVE, false) && duration() > 0;
+        || seek != null && !flag(MEDIA_LIVE_WAVE, false) && flag(MEDIA_WAVE, false) && duration() > 0;
   }
 
   private void applyDisplayRefresh(boolean fast) {
@@ -1823,6 +1857,7 @@ public final class MainActivity extends Activity {
       seeking = false;
     }
     root = col();
+    waveStatusLine = null;
     if (oledBlack) root.setBackgroundColor(bg);
     else root.setBackground(new ConsoleTextureDrawable(bg, accent,
         getResources().getDisplayMetrics().density));
@@ -1835,6 +1870,7 @@ public final class MainActivity extends Activity {
     reviewStarUndoNotice = null;
     memoScreen = null;
     memoUndoHost = null;
+    landscapeHomeInsets = null;
     if (page.equals("homeEditor") && !expanding) {
       editorOverlayHost = new FrameLayout(this);
       editorOverlayHost.addView(workspace, new FrameLayout.LayoutParams(-1, -1));
@@ -1924,6 +1960,7 @@ public final class MainActivity extends Activity {
       scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
       workspace.addView(scroll, new LinearLayout.LayoutParams(-1, -1));
       scroll.addView(body, new ScrollView.LayoutParams(-1, -2, Gravity.CENTER_HORIZONTAL));
+      landscapeHomeInsets = new LandscapeHomeInsets(root, scroll, dp(12), dp(6));
     } else if (fixedHome) {
       scroll = null;
       LinearLayout.LayoutParams viewport = new LinearLayout.LayoutParams(-1, -1);
@@ -2125,10 +2162,14 @@ public final class MainActivity extends Activity {
 
     // Fold brand and connectivity into the upper-left card. Its height can grow without
     // taking space from the independently measured favorite grid.
-    scene.addView(buildClockPanel(true, 0, homeToolbar(true)),
-        new LinearLayout.LayoutParams(-1, dp(98), 1f));
+    View clockCard = buildClockPanel(true, 0, homeToolbar(true));
+    scene.addView(clockCard, new LinearLayout.LayoutParams(-1, dp(98), 1f));
+    LandscapeHomeInsets local = landscapeHomeInsets;
+    if (local != null) local.add(clockCard, LandscapeHomeInsets.LEFT);
     gap(scene, 6);
-    scene.addView(buildGreetingPanel(true), lp(-1, 48));
+    View greeting = buildGreetingPanel(true);
+    scene.addView(greeting, lp(-1, 48));
+    if (local != null) local.add(greeting, LandscapeHomeInsets.LEFT);
     gap(scene, 6);
     addDailyCard(scene, true, 1f);
 
@@ -2799,33 +2840,33 @@ public final class MainActivity extends Activity {
     resetViewMotion(favoriteTiles);
     favoriteTiles = null;
     slot.removeAllViews();
+    slot.setGravity(Gravity.TOP);
     List<AppEntry> favorites = orderedFavorites();
-    String arrangement = get("layout", "mixed");
-    boolean list = arrangement.equals("list"), denseGrid = arrangement.equals("grid");
-    boolean compactCells = compactFavorites || denseGrid;
-    int gapSize = list ? 3 : compactCells ? 5 : 7;
-    int rowHeight = list ? 45 : compactCells ? 69 : 79;
-    int sideInset = dp(5);
-    int width = favoriteWidth;
-    int columns = list ? 1 : Math.max(2, Math.min(5,
-        (width - 2 * sideInset + dp(gapSize)) / dp(denseGrid ? 65 : 76)));
-    int usable = favoriteHeight;
+    boolean list = FavoriteGridLayout.LIST.equals(FavoriteGridLayout.arrangement(
+        get("layout", FavoriteGridLayout.GRID)));
+    int gapSize = list ? 3 : compactFavorites ? 5 : 7;
+    int rowGap = dp(gapSize), sideInset = dp(5);
+    int width = favoriteWidth, usable = favoriteHeight;
     int padTop = favoriteSlot.getPaddingTop(), padBottom = favoriteSlot.getPaddingBottom();
     int titleGap = list ? 4 : 5;
-    int rowHeightPx = dp(rowHeight);
-    int rows;
+    int columns, rows, rowHeightPx = 0;
+    FavoriteGridLayout grid = null;
     if (list) {
       int overhead = padTop + padBottom + dp(titleGap);
       FavoriteListLayout fit = FavoriteListLayout.measure(usable, favorites.size(),
-          overhead + dp(24), overhead + dp(28), dp(gapSize), dp(36), rowHeightPx);
+          overhead + dp(24), overhead + dp(28), rowGap, dp(36), dp(45));
+      columns = 1;
       rows = fit.rows;
       rowHeightPx = fit.rowHeight;
     } else {
-      rows = Math.max(1, Math.min(3, (usable - dp(39) + dp(gapSize))
-          / Math.max(1, dp(rowHeight + gapSize))));
+      grid = FavoriteGridLayout.measure(Math.max(0, width - 2 * sideInset),
+          Math.max(0, usable - padTop - padBottom - dp(titleGap)), favorites.size(),
+          dp(24), dp(34), rowGap, dp(76), dp(compactFavorites ? 54 : 58));
+      columns = grid.columns;
+      rows = grid.rows;
     }
     int slots = columns * rows;
-    int pages = Math.max(1, (favorites.size() + slots - 1) / slots);
+    int pages = list ? Math.max(1, (favorites.size() + slots - 1) / slots) : grid.pages;
     favoritePage = Math.max(0, Math.min(favoritePage, pages - 1));
 
     LinearLayout title = row();
@@ -2854,6 +2895,8 @@ public final class MainActivity extends Activity {
     tray.setBackground(favoriteRecess(true, list));
     tray.setPadding(sideInset, 0, sideInset, 0);
     favoriteSlot.addView(tray, new LinearLayout.LayoutParams(-1, 0, 1f));
+    if (landscapeFavorites && landscapeHomeInsets != null)
+      landscapeHomeInsets.add(tray, LandscapeHomeInsets.RIGHT);
 
     if (favorites.isEmpty()) {
       FavoriteSlots.EmptyTray state = FavoriteSlots.emptyTray(
@@ -2913,20 +2956,36 @@ public final class MainActivity extends Activity {
       return;
     }
 
-    if (rowHeightPx <= 0) return;
     int from = favoritePage * slots, to = Math.min(favorites.size(), from + slots);
     int occupiedRows = (to - from + columns - 1) / columns;
-    int rowGap = dp(gapSize);
-    // Preserve occupied rows at size boundaries before spending any height on tray insets.
-    rowHeightPx = Math.min(rowHeightPx,
-        Math.max(0, (trayHeight - (occupiedRows - 1) * rowGap) / occupiedRows));
-    if (rowHeightPx == 0) return;
-    int spareFit = (trayHeight + rowGap) / (rowHeightPx + rowGap);
-    int visibleRows = landscapeFavorites ? occupiedRows
-        : Math.max(occupiedRows, Math.min(rows, spareFit));
-    if (landscapeFavorites) tray.setGravity(Gravity.CENTER_VERTICAL);
-    int spareHeight = trayHeight - visibleRows * rowHeightPx - (visibleRows - 1) * rowGap;
-    int verticalInset = Math.min(dp(5), Math.max(0, spareHeight / 2));
+    int visibleRows, verticalInset, cellWidth;
+    if (list) {
+      if (rowHeightPx <= 0) return;
+      // Preserve the list's original spacing and four-row capacity.
+      rowHeightPx = Math.min(rowHeightPx,
+          Math.max(0, (trayHeight - (occupiedRows - 1) * rowGap) / occupiedRows));
+      if (rowHeightPx == 0) return;
+      int spareFit = (trayHeight + rowGap) / (rowHeightPx + rowGap);
+      visibleRows = landscapeFavorites ? occupiedRows : Math.max(occupiedRows, Math.min(rows, spareFit));
+      if (landscapeFavorites) tray.setGravity(Gravity.CENTER_VERTICAL);
+      int spareHeight = trayHeight - visibleRows * rowHeightPx - (visibleRows - 1) * rowGap;
+      verticalInset = Math.min(dp(5), Math.max(0, spareHeight / 2));
+      cellWidth = width - 2 * sideInset;
+    } else {
+      FavoriteGridLayout.Footprint footprint = grid.pack(to - from, dp(compactFavorites ? 112 : 118),
+          dp(compactFavorites ? 90 : 98), dp(5));
+      if (footprint.tileWidth <= 0 || footprint.tileHeight <= 0) return;
+      visibleRows = footprint.rows;
+      rowHeightPx = footprint.tileHeight;
+      verticalInset = footprint.verticalInset;
+      cellWidth = footprint.tileWidth;
+      // Keep the heading and real tiles together and let the recess follow their bounds.
+      slot.setGravity(Gravity.CENTER_VERTICAL);
+      LinearLayout.LayoutParams recess = new LinearLayout.LayoutParams(
+          footprint.width(rowGap) + sideInset * 2, footprint.height(rowGap));
+      recess.gravity = Gravity.CENTER_HORIZONTAL;
+      tray.setLayoutParams(recess);
+    }
     tray.setPadding(sideInset, verticalInset, sideInset, verticalInset);
     favoriteTiles = col();
     favoriteTiles.setClipChildren(false);
@@ -2934,17 +2993,18 @@ public final class MainActivity extends Activity {
     tray.addView(favoriteTiles, lp(-1, -2));
     FavoriteInlineOrder order = new FavoriteInlineOrder(favoriteTiles, slots, favorites.size());
     favoriteInlineOrder = order;
-    int cellWidth = (width - 2 * sideInset - (columns - 1) * rowGap) / columns;
     int gripSize = to - from < 2 || rowHeightPx < dp(36) ? 0
         : !list && cellWidth >= dp(68) && rowHeightPx >= dp(60) ? 30 : 23;
     for (int index = 0; index < visibleRows; index++) {
       int start = from + index * columns;
       if (index > 0) gap(favoriteTiles, gapSize);
       LinearLayout line = row();
+      if (!list) line.setGravity(Gravity.CENTER);
       line.setBaselineAligned(false);
       line.setClipChildren(false);
       line.setClipToPadding(false);
-      for (int i = 0; i < columns; i++) {
+      int cellsInRow = list ? columns : Math.min(columns, to - start);
+      for (int i = 0; i < cellsInRow; i++) {
         if (i > 0) gap(line, gapSize);
         int at = start + i;
         View cell;
@@ -2954,7 +3014,8 @@ public final class MainActivity extends Activity {
           cell.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
           cell.setBackground(favoriteRecess(false, list));
         }
-        line.addView(cell, new LinearLayout.LayoutParams(0, -1, 1));
+        line.addView(cell, list ? new LinearLayout.LayoutParams(0, -1, 1)
+            : new LinearLayout.LayoutParams(cellWidth, -1));
       }
       favoriteTiles.addView(line, new LinearLayout.LayoutParams(-1, rowHeightPx));
     }
@@ -7433,6 +7494,7 @@ public final class MainActivity extends Activity {
         mediaSessionUnavailable, controller != null, observedMediaStatus(state));
     updateMediaVisualizer();
     String livePlayer = mediaPackage(controller);
+    syncLiveWave(livePlayer, playing);
     if (!livePlayer.isEmpty() && mediaState(state) && !livePlayer.equals(get(LAST_MEDIA_PACKAGE, "")))
       put(LAST_MEDIA_PACKAGE, livePlayer);
     String target = mediaTarget();
@@ -7537,6 +7599,7 @@ public final class MainActivity extends Activity {
     boolean enabled = flag(MEDIA_WAVE, false) && duration() > 0 && (seek.isEnabled() || showingTrack);
     // A paused track still has visuals. The native seek target and progress clock are separate.
     seek.setWaveState(enabled, enabled && active && screenInteractive && showingTrack && motion());
+    seek.setLiveWaveform(flag(MEDIA_LIVE_WAVE, false), liveWaveSamples);
     seek.setInteractionActive(seeking);
   }
 
@@ -7709,6 +7772,141 @@ public final class MainActivity extends Activity {
     }
   }
 
+  private void showLiveWaveConsent() {
+    if (!flag(MEDIA_LIVE_WAVE, false) || !active || !screenInteractive) return;
+    if (!waveConsentPackage.isEmpty()) return;
+    if (!waveSessionPackage.isEmpty()) {
+      stopLiveWave();
+      return;
+    }
+    String player = mediaPackage(controller);
+    if (player.isEmpty() || !playing(playbackState)) {
+      toast("曲を再生してください。 · Start music in an external player first.");
+      return;
+    }
+    showConsole(dialogBuilder().setTitle("実波形 · Song waveform")
+        .setMessage("Show a live waveform from the current player. Android asks for audio and "
+            + "screen sharing permission, but Hikoboshi reads playback audio only, never the "
+            + "microphone or screen. Nothing is saved. Capture ends when you leave Hikoboshi.")
+        .setNegativeButton("戻る", null)
+        .setPositiveButton("接続 · Connect", (dialog, which) -> {
+          if (!flag(MEDIA_LIVE_WAVE, false) || !player.equals(mediaPackage(controller))
+              || !playing(playbackState)) return;
+          waveConsentPackage = player;
+          try {
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+              requestPermissions(new String[] {android.Manifest.permission.RECORD_AUDIO}, REQUEST_WAVE_AUDIO);
+            else requestWaveProjection();
+          } catch (RuntimeException unavailable) {
+            discardWaveConsent();
+            toast("音源に接続できません。 · Could not request playback access.");
+          }
+        }), "実波形 · Song waveform");
+  }
+
+  private void requestWaveProjection() {
+    if (waveConsentPackage.isEmpty() || !flag(MEDIA_LIVE_WAVE, false) || isFinishing()) {
+      discardWaveConsent();
+      return;
+    }
+    try {
+      android.media.projection.MediaProjectionManager projection =
+          getSystemService(android.media.projection.MediaProjectionManager.class);
+      if (projection == null) throw new IllegalStateException("No audio playback capture");
+      startActivityForResult(projection.createScreenCaptureIntent(), REQUEST_WAVE_PROJECTION);
+    } catch (RuntimeException unavailable) {
+      discardWaveConsent();
+      toast("音源に接続できません。 · Could not request playback access.");
+    }
+  }
+
+  private void discardWaveConsent() {
+    handler.removeCallbacks(expireWaveApproval);
+    waveConsentPackage = "";
+    waveApprovedConsent = null;
+  }
+
+  private void syncLiveWave(String player, boolean playing) {
+    if (!active || !screenInteractive || !flag(MEDIA_LIVE_WAVE, false)) return;
+    if (!waveSessionPackage.isEmpty()) {
+      if (!waveSessionPackage.equals(player)) stopLiveWave();
+      else if (waveSamplingEnabled != playing) {
+        waveSamplingEnabled = playing;
+        if (!playing) onLiveWaveFrame(LiveWaveformCapture.WAITING, null);
+        LiveWaveformCapture.setSamplingEnabled(playing);
+      }
+    }
+    if (waveApprovedConsent == null || player.isEmpty()) return;
+    if (!waveConsentPackage.equals(player)) {
+      discardWaveConsent(); // Don't attach permission to a different app.
+      return;
+    }
+    if (!playing || !waveSessionPackage.isEmpty()) return;
+    Intent consent = waveApprovedConsent;
+    discardWaveConsent(); // Android projection grants are single-use.
+    try {
+      int uid = getPackageManager().getApplicationInfo(player, 0).uid;
+      waveSessionPackage = player;
+      waveSamplingEnabled = true;
+      liveWaveState = LiveWaveformCapture.WAITING;
+      LiveWaveformCapture.setListener(this::onLiveWaveFrame);
+      LiveWaveformCapture.start(this, RESULT_OK, consent, uid);
+      updateWaveStatusLine();
+    } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) {
+      stopLiveWave();
+      liveWaveState = LiveWaveformCapture.UNAVAILABLE;
+      updateWaveStatusLine();
+    }
+  }
+
+  private void onLiveWaveFrame(int state, float[] samples) {
+    if (!active || !screenInteractive || waveSessionPackage.isEmpty() || !flag(MEDIA_LIVE_WAVE, false))
+      return;
+    if (state == LiveWaveformCapture.IDLE || state == LiveWaveformCapture.UNAVAILABLE) {
+      // A stop from the system or an incompatible source requires fresh permission.
+      waveSessionPackage = "";
+      waveSamplingEnabled = false;
+      LiveWaveformCapture.setListener(null);
+    }
+    liveWaveSamples = state == LiveWaveformCapture.LIVE && waveSamplingEnabled ? samples : null;
+    if (seek != null) seek.setLiveWaveform(true, liveWaveSamples);
+    if (liveWaveState != state) {
+      liveWaveState = state;
+      updateWaveStatusLine();
+    }
+  }
+
+  private void stopLiveWave() {
+    boolean wasRunning = !waveSessionPackage.isEmpty();
+    waveSessionPackage = "";
+    waveSamplingEnabled = false;
+    liveWaveSamples = null;
+    liveWaveState = LiveWaveformCapture.IDLE;
+    if (wasRunning) {
+      LiveWaveformCapture.setListener(null);
+      LiveWaveformCapture.stop(this);
+    }
+    if (seek != null) seek.setLiveWaveform(flag(MEDIA_LIVE_WAVE, false), null);
+    updateWaveStatusLine();
+  }
+
+  private void updateWaveStatusLine() {
+    if (waveStatusLine == null) return;
+    String japanese, reading, english;
+    if (liveWaveState == LiveWaveformCapture.LIVE) {
+      japanese = "再生音から表示中"; reading = "さいせいおとからひょうじちゅう"; english = "Showing live playback audio.";
+    } else if (liveWaveState == LiveWaveformCapture.WAITING) {
+      japanese = "再生音を待っています"; reading = "さいせいおとをまっています"; english = "Waiting for playback audio.";
+    } else if (liveWaveState == LiveWaveformCapture.UNAVAILABLE) {
+      japanese = "音源を取得できません"; reading = "おんげんをしゅとくできません";
+      english = "No playback audio is available. This player or track may block capture.";
+    } else {
+      japanese = "音源に未接続"; reading = "おんげんにみせつぞく"; english = "Not connected to playback audio.";
+    }
+    waveStatusLine.setText(englishGuides() ? englishGuideText(japanese, english, muted) : show(japanese, reading));
+    waveStatusLine.setContentDescription(japanese + " · " + english);
+  }
+
   private void playbackSettings() {
     if (page.equals("settings")) lastHomePermissionState = permissionState();
     if (settingsTopic != 5) section("再生", "さいせい");
@@ -7723,6 +7921,23 @@ public final class MainActivity extends Activity {
     toggle(body, "波打つ再生バー", "なみうつさいせいバー",
         "Show a glowing wave on the played portion, including while paused if animations are enabled.",
         MEDIA_WAVE, false, this::updateAmbientMotion);
+    toggle(body, "曲の実波形", "きょくのじつはけい",
+        "Use real audio from the current player instead of the decorative wave. Optional Android consent; no recording.",
+        MEDIA_LIVE_WAVE, false, () -> {
+          if (!flag(MEDIA_LIVE_WAVE, false)) {
+            discardWaveConsent();
+            stopLiveWave();
+          }
+          render();
+        });
+    if (flag(MEDIA_LIVE_WAVE, false)) {
+      waveStatusLine = text("", 13, muted);
+      updateWaveStatusLine();
+      body.addView(waveStatusLine, lp(-1, -2));
+      body.addView(settingsButton("実波形を接続／停止", "じつはけいをせつぞく／ていし",
+          "Connect or stop the live waveform for this player", this::showLiveWaveConsent), lp(-1, 48));
+      gap(body, 8);
+    }
     toggle(body, "ミニビジュアライザー", "",
         "Show the tiny animated bars beside the track title. This does not affect the progress wave.",
         MEDIA_VISUALIZER, true, this::updateAmbientMotion);
@@ -9218,7 +9433,9 @@ public final class MainActivity extends Activity {
       REQUEST_RESTORE = 15,
       REQUEST_BACKUP_BEFORE_RESTORE = 16,
       REQUEST_ANKI_SETUP = 17,
-      REQUEST_EPUB = 18;
+      REQUEST_EPUB = 18,
+      REQUEST_WAVE_AUDIO = 19,
+      REQUEST_WAVE_PROJECTION = 20;
   private String pendingExport;
   private Uri backupBeforeRestoreSource;
   private LauncherDialog backupRestoreDialog;
@@ -9253,6 +9470,11 @@ public final class MainActivity extends Activity {
   @Override
   public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
     super.onRequestPermissionsResult(code, permissions, results);
+    if (code == REQUEST_WAVE_AUDIO) {
+      if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) requestWaveProjection();
+      else discardWaveConsent();
+      return;
+    }
     if (code == REQUEST_ANKI_SETUP) {
       if (page.equals("settings") && settingsTopic == 4) render();
       scheduleReleaseNotes();
@@ -9266,6 +9488,16 @@ public final class MainActivity extends Activity {
   @Override
   protected void onActivityResult(int code, int result, Intent data) {
     super.onActivityResult(code, result, data);
+    if (code == REQUEST_WAVE_PROJECTION) {
+      if (result == RESULT_OK && data != null && !waveConsentPackage.isEmpty()
+          && flag(MEDIA_LIVE_WAVE, false)) {
+        waveApprovedConsent = data;
+        handler.removeCallbacks(expireWaveApproval);
+        handler.postDelayed(expireWaveApproval, 20_000L);
+        syncLiveWave(mediaPackage(controller), playing(playbackState));
+      } else discardWaveConsent();
+      return;
+    }
     if (code == REQUEST_EPUB) {
       if (result == RESULT_OK && data != null && data.getData() != null) importEpub(data.getData());
       return;
@@ -11048,12 +11280,12 @@ public final class MainActivity extends Activity {
   }
 
   private void homeLayouts() {
-    String[] ids = {"list", "mixed", "grid"}, names = {"リスト", "ミックス", "グリッド"};
-    String[] descriptions = {"Show shortcuts in a list", "Use a grid when there is room",
-        "Show shortcuts in a grid"};
+    String[] ids = {FavoriteGridLayout.LIST, FavoriteGridLayout.GRID}, names = {"リスト", "グリッド"};
+    String[] descriptions = {"List. Show shortcuts in a list.", "Grid. Fit shortcut tiles to the Home screen."};
+    String current = FavoriteGridLayout.arrangement(get("layout", FavoriteGridLayout.GRID));
     for (int i = 0; i < ids.length; i++) {
       final String key = ids[i];
-      choice(body, names[i], "", descriptions[i], get("layout", "mixed").equals(key), () -> {
+      choice(body, names[i], "", descriptions[i], current.equals(key), () -> {
         put("layout", key);
         render();
       });

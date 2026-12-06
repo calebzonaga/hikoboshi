@@ -20,6 +20,10 @@ final class WaveSeekBar extends SeekBar {
   private Paint[] waveStrokes;
   private boolean strokesEnabled;
   private final Path wave = new Path();
+  private final Path livePath = new Path();
+  private final PlaybackWaveSamples liveSamples = new PlaybackWaveSamples();
+  private boolean liveWaveform, overlayVisible, livePathDirty = true;
+  private float liveStart = Float.NaN, liveEnd, liveY, liveAmplitude;
   private final float[] samples = new float[WAVE_COLUMNS];
   private final int pixel;
   private final int accent;
@@ -56,20 +60,38 @@ final class WaveSeekBar extends SeekBar {
   void setWaveState(boolean enabled, boolean animate) {
     animate &= enabled;
     if (waveEnabled == enabled && waveAnimate == animate) return;
-    if (waveEnabled != enabled) {
-      if (enabled) {
-        straightTint = getProgressTintList();
-        setProgressTintList(ColorStateList.valueOf(Color.TRANSPARENT));
-      } else {
-        // Restore the tint (including its disabled-state colors), not a substitute track.
-        setProgressTintList(straightTint);
-      }
-    }
     waveEnabled = enabled;
     waveAnimate = animate;
     stopTicks();
     if (!enabled) phase = 0f;
+    updateOverlayTint();
+    if (!liveWaveform) invalidate();
+  }
+
+  // UI thread only. The producer can reuse its source as soon as this call returns.
+  // No sample access or self-animation from the actual onDraw path.
+  void setLiveWaveform(boolean enabled, float[] samples) {
+    boolean modeChanged = liveWaveform != enabled;
+    boolean frameChanged = liveSamples.replace(enabled ? samples : null);
+    if (!modeChanged && !frameChanged) return;
+    liveWaveform = enabled;
+    livePathDirty |= frameChanged;
+    if (modeChanged) stopTicks();
+    updateOverlayTint();
     invalidate();
+  }
+
+  private void updateOverlayTint() {
+    boolean visible = liveWaveform ? liveSamples.size() != 0 : waveEnabled;
+    if (visible == overlayVisible) return;
+    overlayVisible = visible;
+    if (visible) {
+      straightTint = getProgressTintList();
+      setProgressTintList(ColorStateList.valueOf(Color.TRANSPARENT));
+    } else {
+      // Restore the tint (including its disabled-state colors), not a substitute track.
+      setProgressTintList(straightTint);
+    }
   }
 
   void setInteractionActive(boolean interacting) {
@@ -95,7 +117,7 @@ final class WaveSeekBar extends SeekBar {
   }
 
   private boolean shouldAnimate() {
-    return waveEnabled && waveAnimate && !interactionActive
+    return !liveWaveform && waveEnabled && waveAnimate && !interactionActive
         && isAttachedToWindow() && getWindowVisibility() == View.VISIBLE && isShown();
   }
 
@@ -121,7 +143,7 @@ final class WaveSeekBar extends SeekBar {
   @Override
   protected synchronized void onDraw(Canvas canvas) {
     super.onDraw(canvas);
-    if (!waveEnabled) return;
+    if (!overlayVisible) return;
 
     float range = (float) getMax() - getMin();
     float fraction = range <= 0 ? 0f : (getProgress() - getMin()) / range;
@@ -152,12 +174,19 @@ final class WaveSeekBar extends SeekBar {
     float amplitude = Math.min(1.7f * pixel, Math.max(0f, 0.5f * (getHeight()
         - getPaddingTop() - getPaddingBottom()) - 2.5f * pixel));
     float end = start + direction * length;
-    updatePath(start, direction, length, end, y, amplitude, pixel);
+    Path track;
+    if (liveWaveform) {
+      updateLivePath(start, direction, length, end, y, amplitude);
+      track = livePath;
+    } else {
+      updatePath(start, direction, length, end, y, amplitude, pixel);
+      track = wave;
+    }
     int save = canvas.save();
     // Keep the halo on the played side and put the circle back above the joint.
     canvas.clipRect(Math.min(start, end), 0, Math.max(start, end), getHeight());
     if (waveStrokes == null || strokesEnabled != isEnabled()) prepareWaveStrokes(isEnabled());
-    for (Paint stroke : waveStrokes) canvas.drawPath(wave, stroke);
+    for (Paint stroke : waveStrokes) canvas.drawPath(track, stroke);
     if (hasThumb) {
       // super drew the native thumb before the overlay. Repaint only its overlap with the
       // connector so the tip stays round; the unplayed side keeps its native drawing.
@@ -166,10 +195,46 @@ final class WaveSeekBar extends SeekBar {
     }
     canvas.restoreToCount(save);
 
+    if (liveWaveform) return; // Live redraws come from playback, progress, or UI state only.
     boolean visibleMotion = pixelStyle
         ? AmbientCadence.pixelWaveCanMove(length, pixel, amplitude) : amplitude > 0f;
     if (shouldAnimate() && visibleMotion) scheduleTick();
     else stopTicks();
+  }
+
+  private void updateLivePath(float start, float direction, float length, float end,
+      float y, float amplitude) {
+    if (!livePathDirty && start == liveStart && end == liveEnd && y == liveY
+        && amplitude == liveAmplitude) return;
+    livePathDirty = false;
+    liveStart = start;
+    liveEnd = end;
+    liveY = y;
+    liveAmplitude = amplitude;
+    livePath.rewind();
+    livePath.moveTo(start, y);
+    // Reserve a flat connector to the native thumb. Very short elapsed tracks
+    // simply show a straight segment, rather than squeezing in noisy subpixels.
+    float neck = Math.max(0f, length - 2f * pixel);
+    int columns = Math.min(liveSamples.size(), (int) (neck / pixel) - 1);
+    float offset = 0f;
+    for (int column = 0; amplitude > 0f && column < columns; column++) {
+      float distance = neck * (column + 1) / (columns + 1);
+      if (pixelStyle) distance = Math.round(distance / pixel) * pixel;
+      float x = start + direction * distance;
+      float level = -liveSamples.spread(column, columns) * amplitude;
+      if (pixelStyle) {
+        level = Math.round(level / pixel) * pixel;
+        if (offset == level) continue;
+        livePath.lineTo(x, y + offset);
+        offset = level;
+      }
+      livePath.lineTo(x, y + level);
+    }
+    float neckX = start + direction * neck;
+    if (pixelStyle && offset != 0f) livePath.lineTo(neckX, y + offset);
+    livePath.lineTo(neckX, y);
+    livePath.lineTo(end, y);
   }
 
   private void prepareWaveStrokes(boolean enabled) {

@@ -9,6 +9,8 @@ final class SettingsSearchTargetTest {
     first("おーれっど", SettingsSearchTarget.OLED);
     first("はどう", null);
     first("なみうつ", SettingsSearchTarget.WAVE);
+    first("real waveform", SettingsSearchTarget.LIVE_WAVE);
+    first("じつはけい", SettingsSearchTarget.LIVE_WAVE);
     first("ﾄﾞｯﾄ書体", SettingsSearchTarget.PIXEL_FONT);
     first("font", SettingsSearchTarget.FONT);
     first("vibration", SettingsSearchTarget.HAPTICS);
