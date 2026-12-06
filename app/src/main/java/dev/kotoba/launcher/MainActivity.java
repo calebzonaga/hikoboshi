@@ -8470,34 +8470,36 @@ public final class MainActivity extends Activity {
             io.execute(
               () -> {
                 if (generation != searchGeneration) return;
-                List<Lexicon.Word> hits;
+                OfflineDictionary.SearchResult hits;
                 boolean hasError = false;
                 try {
-                  hits = dictionary.search(q, signal);
+                  hits = dictionary.searchWithSuggestions(q, signal);
                 } catch (OperationCanceledException abandoned) {
                   return;
                 } catch (java.io.IOException | RuntimeException ex) {
                   if (signal.isCanceled()) return;
-                  hits = Lexicon.search(q);
+                  hits = new OfflineDictionary.SearchResult(Lexicon.search(q), Collections.emptyList());
                   hasError = true;
                   android.util.Log.w("Kotoba", "Dictionary unavailable", ex);
                 }
-                final List<Lexicon.Word> result = hits;
+                final OfflineDictionary.SearchResult response = hits;
                 final boolean fallback = hasError;
                 handler.post(
                     () -> {
                       if (dictionarySearch == signal) dictionarySearch = null;
-                      if (isFinishing() || isDestroyed()
-                          || generation != searchGeneration
-                          || !wordResults.isAttachedToWindow()
-                          || !e.getText().toString().trim().equals(q)) return;
+                      if (isFinishing() || isDestroyed() || signal.isCanceled()
+                          || !DictionarySpelling.canPublish(generation, searchGeneration,
+                              wordResults.isAttachedToWindow(), q, e.getText().toString())) return;
+                      List<Lexicon.Word> result = response.words;
                       wordResults.removeAllViews();
                       if (fallback)
                         wordResults.addView(glossText("オフライン辞書を読み込めませんでした。", "オフラインじしょをよみこめませんでした。", "The offline dictionary couldn’t be loaded.", 14, muted));
                       if (result.isEmpty() && !fallback) {
                         addSearchStatus(wordResults, "辞書に一致する言葉はありません。",
                             "じしょにいっちすることばはありません。", "No matching dictionary entries.");
-                        if (dictionaryPage)
+                        if (!response.suggestions.isEmpty())
+                          addDictionarySpellingSuggestions(wordResults, e, q, response.suggestions);
+                        else if (dictionaryPage)
                           addSearchStatus(wordResults, "別の表記や、かな・英語で検索してください。",
                               "べつのひょうきや、かな・えいごでけんさくしてください。",
                               "Try another spelling, kana, or English.");
@@ -8505,14 +8507,15 @@ public final class MainActivity extends Activity {
                       if (!result.isEmpty() && !dictionaryPage) {
                         gap(wordResults, 12);
                       }
-                      if (!result.isEmpty())
+                      if (!result.isEmpty()) {
                         addSearchHeading(wordResults, "辞書の結果", "じしょのけっか", "Dictionary results");
-                      Set<String> shown = new HashSet<>();
-                      Set<String> savedIds = savedWords.identities();
-                      for (Lexicon.Word w : result) {
-                        if (shown.size() == 24) break;
-                        String identity = SavedWordIndex.identity(w);
-                        if (shown.add(identity)) wordRow(wordResults, w, savedIds.contains(identity));
+                        Set<String> shown = new HashSet<>();
+                        Set<String> savedIds = savedWords.identities();
+                        for (Lexicon.Word w : result) {
+                          if (shown.size() == 24) break;
+                          String identity = SavedWordIndex.identity(w);
+                          if (shown.add(identity)) wordRow(wordResults, w, savedIds.contains(identity));
+                        }
                       }
                       if (returning != null && searchViewport != null
                           && searchViewport.getScrollY() < returning.scrollY)
@@ -8536,6 +8539,27 @@ public final class MainActivity extends Activity {
         });
     refresh.run();
     if (returning != null && searchViewport != null) searchViewport.post(restorePosition);
+  }
+
+  private void addDictionarySpellingSuggestions(LinearLayout section, EditText searchField,
+      String original, List<String> suggestions) {
+    TextView heading = text("もしかして… · Did you mean?", 15, accent);
+    heading.setAccessibilityHeading(true);
+    heading.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    heading.setPadding(dp(6), dp(5), dp(6), dp(4));
+    section.addView(heading, lp(-1, -2));
+    for (String suggestion : suggestions) {
+      String label = DictionarySpelling.display(original, suggestion);
+      TextView chip = button(label, "", "Search the dictionary for " + label, () -> {
+        if (!searchField.isAttachedToWindow()
+            || !original.equals(searchField.getText().toString().trim())) return;
+        searchField.setText(label);
+        searchField.setSelection(searchField.length());
+      });
+      chip.setContentDescription("検索 · Search for " + label);
+      section.addView(chip, lp(-1, -2));
+      gap(section, 6);
+    }
   }
 
   private void notesPage() {

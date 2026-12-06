@@ -46,38 +46,46 @@ final class WorldClockMap {
   }
 
   private static int[] buildLandRuns() {
-    int[] runs = new int[WIDTH * HEIGHT * 3];
+    int longest = 0;
+    for (int[] polygon : CONTINENTS) longest = Math.max(longest, polygon.length / 2);
+    double[] crossings = new double[longest];
+    boolean[] solid = new boolean[WIDTH];
+    int[] runs = new int[HEIGHT * 4 * 3];
     int count = 0;
     for (int row = 0; row < HEIGHT; row++) {
       double lat = NORTH - (row + .5) * (NORTH - SOUTH) / HEIGHT;
-      int start = -1;
-      for (int column = 0; column <= WIDTH; column++) {
-        boolean land = column < WIDTH && land(-180 + (column + .5) * 360 / WIDTH, lat);
-        if (land && start < 0) start = column;
-        else if (!land && start >= 0) {
-          runs[count++] = start;
-          runs[count++] = column;
-          runs[count++] = row;
-          start = -1;
+      Arrays.fill(solid, false);
+      for (int[] polygon : CONTINENTS) {
+        int edges = 0;
+        for (int a = 0, b = polygon.length - 2; a < polygon.length; b = a, a += 2) {
+          int ay = polygon[a + 1], by = polygon[b + 1];
+          if ((ay > lat) != (by > lat))
+            crossings[edges++] = (polygon[b] - polygon[a]) * (lat - ay) / (by - ay) + polygon[a];
         }
+        Arrays.sort(crossings, 0, edges);
+        for (int i = 0; i + 1 < edges; i += 2) {
+          int left = firstPixelAtOrAfter(crossings[i]);
+          int right = firstPixelAtOrAfter(crossings[i + 1]);
+          Arrays.fill(solid, left, right, true);
+        }
+      }
+      int column = 0;
+      while (column < WIDTH) {
+        if (!solid[column]) { column++; continue; }
+        int start = column++;
+        while (column < WIDTH && solid[column]) column++;
+        if (count + 3 > runs.length) runs = Arrays.copyOf(runs, runs.length * 2);
+        runs[count++] = start;
+        runs[count++] = column;
+        runs[count++] = row;
       }
     }
     return Arrays.copyOf(runs, count);
   }
 
-  private static boolean land(double lon, double lat) {
-    for (int[] polygon : CONTINENTS) {
-      boolean inside = false;
-      for (int a = 0, b = polygon.length - 2; a < polygon.length; b = a, a += 2) {
-        int ay = polygon[a + 1], by = polygon[b + 1];
-        if ((ay > lat) != (by > lat)
-            && lon < (polygon[b] - polygon[a]) * (lat - ay) / (by - ay) + polygon[a]) {
-          inside = !inside;
-        }
-      }
-      if (inside) return true;
-    }
-    return false;
+  // Same half-open spans and half-cell centers as the original point-in-polygon painter.
+  private static int firstPixelAtOrAfter(double longitude) {
+    return Math.max(0, Math.min(WIDTH, (int) Math.ceil((longitude + 180) * WIDTH / 360 - .5)));
   }
 
   static double pinX(HomeWeather.City city) { return (city.lon + 180) * WIDTH / 360; }

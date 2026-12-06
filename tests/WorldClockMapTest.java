@@ -19,6 +19,7 @@ public final class WorldClockMapTest {
         "Tap near a valid pin previews that city");
 
     int[] runs = WorldClockMap.landRuns();
+    check(java.util.Arrays.hashCode(runs) == 1950620974, "scanline optimization keeps the exact coastline pixels");
     check(runs.length >= 100 && runs.length % 3 == 0, "Recognizable rasterized land");
     for (int i = 0; i < runs.length; i += 3)
       check(runs[i] >= 0 && runs[i + 1] <= WorldClockMap.WIDTH && runs[i] < runs[i + 1]

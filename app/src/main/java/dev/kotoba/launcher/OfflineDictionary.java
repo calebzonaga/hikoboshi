@@ -3,9 +3,9 @@ package dev.kotoba.launcher;
 import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteException;
 import android.os.CancellationSignal;
 import java.io.*;
-import java.text.Normalizer;
 import java.util.*;
 
 final class OfflineDictionary implements Closeable {
@@ -23,44 +23,34 @@ final class OfflineDictionary implements Closeable {
   private final Context context;
   private SQLiteDatabase db;
   private DailyWordIndex dailyIndex;
+  private boolean spellingVocabularyOpen;
 
   OfflineDictionary(Context context) {
     this.context = context.getApplicationContext();
   }
 
   private SQLiteDatabase database() throws IOException {
+    return database(null);
+  }
+
+  private SQLiteDatabase database(CancellationSignal signal) throws IOException {
+    Runnable checkCanceled = signal == null ? () -> {} : signal::throwIfCanceled;
+    checkCanceled.run();
     if (db != null) return db;
     File target = new File(context.getNoBackupFilesDir(), ASSET);
-    if (!target.exists()) {
-      // A recreated Activity can overlap the first copy. Only publish a fully written file.
+    if (!target.isFile()) {
+      // A recreated Activity can overlap the first copy. Never publish partial bytes.
       synchronized (INSTALL_LOCK) {
-        if (!target.exists()) {
-          File temp = File.createTempFile("jmdict-v1-", ".tmp", target.getParentFile());
-          try {
-            try (InputStream in = context.getAssets().open(ASSET);
-                OutputStream out = new BufferedOutputStream(new FileOutputStream(temp))) {
-              byte[] buf = new byte[65536];
-              for (int n; (n = in.read(buf)) != -1; ) out.write(buf, 0, n);
-            }
-            if (!temp.renameTo(target)) throw new IOException("Cannot install dictionary");
-          } finally {
-            if (temp.exists()) temp.delete();
-          }
-        }
+        DictionaryAssetInstall.install(target, () -> context.getAssets().open(ASSET), checkCanceled);
       }
     }
+    checkCanceled.run();
     db = SQLiteDatabase.openDatabase(target.getPath(), null, SQLiteDatabase.OPEN_READONLY);
     return db;
   }
 
   static String normalize(String text) {
-    String input = Normalizer.normalize(text.trim(), Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
-    StringBuilder out = new StringBuilder(input.length());
-    for (int i = 0; i < input.length(); i++) {
-      char ch = input.charAt(i);
-      out.append(ch >= 'ァ' && ch <= 'ヶ' ? (char) (ch - 0x60) : ch);
-    }
-    return out.toString();
+    return DictionarySpelling.normalize(text);
   }
 
   synchronized List<Lexicon.Word> search(String raw, CancellationSignal signal) throws IOException {
@@ -105,6 +95,63 @@ final class OfflineDictionary implements Closeable {
     return new ArrayList<>(items.values());
   }
 
+  static final class SearchResult {
+    final List<Lexicon.Word> words;
+    final List<String> suggestions;
+
+    SearchResult(List<Lexicon.Word> words, List<String> suggestions) {
+      this.words = words;
+      this.suggestions = suggestions;
+    }
+  }
+
+  /** Run ordinary ranked search unchanged. Guess spellings only when it returns nothing. */
+  synchronized SearchResult searchWithSuggestions(String raw, CancellationSignal signal)
+      throws IOException {
+    List<Lexicon.Word> words = search(raw, signal);
+    if (!words.isEmpty()) return new SearchResult(words, Collections.emptyList());
+    String query = normalize(raw).trim();
+    if (!DictionarySpelling.shouldCheck(true, query))
+      return new SearchResult(words, Collections.emptyList());
+    signal.throwIfCanceled();
+    try {
+      return new SearchResult(words, suggestSpellings(query, signal));
+    } catch (SQLiteException optionalIndexUnavailable) {
+      // Missing optional vocabulary support must not mark a healthy dictionary as unavailable.
+      signal.throwIfCanceled();
+      return new SearchResult(words, Collections.emptyList());
+    }
+  }
+
+  private List<String> suggestSpellings(String query, CancellationSignal signal) throws IOException {
+    Map<String, Integer> edits = DictionarySpelling.candidates(query, signal::throwIfCanceled);
+    boolean english = DictionarySpelling.script(query) == DictionarySpelling.Script.ENGLISH;
+    SQLiteDatabase sql = database(signal);
+    if (english && !spellingVocabularyOpen) {
+      // fts4aux seeks whole terms in the existing FTS index, without creating a second lexicon.
+      // The temp table belongs to the same read-only-main, single-connection database.
+      sql.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS temp.spelling_terms USING fts4aux(main,english)");
+      spellingVocabularyOpen = true;
+    }
+    List<DictionarySpelling.Hit> matches = new ArrayList<>();
+    String[] keys = edits.keySet().toArray(new String[0]);
+    for (int start = 0; start < keys.length; start += DictionarySpelling.BATCH) {
+      signal.throwIfCanceled();
+      int end = Math.min(keys.length, start + DictionarySpelling.BATCH);
+      String[] args = Arrays.copyOfRange(keys, start, end);
+      String bounds = "(" + String.join(",", Collections.nCopies(args.length, "?")) + ")";
+      String sqlQuery = english
+          ? "SELECT term,0,documents FROM temp.spelling_terms WHERE term IN " + bounds + " AND col='*'"
+          : "SELECT key,max(priority),count(*) FROM lookup WHERE key IN " + bounds + " GROUP BY key";
+      try (Cursor cursor = sql.rawQuery(sqlQuery, args, signal)) {
+        while (cursor.moveToNext())
+          matches.add(new DictionarySpelling.Hit(cursor.getString(0), cursor.getInt(1), cursor.getInt(2)));
+      }
+    }
+    signal.throwIfCanceled();
+    return DictionarySpelling.rank(edits, matches);
+  }
+
   /** Reader lookup must not accidentally define a longer word that merely shares a prefix. */
   synchronized List<Lexicon.Word> readerExact(String raw, CancellationSignal signal) throws IOException {
     signal.throwIfCanceled();
@@ -126,7 +173,7 @@ final class OfflineDictionary implements Closeable {
     if (dailyIndex == null)
       dailyIndex = DailyWordIndex.read(context.getAssets().open("daily-word-index.bin"));
     int ordinal = DailyWordIndex.ordinal(day, advance, dailyIndex.count);
-    SQLiteDatabase sql = database();
+    SQLiteDatabase sql = database(signal);
     signal.throwIfCanceled();
     try (Cursor c = sql.rawQuery(
         "SELECT id,writing,reading,gloss FROM entries WHERE id>=? AND id<? AND id<>9999999"
@@ -157,5 +204,6 @@ final class OfflineDictionary implements Closeable {
       db.close();
       db = null;
     }
+    spellingVocabularyOpen = false;
   }
 }
