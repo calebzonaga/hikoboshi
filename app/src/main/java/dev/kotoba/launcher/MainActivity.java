@@ -71,6 +71,45 @@ public final class MainActivity extends Activity {
   private static final long SEARCH_ENTRY_MS = 230L;
   private static final android.view.animation.Interpolator SEARCH_DROP =
       new android.view.animation.PathInterpolator(.18f, .75f, .30f, 1f);
+  private static final String PLAYER_BETA = "now_playing_beta";
+  private static final int REQUEST_BETA_MP3 = 21, MAX_BETA_TRACKS = 32;
+  private static final class BetaTrack {
+    final Uri uri;
+    final String name;
+    BetaTrack(Uri uri, String name) { this.uri = uri; this.name = name; }
+  }
+  private final ArrayList<BetaTrack> betaTracks = new ArrayList<>();
+  private final java.util.concurrent.ThreadPoolExecutor betaPickerIo = IdleWorker.serial("Hikoboshi-mp3-picker");
+  private CancellationSignal betaPickerSignal;
+  private java.util.concurrent.Future<?> betaPickerJob;
+  private int betaSelected = -1, betaPlayingIndex = -1, betaPickerGeneration;
+  private boolean betaQueueArmed, betaOpenWanted, betaClosing;
+  private boolean betaSwipeArmed, betaSwipeHiding, betaSwipeConsumed;
+  private float betaSwipeX, betaSwipeY;
+  private final int[] betaTouchLocation = new int[2];
+  private MediaController betaExternal;
+  private BetaPlayerView betaPlayerView;
+  private FrameLayout betaLayer;
+  private View betaUnderlay;
+  private View betaMorph, betaCenter, betaDockAnchor;
+  private int betaUnderlayAccessibility;
+  private android.animation.ValueAnimator betaTransition;
+  private final BetaMp3PlaybackService.Listener betaSessionListener = new BetaMp3PlaybackService.Listener() {
+    @Override public void onSessionChanged(MediaSession.Token token) {
+      if (active && betaEnabled()) betaMediaChanged();
+    }
+    @Override public void onError(String message) {
+      if (active && betaEnabled()) {
+        betaQueueArmed = betaSelected >= 0;
+        updateBetaTrack(seek == null ? 0 : seek.getProgress(), duration());
+        toast(message);
+      }
+    }
+    @Override public void onCompleted() {
+      if (active && betaEnabled() && betaPlayingIndex >= 0 && betaPlayingIndex + 1 < betaTracks.size())
+        playBetaTrack(betaPlayingIndex + 1);
+    }
+  };
   private static final String LAST_MEDIA_PACKAGE = "last_observed_media_package";
   private String query = "", renderedPage = "";
   private boolean renderedPlayer, focusSearch;
@@ -459,6 +498,10 @@ public final class MainActivity extends Activity {
     if (dictionaryWarm) keepDictionaryWarmFor(30_000L);
     active = true;
     if (degraded) return;
+    if (betaEnabled()) {
+      BetaMp3PlaybackService.setListener(betaSessionListener);
+      betaMediaChanged();
+    }
     optionalStartup("Screen power status", () -> {
       PowerManager power = getSystemService(PowerManager.class);
       screenInteractive = power == null || power.isInteractive();
@@ -514,6 +557,8 @@ public final class MainActivity extends Activity {
   @Override
   protected void onPause() {
     active = false;
+    if (betaEnabled()) BetaMp3PlaybackService.setListener(null);
+    betaExternal = null;
     // A pending OS consent flow may return on resume; an already-granted token
     // may not sit unused through a separate trip out of the launcher.
     if (waveApprovedConsent != null) discardWaveConsent();
@@ -584,6 +629,10 @@ public final class MainActivity extends Activity {
 
   @Override
   protected void onDestroy() {
+    betaOpenWanted = false;
+    cancelBetaPicker();
+    betaPickerIo.shutdownNow();
+    removeBetaLayer();
     discardWaveConsent();
     stopLiveWave();
     cancelPendingSearch();
@@ -893,6 +942,10 @@ public final class MainActivity extends Activity {
       queueHaptic("back");
       return;
     }
+    if (betaLayer != null) {
+      closeBetaPlayer(true);
+      return;
+    }
     if (page.equals("settings") && closeSettingsTopic()) return;
     if (expanding) {
       expanding = false;
@@ -1163,6 +1216,10 @@ public final class MainActivity extends Activity {
     if (view.getPaddingLeft() != left || view.getPaddingTop() != safeTop
         || view.getPaddingRight() != right || view.getPaddingBottom() != bottom)
       view.setPadding(left, safeTop, right, bottom);
+    if (view == root && betaLayer != null && (betaLayer.getPaddingLeft() != left
+        || betaLayer.getPaddingTop() != safeTop || betaLayer.getPaddingRight() != right
+        || betaLayer.getPaddingBottom() != bottom))
+      betaLayer.setPadding(left, safeTop, right, bottom);
     if (view == root && notchWifi != null && notchBattery != null)
       placeNotchIndicators(view, cutout, left, top, right);
     if (playbackDock != null) {
@@ -2053,7 +2110,13 @@ public final class MainActivity extends Activity {
       windowContent = surface;
     }
     attachInsets(root, dock);
+    boolean reopenBeta = betaOpenWanted && betaEnabled();
+    if (betaLayer != null) removeBetaLayer();
     setContentView(windowContent);
+    if (reopenBeta) handler.post(() -> {
+      if (!isDestroyed() && betaOpenWanted && betaEnabled() && betaLayer == null)
+        showBetaPlayer(false);
+    });
     applyCrtFilter();
     applySystemBars();
     root.requestApplyInsets();
@@ -7241,7 +7304,8 @@ public final class MainActivity extends Activity {
       if (!mediaAccessGranted) {
         cancelMediaConnectionRetry();
         stopMediaListening();
-        changeController(null);
+        betaExternal = null;
+        changeController(betaLocalController());
         updateMedia();
         return;
       }
@@ -7268,7 +7332,8 @@ public final class MainActivity extends Activity {
 
   private void mediaConnectionUnavailable(RuntimeException failure) {
     if (failure != null) android.util.Log.d(LOG_TAG, "Playback status unavailable", failure);
-    changeController(null);
+    betaExternal = null;
+    changeController(betaLocalController());
     mediaSessionSnapshot = false;
     mediaSessionUnavailable = true;
     updateMedia();
@@ -7324,8 +7389,16 @@ public final class MainActivity extends Activity {
   }
 
   private void selectMediaSession(List<MediaController> sessions) {
-    changeController(MediaDockStatus.selectSession(sessions,
-        c -> observedMediaStatus(c.getPlaybackState())));
+    // Framework sessions may outlive our in-process local token briefly during opt-out.
+    // Keep the external list external, even while a retired service is closing.
+    List<MediaController> external = new ArrayList<>();
+    if (sessions != null) for (MediaController session : sessions)
+      if (session != null && !getPackageName().equals(session.getPackageName())) external.add(session);
+    MediaController selected = MediaDockStatus.selectSession(external,
+        c -> observedMediaStatus(c.getPlaybackState()));
+    if (betaEnabled()) betaExternal = selected;
+    MediaController local = betaLocalController();
+    changeController(local != null ? local : selected);
     mediaSessionSnapshot = true;
     mediaSessionUnavailable = false;
     if (listeningToMedia) cancelMediaConnectionRetry();
@@ -7446,6 +7519,7 @@ public final class MainActivity extends Activity {
     resetPixelCover(null);
     art(mediaArt, mediaGlyph, null, false);
     art(expandedArt, expandedGlyph, null, false);
+    if (betaPlayerView != null) betaPlayerView.setArtwork(null);
   }
 
   private void updateMediaArtwork() {
@@ -7482,6 +7556,7 @@ public final class MainActivity extends Activity {
     Bitmap shown = ready ? pixelCover : original;
     art(mediaArt, mediaGlyph, shown, ready);
     art(expandedArt, expandedGlyph, shown, ready);
+    if (betaPlayerView != null && !betaQueueArmed) betaPlayerView.setArtwork(shown);
   }
 
   private void updateMedia() {
@@ -7490,15 +7565,17 @@ public final class MainActivity extends Activity {
     MediaMetadata m = mediaMetadata;
     PlaybackState state = playbackState;
     boolean playing = playing(state);
-    MediaDockStatus status = MediaDockStatus.resolve(mediaAccessGranted, mediaSessionSnapshot,
-        mediaSessionUnavailable, controller != null, observedMediaStatus(state));
+    boolean local = isBetaLocal();
+    MediaDockStatus status = MediaDockStatus.resolve(local ? Boolean.TRUE : mediaAccessGranted,
+        local || mediaSessionSnapshot, !local && mediaSessionUnavailable,
+        controller != null, observedMediaStatus(state));
     updateMediaVisualizer();
     String livePlayer = mediaPackage(controller);
     syncLiveWave(livePlayer, playing);
     if (!livePlayer.isEmpty() && mediaState(state) && !livePlayer.equals(get(LAST_MEDIA_PACKAGE, "")))
       put(LAST_MEDIA_PACKAGE, livePlayer);
     String target = mediaTarget();
-    boolean canOpenPlayer = !target.isEmpty();
+    boolean canOpenPlayer = betaEnabled() || !target.isEmpty();
     int artworkInk = controller == null && !canOpenPlayer
         ? readableSecondary(muted, well, bg) : accent;
     if (mediaGlyph != null && mediaGlyph.getCurrentTextColor() != artworkInk)
@@ -7522,7 +7599,8 @@ public final class MainActivity extends Activity {
     setMediaLink(mediaBar, canOpenPlayer);
     setMediaLink(mediaAlbum, canOpenPlayer);
     setMediaLink(mediaText, canOpenPlayer);
-    String appAction = target.equals(livePlayer) ? "プレーヤーを開く · Open player app"
+    String appAction = betaEnabled() ? "再生プレーヤー（ベータ） · Open player beta"
+        : target.equals(livePlayer) ? "プレーヤーを開く · Open player app"
         : "最後のプレーヤーを開く · Open last player app";
     mediaAlbum.setContentDescription(canOpenPlayer ? appAction : null);
     mediaAlbum.setImportantForAccessibility(canOpenPlayer
@@ -7550,8 +7628,9 @@ public final class MainActivity extends Activity {
     playButton.setContentDescription(
         playing ? "一時停止 · Pause"
             : controller == null ? "再生する項目なし · Nothing to play" : "再生 · Play");
-    boolean prev = allows(PlaybackState.ACTION_SKIP_TO_PREVIOUS),
-        next = allows(PlaybackState.ACTION_SKIP_TO_NEXT);
+    boolean prev = local ? betaPlayingIndex > 0 : allows(PlaybackState.ACTION_SKIP_TO_PREVIOUS),
+        next = local ? betaPlayingIndex >= 0 && betaPlayingIndex + 1 < betaTracks.size()
+            : allows(PlaybackState.ACTION_SKIP_TO_NEXT);
     updateTransportAvailability(prevButton, prev, false);
     updateTransportAvailability(nextButton, next, false);
     long playAction = playing ? PlaybackState.ACTION_PAUSE : PlaybackState.ACTION_PLAY;
@@ -7657,6 +7736,10 @@ public final class MainActivity extends Activity {
   }
 
   private void openPlayingApp() {
+    if (betaEnabled()) {
+      showBetaPlayer(true);
+      return;
+    }
     MediaController current = controller;
     String livePackage = mediaPackage(current);
     String pkg = mediaTarget();
@@ -7706,11 +7789,17 @@ public final class MainActivity extends Activity {
         playing ? state.getLastPositionUpdateTime() : 0, state.getPlaybackSpeed(),
         SystemClock.elapsedRealtime());
     if (!seeking && seek.getProgress() != progress) seek.setProgress(progress);
+    updateBetaTrack(progress, len);
     if (active && screenInteractive && playing && len > 0 && state.getPosition() >= 0)
       handler.postDelayed(mediaProgress, 1000);
   }
 
   private void command(int type) {
+    if (isBetaLocal() && type != 1) {
+      int next = betaPlayingIndex + (type == 0 ? -1 : 1);
+      if (betaPlayingIndex >= 0 && next >= 0 && next < betaTracks.size()) playBetaTrack(next);
+      return;
+    }
     if (controller == null) return;
     MediaController.TransportControls controls = controller.getTransportControls();
     boolean playing = playing(playbackState);
@@ -7870,6 +7959,8 @@ public final class MainActivity extends Activity {
     }
     liveWaveSamples = state == LiveWaveformCapture.LIVE && waveSamplingEnabled ? samples : null;
     if (seek != null) seek.setLiveWaveform(true, liveWaveSamples);
+    if (betaPlayerView != null && !betaQueueArmed && !isBetaLocal())
+      betaPlayerView.setLiveWaveform(liveWaveSamples);
     if (liveWaveState != state) {
       liveWaveState = state;
       updateWaveStatusLine();
@@ -7887,6 +7978,7 @@ public final class MainActivity extends Activity {
       LiveWaveformCapture.stop(this);
     }
     if (seek != null) seek.setLiveWaveform(flag(MEDIA_LIVE_WAVE, false), null);
+    if (betaPlayerView != null) betaPlayerView.setLiveWaveform(null);
     updateWaveStatusLine();
   }
 
@@ -7918,6 +8010,12 @@ public final class MainActivity extends Activity {
     card.removeViewAt(card.getChildCount() - 1); // A lone row has nothing to divide.
     body.addView(card, lp(-1, -2));
     gap(body, 12);
+    toggle(body, "再生プレーヤー（ベータ）", "さいせいプレーヤー（ベータ）",
+        "Now Playing (Beta): a quick wheel for your current external player or MP3 files you choose.",
+        PLAYER_BETA, false, this::betaToggleChanged);
+    if (betaEnabled())
+      body.addView(settingsButton("再生プレーヤーを開く", "さいせいプレーヤーをひらく",
+          "Open Now Playing (Beta)", () -> showBetaPlayer(true)), lp(-1, 48));
     toggle(body, "波打つ再生バー", "なみうつさいせいバー",
         "Show a glowing wave on the played portion, including while paused if animations are enabled.",
         MEDIA_WAVE, false, this::updateAmbientMotion);
@@ -7998,6 +8096,349 @@ public final class MainActivity extends Activity {
         queueHaptic(cues.haptic);
         playUiSound(cues.sound);
       }
+    }
+  }
+
+  private boolean betaEnabled() { return prefs != null && flag(PLAYER_BETA, false); }
+
+  private MediaController betaLocalController() {
+    if (!betaEnabled()) return null;
+    MediaSession.Token token = BetaMp3PlaybackService.token();
+    if (token == null) return null;
+    if (controller != null && token.equals(controller.getSessionToken())) return controller;
+    return BetaMp3PlaybackService.controller(this);
+  }
+
+  private boolean isBetaLocal() {
+    if (!betaEnabled() || controller == null) return false;
+    MediaSession.Token token = BetaMp3PlaybackService.token();
+    return token != null && token.equals(controller.getSessionToken());
+  }
+
+  private void betaMediaChanged() {
+    MediaController local = betaLocalController();
+    if (local != null) {
+      changeController(local);
+      updateMedia();
+    } else {
+      changeController(betaExternal);
+      updateMedia();
+      if (active && betaExternal == null && mediaManager != null
+          && Boolean.TRUE.equals(mediaAccessGranted)) connectMedia();
+    }
+  }
+
+  private void betaToggleChanged() {
+    if (betaEnabled()) {
+      BetaMp3PlaybackService.setListener(betaSessionListener);
+      betaMediaChanged();
+    } else {
+      closeBetaPlayer(false);
+      cancelBetaPicker();
+      betaQueueArmed = false;
+      betaTracks.clear();
+      betaSelected = betaPlayingIndex = -1;
+      BetaMp3PlaybackService.setListener(null);
+      BetaMp3PlaybackService.stop(this);
+      changeController(null);
+      refreshMediaConnection();
+    }
+    render();
+  }
+
+  private void showBetaPlayer(boolean animate) {
+    if (!betaEnabled() || isFinishing() || isDestroyed() || betaLayer != null) return;
+    FrameLayout content = findViewById(android.R.id.content);
+    if (content == null || content.getChildCount() == 0) return;
+    betaOpenWanted = true;
+    betaClosing = false;
+    betaUnderlay = content.getChildAt(0);
+    betaUnderlayAccessibility = betaUnderlay.getImportantForAccessibility();
+    betaUnderlay.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+    betaTracksViewRevision = -1;
+    betaLayer = new FrameLayout(this);
+    FrameLayout overlay = betaLayer;
+    overlay.setClickable(true);
+    overlay.setBackgroundColor(bg);
+    if (root != null)
+      overlay.setPadding(root.getPaddingLeft(), root.getPaddingTop(),
+          root.getPaddingRight(), root.getPaddingBottom());
+    betaPlayerView = new BetaPlayerView(this, !lightNavigation, new BetaPlayerView.Listener() {
+      @Override public void onAction(BetaPlayerView.Action action) {
+        switch (action) {
+          case PREVIOUS_TRACK: command(0); break;
+          case PLAY_PAUSE:
+            if (betaQueueArmed && betaSelected >= 0) playBetaTrack(betaSelected);
+            else if (controller == null && betaSelected >= 0) playBetaTrack(betaSelected);
+            else command(1);
+            break;
+          case NEXT_TRACK: command(2); break;
+          case PICK_MP3: pickBetaTracks(); break;
+          case USE_EXTERNAL:
+            betaQueueArmed = false;
+            betaPlayingIndex = -1;
+            BetaMp3PlaybackService.stop(MainActivity.this);
+            betaMediaChanged();
+            break;
+          case CLOSE: closeBetaPlayer(true); break;
+        }
+      }
+      @Override public void onTrackSelected(int index) {
+        if (index < 0 || index >= betaTracks.size()) return;
+        betaSelected = index;
+        betaQueueArmed = true;
+        updateBetaTrack(seek == null ? 0 : seek.getProgress(), duration());
+      }
+    });
+    betaPlayerView.setPalette(bg, well, fg, muted, accent);
+    betaPlayerView.setTypeface(uiTypeface);
+    overlay.addView(betaPlayerView, new FrameLayout.LayoutParams(-1, -1));
+    content.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+    updateBetaTrack(seek == null ? 0 : seek.getProgress(), duration());
+    betaDockAnchor = playButton;
+    betaCenter = betaPlayerView.playPauseControl();
+    if (!animate || !motion() || betaDockAnchor == null || betaCenter == null) return;
+    overlay.setAlpha(0f);
+    overlay.post(() -> {
+      if (overlay != betaLayer || betaClosing) return;
+      animateBetaPlayer(false);
+    });
+  }
+
+  private void animateBetaPlayer(boolean closing) {
+    FrameLayout layer = betaLayer;
+    if (layer == null) return;
+    if (betaTransition != null && betaTransition.isRunning()) {
+      betaTransition.reverse();
+      return;
+    }
+    if (betaDockAnchor == null || betaCenter == null || !betaDockAnchor.isAttachedToWindow()
+        || betaDockAnchor.getWidth() <= 0 || betaCenter.getWidth() <= 0 || !motion()) {
+      if (closing) removeBetaLayer();
+      else layer.setAlpha(1f);
+      return;
+    }
+    int[] surface = new int[2], start = new int[2], end = new int[2];
+    layer.getLocationOnScreen(surface);
+    betaDockAnchor.getLocationOnScreen(start);
+    betaCenter.getLocationOnScreen(end);
+    View dockPlay = betaDockAnchor, wheelPlay = betaCenter;
+    int sw = dockPlay.getWidth(), sh = dockPlay.getHeight();
+    int ew = wheelPlay.getWidth(), eh = wheelPlay.getHeight();
+    TextView ghost = text(playing(playbackState) ? "Ⅱ" : "▶", 20, fg);
+    ghost.setGravity(Gravity.CENTER);
+    ghost.setBackground(bowedShell(dp(13), dp(1), well, bg, accent));
+    ghost.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    FrameLayout.LayoutParams box = new FrameLayout.LayoutParams(ew, eh);
+    layer.addView(ghost, box);
+    betaMorph = ghost;
+    wheelPlay.setAlpha(0f);
+    dockPlay.setAlpha(0f);
+    layer.setAlpha(1f);
+    // Only composited properties change during the transition; no per-frame layout.
+    View screen = betaPlayerView;
+    Drawable plate = layer.getBackground();
+    android.animation.ValueAnimator animator = android.animation.ValueAnimator.ofFloat(0f, 1f);
+    betaTransition = animator;
+    animator.setDuration(250L);
+    animator.setInterpolator(PAGE_SLIDE);
+    animator.addUpdateListener(a -> {
+      float f = (float) a.getAnimatedValue();
+      plate.setAlpha(Math.round(f * 255));
+      screen.setAlpha(f);
+      screen.setTranslationY((1f - f) * dp(18));
+      ghost.setTranslationX(start[0] + (sw - ew) / 2f - surface[0]
+          + f * (end[0] - start[0] - (sw - ew) / 2f));
+      ghost.setTranslationY(start[1] + (sh - eh) / 2f - surface[1]
+          + f * (end[1] - start[1] - (sh - eh) / 2f));
+      ghost.setScaleX(sw / (float) ew + f * (1f - sw / (float) ew));
+      ghost.setScaleY(sh / (float) eh + f * (1f - sh / (float) eh));
+    });
+    animator.addListener(new android.animation.AnimatorListenerAdapter() {
+      @Override public void onAnimationEnd(android.animation.Animator ignored) {
+        if (betaLayer != layer || betaTransition != animator) return;
+        betaTransition = null;
+        layer.removeView(ghost);
+        betaMorph = null;
+        dockPlay.setAlpha(1f);
+        wheelPlay.setAlpha(1f);
+        if (betaClosing) removeBetaLayer();
+        else {
+          plate.setAlpha(255);
+          screen.setAlpha(1f);
+          screen.setTranslationY(0f);
+        }
+      }
+    });
+    if (closing) animator.reverse();
+    else animator.start();
+  }
+
+  private void closeBetaPlayer(boolean animate) {
+    betaOpenWanted = false;
+    if (betaLayer == null || betaClosing) return;
+    betaClosing = true;
+    if (animate) animateBetaPlayer(true);
+    else removeBetaLayer();
+  }
+
+  private void removeBetaLayer() {
+    android.animation.ValueAnimator animator = betaTransition;
+    betaTransition = null;
+    if (animator != null) animator.cancel();
+    if (betaDockAnchor != null) betaDockAnchor.setAlpha(1f);
+    if (betaCenter != null) betaCenter.setAlpha(1f);
+    betaMorph = betaDockAnchor = betaCenter = null;
+    if (betaUnderlay != null) betaUnderlay.setImportantForAccessibility(betaUnderlayAccessibility);
+    betaUnderlay = null;
+    if (betaLayer != null && betaLayer.getParent() instanceof ViewGroup)
+      ((ViewGroup) betaLayer.getParent()).removeView(betaLayer);
+    betaPlayerView = null;
+    betaLayer = null;
+    betaClosing = false;
+  }
+
+  private void updateBetaTrack(int progress, long len) {
+    if (betaPlayerView == null) return;
+    boolean local = isBetaLocal();
+    BetaTrack selected = betaSelected >= 0 && betaSelected < betaTracks.size()
+        ? betaTracks.get(betaSelected) : null;
+    CharSequence title = mediaTitle == null ? "再生 · Playback" : mediaTitle.getText();
+    CharSequence artist = mediaSub == null ? "" : mediaSub.getText();
+    boolean ready = playing(playbackState);
+    int current = local ? betaPlayingIndex : betaSelected;
+    if (betaQueueArmed && selected != null) {
+      title = selected.name;
+      artist = "ローカル MP3 · Press Play";
+      local = true;
+      ready = false;
+      len = 0;
+      progress = 0;
+      current = betaSelected;
+    } else if (local && selected != null && mediaMetadata == null) {
+      title = selected.name;
+      artist = "ローカル MP3 · Local MP3";
+    }
+    betaPlayerView.setTrack(title, artist, ready,
+        MediaTimeline.target(len, progress), len, local);
+    betaPlayerView.setLiveWaveform(local ? null : liveWaveSamples);
+    Drawable cover = mediaArt == null ? null : mediaArt.getDrawable();
+    betaPlayerView.setArtwork(!betaQueueArmed && cover instanceof BitmapDrawable
+        ? ((BitmapDrawable) cover).getBitmap() : null);
+    if (betaTracksViewRevision != betaQueueRevision || betaTracksViewIndex != current) {
+      ArrayList<String> names = new ArrayList<>();
+      for (BetaTrack entry : betaTracks) names.add(entry.name);
+      betaPlayerView.setLocalTracks(names, current);
+      betaTracksViewRevision = betaQueueRevision;
+      betaTracksViewIndex = current;
+    }
+  }
+
+  private int betaQueueRevision, betaTracksViewRevision = -1, betaTracksViewIndex = -2;
+
+  private void pickBetaTracks() {
+    try {
+      Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+          .setType("audio/mpeg").addCategory(Intent.CATEGORY_OPENABLE)
+          .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true).putExtra(Intent.EXTRA_LOCAL_ONLY, true);
+      startActivityForResult(pick, REQUEST_BETA_MP3);
+    } catch (ActivityNotFoundException | SecurityException e) {
+      toast("MP3 ファイルを選べません · Can't open the MP3 picker");
+    }
+  }
+
+  private void cancelBetaPicker() {
+    betaPickerGeneration++;
+    CancellationSignal prior = betaPickerSignal;
+    betaPickerSignal = null;
+    if (prior != null) {
+      try { prior.cancel(); } catch (RuntimeException unavailable) {
+        android.util.Log.d(LOG_TAG, "Document provider cancellation unavailable", unavailable);
+      }
+    }
+    if (betaPickerJob != null) {
+      betaPickerJob.cancel(true);
+      betaPickerJob = null;
+      betaPickerIo.purge();
+    }
+  }
+
+  private void receiveBetaTracks(Intent data) {
+    cancelBetaPicker();
+    final int generation = betaPickerGeneration;
+    final LinkedHashSet<Uri> picked = new LinkedHashSet<>();
+    ClipData clips = data.getClipData();
+    if (clips != null) {
+      for (int i = 0; i < Math.min(MAX_BETA_TRACKS, clips.getItemCount()); i++) {
+        Uri uri = clips.getItemAt(i).getUri();
+        if (uri != null && "content".equals(uri.getScheme())) picked.add(uri);
+      }
+    } else if (data.getData() != null && "content".equals(data.getData().getScheme())) {
+      picked.add(data.getData());
+    }
+    if (picked.isEmpty() || betaPickerIo.isShutdown()) return;
+    // An unresponsive document provider must never stall the word list or notes.
+    CancellationSignal signal = new CancellationSignal();
+    betaPickerSignal = signal;
+    betaPickerJob = betaPickerIo.submit(() -> {
+      ArrayList<BetaTrack> found = new ArrayList<>();
+      ContentResolver resolver = getContentResolver();
+      for (Uri uri : picked) {
+        if (signal.isCanceled()) return;
+        try (android.database.Cursor cursor = resolver.query(uri,
+            new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null, signal)) {
+          String title = cursor != null && cursor.moveToFirst() ? cursor.getString(0) : null;
+          // The picker requests MPEG audio and the service validates the actual audio stream. No
+          // extra synchronous provider calls or filesystem guesses are necessary.
+          if (title == null || title.trim().isEmpty()) title = "Local MP3";
+          title = title.replaceAll("[\\p{Cntrl}\\p{Cf}]", " ").trim();
+          if (title.length() > 100) title = title.substring(0, 100);
+          if (title.isEmpty()) title = "Local MP3";
+          found.add(new BetaTrack(uri, title));
+        } catch (RuntimeException inaccessible) {
+          // Revoked or unavailable document. Don't try a path or a network fallback.
+        }
+      }
+      handler.post(() -> {
+        if (isDestroyed() || generation != betaPickerGeneration || !betaEnabled()) return;
+        betaPickerSignal = null;
+        betaPickerJob = null;
+        int first = -1;
+        for (BetaTrack track : found) {
+          int duplicate = -1;
+          for (int i = 0; i < betaTracks.size(); i++)
+            if (betaTracks.get(i).uri.equals(track.uri)) { duplicate = i; break; }
+          if (duplicate >= 0) {
+            if (first < 0) first = duplicate;
+          } else if (betaTracks.size() < MAX_BETA_TRACKS) {
+            if (first < 0) first = betaTracks.size();
+            betaTracks.add(track);
+          }
+        }
+        if (first < 0) {
+          toast("MP3 ファイルを追加できません · No MP3s added");
+          return;
+        }
+        betaSelected = first;
+        betaQueueArmed = true;
+        betaQueueRevision++;
+        updateBetaTrack(seek == null ? 0 : seek.getProgress(), duration());
+      });
+    });
+  }
+
+  private void playBetaTrack(int index) {
+    if (!active || !screenInteractive || !betaEnabled() || index < 0 || index >= betaTracks.size()) return;
+    // The service asks for audio focus only after the selected track is ready.
+    // A broken or revoked document must not prematurely pause external music.
+    BetaTrack track = betaTracks.get(index);
+    betaSelected = betaPlayingIndex = index;
+    betaQueueArmed = false;
+    try {
+      BetaMp3PlaybackService.play(this, track.uri, track.name);
+    } catch (RuntimeException unavailable) {
+      betaQueueArmed = true;
+      toast("再生できません · This MP3 couldn't be played");
     }
   }
 
@@ -9488,6 +9929,10 @@ public final class MainActivity extends Activity {
   @Override
   protected void onActivityResult(int code, int result, Intent data) {
     super.onActivityResult(code, result, data);
+    if (code == REQUEST_BETA_MP3) {
+      if (result == RESULT_OK && data != null && betaEnabled()) receiveBetaTracks(data);
+      return;
+    }
     if (code == REQUEST_WAVE_PROJECTION) {
       if (result == RESULT_OK && data != null && !waveConsentPackage.isEmpty()
           && flag(MEDIA_LIVE_WAVE, false)) {
@@ -11565,6 +12010,45 @@ public final class MainActivity extends Activity {
     return super.dispatchGenericMotionEvent(event);
   }
 
+  private boolean betaTouchInside(View view, float x, float y, int heightLimit) {
+    if (view == null || !view.isShown()) return false;
+    view.getLocationOnScreen(betaTouchLocation);
+    return x >= betaTouchLocation[0] && x < betaTouchLocation[0] + view.getWidth()
+        && y >= betaTouchLocation[1] && y < betaTouchLocation[1] + Math.min(view.getHeight(), heightLimit);
+  }
+
+  private boolean handleBetaSwipe(MotionEvent e) {
+    int action = e.getActionMasked();
+    if (action == MotionEvent.ACTION_DOWN) {
+      betaSwipeArmed = betaSwipeConsumed = false;
+      if (!betaEnabled() || LauncherDialog.isShowing(this)) return false;
+      android.view.accessibility.AccessibilityManager access =
+          getSystemService(android.view.accessibility.AccessibilityManager.class);
+      if (access != null && access.isTouchExplorationEnabled()) return false;
+      betaSwipeHiding = betaLayer != null;
+      betaSwipeX = e.getRawX();
+      betaSwipeY = e.getRawY();
+      betaSwipeArmed = betaSwipeHiding ? betaTouchInside(betaLayer, betaSwipeX, betaSwipeY, dp(42))
+          : betaTouchInside(mediaAlbum, betaSwipeX, betaSwipeY, Integer.MAX_VALUE)
+              || betaTouchInside(mediaText, betaSwipeX, betaSwipeY, Integer.MAX_VALUE);
+    } else if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP) {
+      boolean consumed = betaSwipeConsumed;
+      betaSwipeArmed = betaSwipeConsumed = false;
+      return consumed;
+    } else if (e.getPointerCount() != 1) betaSwipeArmed = false;
+    else if (action == MotionEvent.ACTION_MOVE && betaSwipeArmed) {
+      float dx = Math.abs(e.getRawX() - betaSwipeX), dy = e.getRawY() - betaSwipeY;
+      if ((betaSwipeHiding ? dy : -dy) >= dp(48) && Math.abs(dy) > dx * 1.5f) {
+        cancelChildTouch(e);
+        betaSwipeArmed = false;
+        betaSwipeConsumed = true;
+        if (betaSwipeHiding) closeBetaPlayer(true);
+        else showBetaPlayer(true);
+      } else if (dx > dp(30) && dx > Math.abs(dy)) betaSwipeArmed = false;
+    }
+    return betaSwipeConsumed;
+  }
+
   @Override
   public boolean dispatchTouchEvent(MotionEvent e) {
     if (e.getActionMasked() == MotionEvent.ACTION_DOWN) searchRestoreTouch++;
@@ -11580,6 +12064,9 @@ public final class MainActivity extends Activity {
       scheduleReleaseNotes();
       if (appCatalogUiDirty && page.equals("apps")) handler.post(this::renderAppCatalogIfNeeded);
     }
+    if (handleBetaSwipe(e)) return true;
+    // The quick wheel owns its gestures; do not turn them into Home or Kana swipes.
+    if (betaLayer != null && betaLayer.isAttachedToWindow()) return super.dispatchTouchEvent(e);
     if (action == MotionEvent.ACTION_DOWN) {
       swallowSectionGesture = false;
       clearWorkspaceGesture();
