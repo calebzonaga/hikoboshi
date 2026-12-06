@@ -17,7 +17,8 @@ img='system-images;android-35;default;x86_64'
 sdkmanager --install emulator platform-tools "$img"
 emulator -accel-check
 echo no | avdmanager create avd --name HikoboshiRegression44 --package "$img" --force
-emulator -avd HikoboshiRegression44 -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -accel on -memory 2048 -cores 2 >"$E/emulator.log" 2>&1 &
+adb start-server
+emulator -avd HikoboshiRegression44 -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -accel on -memory 2048 -cores 2 >"$E/emulator.log" 2>&1 &
 pid=$!
 finish() {
   set +e
@@ -28,7 +29,6 @@ finish() {
   kill "$pid" 2>/dev/null
 }
 trap finish EXIT
-adb start-server
 for i in $(seq 1 150); do
   kill -0 "$pid"
   if [[ "$(timeout 3 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then break; fi
