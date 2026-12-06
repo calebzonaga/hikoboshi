@@ -19,6 +19,25 @@ public final class UpdatePolicyTest {
     assertFalse(UpdatePolicy.newerArchive("0.2.33", 35, "0.2.32", 36));
     assertFalse(UpdatePolicy.newerArchive("0.2.33", 35, "0.2.33", 36));
 
+    // A Beta metadata check can issue a second request after the stable one returns.
+    // It cannot do so if the display sleeps while the Activity is still foregrounded.
+    assertFalse(UpdatePolicy.metadataCancelled(3, 3, true, true, false, true));
+    assertTrue(UpdatePolicy.metadataCancelled(3, 3, true, false, false, true));
+    assertTrue(UpdatePolicy.metadataCancelled(3, 3, true, false, true, true));
+    assertTrue(UpdatePolicy.metadataCancelled(3, 3, false, true, true, true));
+    assertTrue(UpdatePolicy.metadataCancelled(3, 5, true, true, true, true));
+    assertTrue(UpdatePolicy.metadataCancelled(3, 3, true, true, false, false));
+    assertFalse(UpdatePolicy.metadataCancelled(3, 3, true, true, true, false));
+
+    // Stable → Beta → Stable: discard the old worker without throttling the new check.
+    long startedAt = 7_200_500L;
+    assertFalse(UpdatePolicy.checkDue(startedAt + 1, startedAt, 0));
+    long restored = UpdatePolicy.attemptAfterCancelledSwitch(startedAt, startedAt, 0);
+    assertTrue(UpdatePolicy.checkDue(startedAt + 1, restored, 0));
+    assertTrue(UpdatePolicy.attemptAfterCancelledSwitch(startedAt + 1, startedAt, 50) == startedAt + 1);
+    assertTrue(UpdatePolicy.attemptAfterCancelledSwitch(startedAt, startedAt, 50) == 50);
+    assertFalse(UpdatePolicy.checkDue(startedAt + 1, restored, startedAt - 5));
+
     UpdatePolicy.Track stable = UpdatePolicy.Track.STABLE, beta = UpdatePolicy.Track.BETA;
     assertTrue(UpdatePolicy.Track.fromPreference(null) == stable);
     assertTrue(UpdatePolicy.Track.fromPreference("unknown") == stable);

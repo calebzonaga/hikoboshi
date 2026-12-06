@@ -132,7 +132,8 @@ public final class MainActivity extends Activity {
   private final Handler handler = new Handler(Looper.getMainLooper());
   private final Runnable closeIdleDictionary = this::closeIdleDictionary;
   private final Runnable releaseIdleSounds = this::releaseUiSounds;
-  private boolean screenInteractive = true, screenReceiverRegistered;
+  private volatile boolean screenInteractive = true;
+  private boolean screenReceiverRegistered;
   private final BroadcastReceiver screenPower = new BroadcastReceiver() {
     @Override public void onReceive(Context context, Intent intent) {
       if (!active) return;
@@ -11500,8 +11501,18 @@ public final class MainActivity extends Activity {
     return false;
   }
 
+  private boolean finishUpdateCheck(long epoch, SharedPreferences settings, String attemptKey,
+      long startedAt, long previousAttempt) {
+    if (epoch != updateTrackEpoch) {
+      long recorded = settings.getLong(attemptKey, 0);
+      long restored = UpdatePolicy.attemptAfterCancelledSwitch(recorded, startedAt, previousAttempt);
+      if (recorded != restored) settings.edit().putLong(attemptKey, restored).apply();
+    }
+    return finishUpdateWork(epoch);
+  }
+
   private boolean updateSettingsVisible() {
-    return updateForeground && page.equals("settings") && settingsTopic == 6;
+    return updateForeground && screenInteractive && page.equals("settings") && settingsTopic == 6;
   }
 
   private void refreshUpdateSettings() {
@@ -11527,8 +11538,9 @@ public final class MainActivity extends Activity {
     String successKey = track.preferenceKey("success");
     String announcedKey = track.preferenceKey("announced");
     long now = System.currentTimeMillis();
+    long previousAttempt = local.getLong(attemptKey, 0);
     if (!manual && (!local.getBoolean("auto", true) || !UpdatePolicy.checkDue(now,
-        local.getLong(attemptKey, 0), local.getLong(successKey, 0)))) return;
+        previousAttempt, local.getLong(successKey, 0)))) return;
     ConnectivityManager net = getSystemService(ConnectivityManager.class);
     NetworkCapabilities caps = net == null ? null : net.getNetworkCapabilities(net.getActiveNetwork());
     if (caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
@@ -11545,20 +11557,21 @@ public final class MainActivity extends Activity {
         PackageInfo installed = OfficialUpdates.installed(this);
         if (!OfficialUpdates.isOfficial(installed)) {
           handler.post(() -> {
-            if (!finishUpdateWork(epoch)) return;
+            if (!finishUpdateCheck(epoch, local, attemptKey, now, previousAttempt)) return;
             updateUnsupported = true;
             updateStatus("このビルドは自動更新に対応していません。", "Updates are available only in the official signed standalone app.");
           });
           return;
         }
         OfficialUpdates.Release result = OfficialUpdates.check(installed.versionName, track,
-            () -> epoch != updateTrackEpoch || !updateForeground || (!manual && !updateAutomatic));
+            () -> UpdatePolicy.metadataCancelled(epoch, updateTrackEpoch, updateForeground,
+                screenInteractive, manual, updateAutomatic));
         boolean available = result != null && previouslyOffered != null
             && result.tag.tag.equals(previouslyOffered.tag.tag)
             && UpdateCache.stillVerified(UpdateFileProvider.directory(this), previouslyVerified,
                 result.sha256, result.size);
         handler.post(() -> {
-          if (!finishUpdateWork(epoch)) return;
+          if (!finishUpdateCheck(epoch, local, attemptKey, now, previousAttempt)) return;
           local.edit().putLong(successKey, System.currentTimeMillis()).apply();
           boolean keepVerified = available && java.util.Objects.equals(previouslyVerified, verifiedUpdate);
           nextUpdate = result;
@@ -11571,7 +11584,7 @@ public final class MainActivity extends Activity {
             if (keepVerified) updateStatus("検証が完了しました。", "Verified. Tap Install to continue.");
             else updateStatus("更新できます： " + result.label(),
                 "Version " + result.label() + " is available.");
-            if (!manual && updateForeground && updateAutomatic && !updateSettingsVisible()
+            if (!manual && updateForeground && screenInteractive && updateAutomatic && !updateSettingsVisible()
                 && !result.label().equals(local.getString(announcedKey, ""))) {
               local.edit().putString(announcedKey, result.label()).apply();
               toast("更新があります · Update available in Settings");
@@ -11580,18 +11593,18 @@ public final class MainActivity extends Activity {
         });
       } catch (OfficialUpdates.FeedUnavailable unavailable) {
         handler.post(() -> {
-          if (!finishUpdateWork(epoch)) return;
+          if (!finishUpdateCheck(epoch, local, attemptKey, now, previousAttempt)) return;
           local.edit().putLong(successKey, System.currentTimeMillis()).apply();
           if (manual || updateSettingsVisible()) updateStatus("更新情報はまだ公開されていません。", "GitHub’s release feed is unavailable or not public yet.");
         });
       } catch (java.io.InterruptedIOException cancelled) {
         handler.post(() -> {
-          if (!finishUpdateWork(epoch)) return;
+          if (!finishUpdateCheck(epoch, local, attemptKey, now, previousAttempt)) return;
           if (manual || updateSettingsVisible()) updateStatus("更新を確認できませんでした。", "Couldn’t check for updates. Try again when connected.");
         });
       } catch (Exception error) {
         handler.post(() -> {
-          if (!finishUpdateWork(epoch)) return;
+          if (!finishUpdateCheck(epoch, local, attemptKey, now, previousAttempt)) return;
           if (manual || updateSettingsVisible()) updateStatus("更新を確認できませんでした。", "Couldn’t check for updates. Try again when connected.");
         });
       }

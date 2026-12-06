@@ -74,6 +74,16 @@ final class UpdatePolicy {
     return candidate.betaNumber > current.betaNumber;
   }
 
+  static boolean metadataCancelled(long epoch, long currentEpoch, boolean foreground,
+      boolean interactive, boolean manual, boolean automatic) {
+    return epoch != currentEpoch || !foreground || !interactive || (!manual && !automatic);
+  }
+
+  static long attemptAfterCancelledSwitch(long recorded, long started, long previous) {
+    // A canceled worker can undo only the attempt marker it wrote itself.
+    return recorded == started ? previous : recorded;
+  }
+
   static boolean checkDue(long now, long lastAttempt, long lastSuccess) {
     return elapsed(now, lastAttempt, RETRY_MS) && elapsed(now, lastSuccess, DAY_MS);
   }
