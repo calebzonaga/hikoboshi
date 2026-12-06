@@ -721,7 +721,7 @@ public final class MainActivity extends Activity {
     if (body == null || expanding) return null;
     if (page.equals("search") || page.equals("dictionary"))
       return body.findViewWithTag("searchInput");
-    if (page.equals("notes")) return body.findViewWithTag("memoComposer");
+    if (page.equals("notes")) return workspace == null ? null : workspace.findViewWithTag("memoComposer");
     return page.equals("reader") ? body.findViewWithTag("readerDraftInput") : null;
   }
 
@@ -1790,10 +1790,6 @@ public final class MainActivity extends Activity {
       reviewStarUndoHost = new FrameLayout(this);
       reviewStarUndoHost.addView(workspace, new FrameLayout.LayoutParams(-1, -1));
       root.addView(reviewStarUndoHost, new LinearLayout.LayoutParams(-1, 0, 1));
-    } else if (page.equals("notes") && !expanding) {
-      memoUndoHost = new FrameLayout(this);
-      memoUndoHost.addView(workspace, new FrameLayout.LayoutParams(-1, -1));
-      root.addView(memoUndoHost, new LinearLayout.LayoutParams(-1, 0, 1));
     } else root.addView(workspace, new LinearLayout.LayoutParams(-1, 0, 1));
     if (reviewStarUndoHost == null && pendingReviewStarUndo != null) clearReviewStarUndo();
     boolean fixedHome = page.equals("home") && !expanding;
@@ -1858,7 +1854,9 @@ public final class MainActivity extends Activity {
         if (railOnRight) sheet.addView(kanaRail, rail);
         scroll.addView(body, new ScrollView.LayoutParams(-1, -2));
       } else {
-        workspace.addView(scroll, new LinearLayout.LayoutParams(-1, -1));
+        boolean memo = page.equals("notes") && !expanding;
+        workspace.addView(scroll, memo ? new LinearLayout.LayoutParams(-1, 0, 1)
+            : new LinearLayout.LayoutParams(-1, -1));
         scroll.addView(body, new ScrollView.LayoutParams(-1, -2, Gravity.CENTER_HORIZONTAL));
       }
     }
@@ -9426,7 +9424,7 @@ public final class MainActivity extends Activity {
   private static final long MEMO_UNDO_MS = 6_000;
   private static final DateTimeFormatter MEMO_STAMP = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm", Locale.ROOT);
   private MemoScreen memoScreen;
-  private FrameLayout memoUndoHost;
+  private LinearLayout memoUndoHost;
   private View memoUndoNotice;
   private MemoTimeline.Post memoDeleted;
   private long memoUndoUntil;
@@ -9436,16 +9434,42 @@ public final class MainActivity extends Activity {
 
   private final class MemoScreen {
     final EditText composer;
-    final TextView post;
+    final TextView post, sort;
     final LinearLayout feed;
     List<MemoTimeline.Post> posts;
     int limit = MEMO_PAGE_SIZE;
-    boolean loadFailed;
+    boolean loadFailed, oldestFirst = flag(MemoFeedOrder.OLDEST_FIRST_PREF, false);
 
-    MemoScreen(EditText composer, TextView post, LinearLayout feed) {
+    MemoScreen(EditText composer, TextView post, TextView sort, LinearLayout feed) {
       this.composer = composer;
       this.post = post;
+      this.sort = sort;
       this.feed = feed;
+    }
+
+    void updateSort() {
+      String title = oldestFirst ? "古い順" : "新しい順";
+      String reading = oldestFirst ? "ふるいじゅん" : "あたらしいじゅん";
+      String current = oldestFirst ? "Oldest first" : "Newest first";
+      String action = oldestFirst ? "Tap for newest first." : "Tap for oldest first.";
+      if (englishGuides()) sort.setText(englishGuideText(title, current, muted));
+      else if (ruby()) {
+        SpannableString ruby = new SpannableString(title);
+        ruby.setSpan(new RubySpan(reading, muted), 0, title.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sort.setText(ruby);
+      } else sort.setText(show(title, reading));
+      sort.setContentDescription(title + " · " + current + ". " + action);
+      inspectSetting(sort, title, reading, current + ". " + action);
+    }
+
+    void toggleSort() {
+      oldestFirst = !oldestFirst;
+      put(MemoFeedOrder.OLDEST_FIRST_PREF, oldestFirst);
+      limit = MEMO_PAGE_SIZE;
+      updateSort();
+      refresh();
+      if (scroll != null) scroll.scrollTo(0, 0);
+      sort.announceForAccessibility(oldestFirst ? "Oldest first" : "Newest first");
     }
 
     void updatePost() {
@@ -9471,14 +9495,17 @@ public final class MainActivity extends Activity {
       }
       HomeWeather.City home = savedHomeCity();
       ZoneId zone = home == null ? ZoneId.systemDefault() : home.zone;
-      int end = Math.min(limit, posts.size());
+      List<MemoTimeline.Post> ordered = MemoFeedOrder.visible(posts, oldestFirst,
+          post -> post.imported, post -> post.postedAtMillis);
+      int end = Math.min(limit, ordered.size());
       for (int i = 0; i < end; i++) {
         if (i != 0) separator(feed);
-        addMemoPost(feed, posts.get(i), zone);
+        addMemoPost(feed, ordered.get(i), zone);
       }
-      if (end < posts.size()) {
+      if (end < ordered.size()) {
         gap(feed, 8);
-        feed.addView(settingsButton("もっと見る", "もっとみる", "Show older posts", () -> {
+        feed.addView(settingsButton("もっと見る", "もっとみる",
+            oldestFirst ? "Show more recent posts" : "Show older posts", () -> {
           limit += MEMO_PAGE_SIZE;
           refresh();
         }), lp(-1, 48));
@@ -9487,7 +9514,17 @@ public final class MainActivity extends Activity {
   }
 
   private void notesPage() {
-    heading("メモ", "", "Private memo timeline");
+    LinearLayout header = row();
+    LinearLayout title = explainLabel(label("メモ", "", 24), "メモ", "", "Private memo timeline");
+    title.setAccessibilityHeading(true);
+    header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+    gap(header, 8);
+    TextView sort = miniButton("新しい順", "あたらしいじゅん", "新しい順 · Change timestamp order", () -> {
+      if (memoScreen != null) memoScreen.toggleSort();
+    });
+    sort.setBackground(controlSurface(utilityPlate(false)));
+    header.addView(sort, lp(104, 48));
+    body.addView(header, lp(-1, -2));
     body.addView(settingsCaption("端末内のみ", "On this device only", 13, muted), lp(-1, -2));
     gap(body, 8);
     RotationEditText composer = styleInput(new RotationEditText(), show("ここに書く", "ここにかく"));
@@ -9500,27 +9537,39 @@ public final class MainActivity extends Activity {
     composer.setIncludeFontPadding(true);
     composer.setFallbackLineSpacing(true);
     composer.setLineSpacing(dp(3), 1f);
-    composer.setMinLines(2);
-    composer.setMaxLines(5);
-    composer.setGravity(Gravity.TOP | Gravity.START);
+    composer.setMinLines(1);
+    composer.setMaxLines(3);
+    composer.setPaddingRelative(dp(9), dp(7), dp(9), dp(7));
+    composer.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
     composer.setFilters(new InputFilter[] {new InputFilter.LengthFilter(MemoTimeline.MAX_TEXT_CHARS)});
     composer.setContentDescription("メモを書く · Write a private memo");
     composer.setText(memoDraft);
     composer.setSelection(composer.length());
     seedConfigurationEditor(composer);
-    body.addView(composer, lp(-1, -2));
-    gap(body, 6);
-    LinearLayout composerActions = row();
-    composerActions.setGravity(Gravity.END);
+    // Sibling of the weighted ScrollView, above the dock and its keyboard inset.
+    // The editor scrolls internally for longer drafts, so large text / IME cannot
+    // grow the composer into a second viewport. Undo shares the same row.
+    LinearLayout bottom = viewportColumn(540);
+    bottom.setBackground(surface(false, 0));
+    bottom.setPadding(dp(gutter()), dp(4), dp(gutter()), dp(4));
+    LinearLayout composeRow = row();
+    composeRow.setBaselineAligned(false);
+    composeRow.addView(composer, new LinearLayout.LayoutParams(0, dp(56), 1));
+    memoUndoHost = row();
+    composeRow.addView(memoUndoHost, lp(-2, 48));
+    gap(composeRow, 6);
     TextView publish = settingsButton("投稿", "とうこう", "Post privately", this::postMemo);
-    composerActions.addView(publish, lp(104, 48));
-    body.addView(composerActions, lp(-1, -2));
-    gap(body, 10);
+    composeRow.addView(publish, lp(72, 48));
+    bottom.addView(composeRow, lp(-1, -2));
+    LinearLayout.LayoutParams footer = lp(-1, -2);
+    footer.gravity = Gravity.CENTER_HORIZONTAL;
+    workspace.addView(bottom, footer);
     LinearLayout feed = col();
     feed.setPadding(dp(2), 0, dp(2), 0);
     body.addView(feed, lp(-1, -2));
-    MemoScreen view = new MemoScreen(composer, publish, feed);
+    MemoScreen view = new MemoScreen(composer, publish, sort, feed);
     memoScreen = view;
+    view.updateSort();
     composer.addTextChangedListener(new TextWatcher() {
       @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
       @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
@@ -9537,6 +9586,7 @@ public final class MainActivity extends Activity {
 
   private void addMemoPost(LinearLayout list, MemoTimeline.Post post, ZoneId zone) {
     LinearLayout entry = col();
+    entry.setTag(post.id);
     entry.setPadding(dp(7), dp(3), dp(7), dp(11));
     LinearLayout meta = row();
     TextView stamp = post.imported
@@ -9651,9 +9701,19 @@ public final class MainActivity extends Activity {
         }
       }
       if (memoScreen == null || !page.equals("notes")) return;
-      if (scroll != null) scroll.scrollTo(0, 0);
+      MemoScreen screen = memoScreen;
+      if (!screen.oldestFirst && scroll != null) scroll.scrollTo(0, 0);
+      else {
+        View justPosted = screen.feed.findViewWithTag(post.id);
+        if (justPosted != null) justPosted.post(() -> {
+          if (memoScreen != screen || scroll == null || !justPosted.isAttachedToWindow()) return;
+          justPosted.requestRectangleOnScreen(new android.graphics.Rect(0, 0, justPosted.getWidth(),
+              Math.min(justPosted.getHeight(), dp(96))), true);
+        });
+        else toast("投稿しました · Posted at the end of the timeline.");
+      }
       sound("complete");
-      memoScreen.feed.announceForAccessibility("Posted to private memos.");
+      screen.feed.announceForAccessibility("Posted to private memos.");
     }, "投稿を確認できませんでした · Couldn't confirm the post. Your draft is still here.");
   }
 
@@ -9680,14 +9740,9 @@ public final class MainActivity extends Activity {
   private void showMemoUndo(boolean announce) {
     if (memoUndoHost == null || memoDeleted == null || SystemClock.uptimeMillis() >= memoUndoUntil) return;
     MemoTimeline.Post removed = memoDeleted;
-    LinearLayout banner = row();
-    banner.setClickable(true);
-    banner.setPadding(dp(10), dp(4), dp(4), dp(4));
-    banner.setBackground(menuSurface(12));
-    banner.setElevation(dp(3));
-    banner.addView(settingsCaption("削除しました", "Post deleted", 14, fg),
-        new LinearLayout.LayoutParams(0, -2, 1));
-    TextView undo = settingsButton("元に戻す", "もとにもどす", "Undo deleting the post", () -> {
+    LinearLayout slot = row();
+    gap(slot, 5);
+    TextView undo = miniButton("戻す", "もどす", "戻す · Undo deleting the last post", () -> {
       if (memoDeleted != removed || memoBusy || SystemClock.uptimeMillis() >= memoUndoUntil) return;
       writeMemo(store -> store.reinstate(removed) ? removed : null, item -> {
         if (memoDeleted == item) clearMemoUndo();
@@ -9697,13 +9752,16 @@ public final class MainActivity extends Activity {
         }
       }, "元に戻せませんでした · Couldn't restore this post.");
     });
-    banner.addView(undo, lp(98, 48));
-    FrameLayout.LayoutParams bounds = new FrameLayout.LayoutParams(-1, -2,
-        Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-    bounds.setMargins(dp(gutter()), 0, dp(gutter()), dp(6));
-    memoUndoHost.addView(banner, bounds);
-    memoUndoNotice = banner;
-    if (announce) banner.announceForAccessibility("Post deleted. Undo available.");
+    slot.addView(undo, lp(54, 48));
+    memoUndoHost.addView(slot, lp(-2, 48));
+    memoUndoNotice = slot;
+    if (announce) {
+      android.view.accessibility.AccessibilityManager service =
+          getSystemService(android.view.accessibility.AccessibilityManager.class);
+      if (service != null && service.isEnabled())
+        undo.announceForAccessibility("Post deleted. Undo available next to Post.");
+      else toast("削除しました · Undo is beside Post.");
+    }
   }
 
   private int settingsTopic = -1;
