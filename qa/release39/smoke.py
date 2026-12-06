@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import subprocess
+import struct
 import time
 import xml.etree.ElementTree as ET
 
@@ -86,10 +87,17 @@ def screenshot(name):
 def rotation(n):
     sh("settings", "put", "system", "accelerometer_rotation", 0)
     sh("settings", "put", "system", "user_rotation", n)
-    wait(lambda: re.search(rf"SurfaceOrientation:\s*{n}\b", sh("dumpsys", "input"))
-         or re.search(rf"mRotation=ROTATION_{n * 90}\b", sh("dumpsys", "window", "displays")),
-         f"Android actually rotates to {n}")
-    time.sleep(.5)
+    sh("wm", "user-rotation", "lock", n)
+
+    def screenshot_orientation():
+        frame = subprocess.check_output(A + ["exec-out", "screencap", "-p"], timeout=20)
+        if not frame.startswith(b"\x89PNG\r\n\x1a\n"):
+            return False
+        w, h = struct.unpack(">II", frame[16:24])
+        return (w > h) == bool(n % 2)
+
+    wait(screenshot_orientation, f"Android renders the requested orientation {n}")
+    time.sleep(.8)
 
 
 def seed(name, xml):
@@ -118,8 +126,9 @@ seed("kotoba", '<string name="trainStationModel">blue_bullet</string>')
 for k in ("window_animation_scale", "transition_animation_scale"):
     sh("settings", "put", "global", k, "0")
 
-rotation(1)
 sh("am", "start", "-n", P + "/dev.kotoba.launcher.MainActivity")
+locate(lambda n: description(n).endswith("Hold to open the train station."), "foreground Home before rotating")
+rotation(1)
 train = locate(lambda n: description(n).endswith("Hold to open the train station."),
                "Home train card")
 x, y = center(train)
