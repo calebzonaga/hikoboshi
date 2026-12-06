@@ -1,0 +1,21 @@
+どんぐりと山猫 / 宮沢賢治
+The Acorns and the Wildcat / Kenji Miyazawa
+
+First published in the Japanese collection 注文の多い料理店, December 1, 1924.
+This edition comes from Aozora Bunko (青空文庫), card 1925, modern kanji and kana.
+Hikoboshi converted the source XHTML to UTF-8 plain text, removed inline ruby annotations (the reader provides its own lookup), and retained the story’s text and paragraph breaks. No English translation is included.
+
+Source card: https://www.aozora.gr.jp/cards/000081/card1925.html
+Source XHTML: https://www.aozora.gr.jp/cards/000081/files/1925_17912.html
+Aozora Bunko handling rules: https://www.aozora.gr.jp/guide/kijyunn.html
+
+底本：「宮沢賢治全集8」ちくま文庫、筑摩書房
+　　　1986（昭和61）年1月28日第1刷発行
+　　　2004（平成16）年4月25日第20刷発行
+初出：「イーハトヴ童話　注文の多い料理店」盛岡市杜陵出版部・東京光原社
+　　　1924（大正13）年12月1日
+入力：土屋隆
+校正：noriko saito
+2005年2月21日作成
+青空文庫作成ファイル：
+このファイルは、インターネットの図書館、青空文庫（http://www.aozora.gr.jp/）で作られました。入力、校正、制作にあたったのは、ボランティアの皆さんです。

@@ -213,7 +213,6 @@ public final class MainActivity extends Activity {
   private int favoriteHeight, favoriteWidth;
   private boolean compactFavorites, landscapeFavorites;
   private String lastGreeting = "";
-  private boolean storyEnglishVisible;
   private ZonedDateTime lastTime;
   private UiSounds uiSounds;
   private final ActionFeedback pressFeedback = new ActionFeedback();
@@ -351,6 +350,7 @@ public final class MainActivity extends Activity {
     savedWords = new SavedWords(prefs);
     if (b != null) {
       page = b.getString("page", "home");
+      if (page.equals("story") || page.equals("book")) page = "library";
       query = b.getString("query", "");
       dailyWordDay = b.getLong("dailyWordDay", Long.MIN_VALUE);
       dailyOffset = b.getInt("dailyOffset", 0);
@@ -584,7 +584,8 @@ public final class MainActivity extends Activity {
 
   @Override
   protected void onSaveInstanceState(Bundle out) {
-    out.putString("page", page.equals("reader") ? "vocab" : page);
+    out.putString("page", page.equals("reader") ? "vocab" : page.equals("story") || page.equals("book")
+        ? "library" : page);
     out.putString("query", query);
     out.putLong("dailyWordDay", dailyWordDay);
     out.putInt("dailyOffset", dailyOffset);
@@ -604,6 +605,7 @@ public final class MainActivity extends Activity {
         String selectedText = incomingReaderText(i);
         if (!selectedText.isEmpty()) {
           sharedReaderText = selectedText;
+          readerFromHome = false;
           wordToolReturn = null; // External shares are not a return to a specific Words viewport.
           go("reader", "");
         }
@@ -612,11 +614,13 @@ public final class MainActivity extends Activity {
     }
     if (!degraded && Intent.ACTION_MAIN.equals(i.getAction())) {
       sharedReaderText = "";
+      readerFromHome = false;
       wordToolReturn = null;
       settingsSearchReturn = null;
       settingsTopic = -1;
       settingsOverviewScroll = 0;
       page = "home";
+      closeYomuVolume();
       editing = false;
       expanding = false;
       render();
@@ -846,7 +850,9 @@ public final class MainActivity extends Activity {
     } else if (page.equals("homeEditor")) {
       closeHomeEditor();
     } else if (page.equals("reader")) {
-      returnToWordsFromTool();
+      backFromReader();
+    } else if (page.equals("book") || page.equals("story")) {
+      go("library", "back");
     } else if (page.equals("dictionary") && wordToolReturn != null
         && wordToolReturn.matches(page)) {
       returnToWordsFromTool();
@@ -1593,7 +1599,12 @@ public final class MainActivity extends Activity {
   private void go(String p, String snd, boolean fromSwipe,
       MainSectionScrollMemory.WordToolReturn enteredFromWords) {
     sound(snd);
-    if (page.equals("reader") && !p.equals("reader")) sharedReaderText = "";
+    if (page.equals("reader") && !p.equals("reader")) {
+      sharedReaderText = "";
+      readerFromHome = false;
+    }
+    if ((page.equals("book") || page.equals("story")) && !p.equals("book") && !p.equals("story"))
+      closeYomuVolume();
     if (!p.equals("settings") || pendingSettingsSearchTarget == null) settingsSearchReturn = null;
     if (page.equals(p) && !expanding && !editing && MainPageSwipe.orderOf(p) >= 0) return;
     View focus = getCurrentFocus();
@@ -1740,6 +1751,8 @@ public final class MainActivity extends Activity {
     if (!page.equals("home") || expanding) cancelDailyLookup();
     if (dailyTrain != null) dailyTrain.setMotionEnabled(false);
     dailyTrain = null;
+    libraryShelf = null;
+    libraryList = null;
     clock = null;
     indicatorsRenderedFor = null;
     weatherMarker = localWeather = tokyoWeather = null;
@@ -1862,8 +1875,12 @@ public final class MainActivity extends Activity {
           vocabPage(wordSnapshot, visibleSavedWords, starredWords);
           showReviewStarUndo();
           break;
+        case "library":
+          libraryPage();
+          break;
+        case "book":
         case "story":
-          storyPage();
+          libraryReaderPage();
           break;
         case "settings":
           settingsPage();
@@ -3282,7 +3299,14 @@ public final class MainActivity extends Activity {
       block.addView(buttonText, lp(-1, english ? (tight ? 15 : 18) : tight ? 17 : 20));
       block.setContentDescription(title + " · " + meaning);
       press(block, () -> runQuickAction(slot, block), "open", title, reading, meaning);
-      if (app != null) {
+      if (builtIn == HomeQuickActions.BuiltIn.STORY) {
+        setExamine(block, v -> {
+          readerFromHome = true;
+          go("reader", "open");
+          return true;
+        });
+        block.setAccessibilityDelegate(examineAction("単語を調べる · Open word lookup"));
+      } else if (app != null) {
         setExamine(block, v -> { appTitleHelp(block, app); return true; });
         block.setAccessibilityDelegate(ENGLISH_APP_NAME_ACTION);
       }
@@ -3311,7 +3335,7 @@ public final class MainActivity extends Activity {
     HomeQuickActions.Target target = quickAction(slot);
     if (target.builtIn != null) {
       switch (target.builtIn) {
-        case STORY: openStory(); return;
+        case STORY: go("library", ""); return;
         case DICTIONARY: go("dictionary", "open"); return;
         case STUDY: openStudyApps(opener); return;
         case NOTES: go("notes", "open"); return;
@@ -3437,33 +3461,69 @@ public final class MainActivity extends Activity {
       return;
     }
 
+    // A single classroom blackboard, rather than another box around separate cards.
+    int board = oledBlack ? Color.BLACK : 0xff1b392f;
+    int chalk = 0xfff5f5df, paleChalk = 0xffc7dacc, wood = 0xff98754e;
+    GradientDrawable blackboard = new GradientDrawable();
+    blackboard.setColor(board);
+    blackboard.setCornerRadius(dp(4));
+    blackboard.setStroke(dp(2), wood);
     LinearLayout choices = col();
-    choices.setPaddingRelative(dp(4), dp(3), dp(4), 0);
+    choices.setBackground(blackboard);
+    choices.setPaddingRelative(dp(10), dp(8), dp(10), dp(4));
+    LinearLayout boardTitle = label("本日の学習", "ほんじつのがくしゅう", 16,
+        chalk, paleChalk, "Today's study");
+    boardTitle.setAccessibilityHeading(true);
+    explainLabel(boardTitle, "本日の学習", "ほんじつのがくしゅう", "Today's study");
+    choices.addView(boardTitle, lp(-1, -2));
+    gap(choices, 5);
+    View chalkLine = new View(this);
+    chalkLine.setBackgroundColor(blend(board, paleChalk, .32f));
+    chalkLine.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    choices.addView(chalkLine, lp(-1, 1));
+
     LauncherDialog[] activeMenu = new LauncherDialog[1];
     for (AppEntry app : matches) {
       String name = app.label;
       String reading = appReading(app);
       StudyMenu detail = StudyMenu.description(app.pkg);
-      LinearLayout caption = label(name, reading, 17, app.originalName);
+      LinearLayout caption = label(name, reading, 17, chalk, paleChalk, app.originalName);
       if (detail != StudyMenu.OTHER) {
-        if (englishGuides()) {
-          TextView english = text(detail.english, 12, muted);
-          caption.addView(english, lp(-1, -2));
-        } else {
-          caption.addView(label(detail.title, detail.reading, 12, muted, muted, null), lp(-1, -2));
-        }
+        if (englishGuides()) caption.addView(text(detail.english, 12, paleChalk), lp(-1, -2));
+        else caption.addView(label(detail.title, detail.reading, 12, paleChalk, paleChalk, null),
+            lp(-1, -2));
       }
       caption.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-      int tint = appColor(app);
-      View key = iconKey(app.glyph, tint, 23);
-      key.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-      LinearLayout choice = actionRow(choices, key, name, reading, app.originalName, () -> {
+
+      LinearLayout choice = row();
+      choice.setMinimumHeight(dp(48));
+      choice.setPaddingRelative(dp(4), dp(5), dp(4), dp(5));
+      TextView key = fitText(AppNames.favoriteGlyph(app.glyph, app.label, app.katakanaGlyph),
+          23, 15, 1, blend(chalk, appColor(app), .14f));
+      key.setGravity(Gravity.CENTER);
+      key.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+      choice.addView(key, lp(34, 38));
+      gap(choice, 9);
+      choice.addView(caption, new LinearLayout.LayoutParams(0, -2, 1f));
+      TextView arrow = text("›", 20, paleChalk);
+      arrow.setGravity(Gravity.CENTER);
+      arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+      choice.addView(arrow, lp(14, 38));
+
+      StateListDrawable feedback = new StateListDrawable();
+      feedback.addState(new int[] {android.R.attr.state_pressed},
+          new ColorDrawable(blend(board, paleChalk, .23f)));
+      feedback.addState(new int[] {android.R.attr.state_focused},
+          new ColorDrawable(blend(board, paleChalk, .16f)));
+      feedback.addState(new int[0], new ColorDrawable(Color.TRANSPARENT));
+      choice.setBackground(feedback);
+      choice.setFocusable(true);
+      choice.setSoundEffectsEnabled(false);
+      choice.setHapticFeedbackEnabled(false);
+      choice.setOnClickListener(v -> performWithFeedback("select", () -> {
         if (activeMenu[0] != null) activeMenu[0].dismiss();
         launch(app);
-      }, caption);
-      colorAppKey(key, tint, 9);
-      choice.getChildAt(choice.getChildCount() - 1)
-          .setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+      }));
       String spokenTitle = show(name, reading);
       String spokenDescription = englishGuides() ? detail.english : show(detail.title, detail.reading);
       choice.setContentDescription(spokenTitle
@@ -3476,34 +3536,26 @@ public final class MainActivity extends Activity {
         return true;
       });
       choice.setAccessibilityDelegate(ENGLISH_APP_NAME_ACTION);
+      choices.addView(choice, lp(-1, -2));
     }
-    activeMenu[0] = showConsole(dialogBuilder().returnFocusTo(opener).setView(choices)
-        .setNegativeButton("戻る", null), "学ぶ");
-  }
 
-  private void launchLearning() {
-    ArrayList<AppEntry> matches = new ArrayList<>();
-    for (AppEntry a : apps) {
-      String p = a.pkg.toLowerCase(Locale.ROOT);
-      if (p.contains("kindle") || p.contains("books") || p.contains("tadoku") || p.contains("read"))
-        matches.add(a);
-    }
-    if (matches.isEmpty()) {
-      if (page.equals("story")) {
-        toast("読書アプリが見つかりません。No reading app found.");
-        sound("unavailable");
-      } else go("dictionary", "open");
-    } else if (matches.size() == 1) launch(matches.get(0));
-    else
-      showConsole(dialogBuilder()
-          .setItems(
-              matches.stream().map(a -> a.label).toArray(String[]::new),
-              (d, i) -> launch(matches.get(i)))
-          .inspectListItems((option, index) -> {
-            AppEntry app = matches.get(index);
-            explainLabel(option, app.label, appReading(app), app.kana);
-          })
-          .setNegativeButton("戻る", null), "読む");
+    // The chalk/eraser on the wood tray are just flat pixels, never separate controls.
+    gap(choices, 3);
+    LinearLayout chalkTray = row();
+    chalkTray.setGravity(Gravity.BOTTOM | Gravity.START);
+    chalkTray.setBackgroundColor(oledBlack ? 0xff3d2e21 : 0xff6d5036);
+    chalkTray.setPaddingRelative(dp(6), 0, dp(6), dp(2));
+    chalkTray.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+    View chalkStick = new View(this), eraser = new View(this);
+    chalkStick.setBackgroundColor(chalk);
+    eraser.setBackgroundColor(wood);
+    chalkTray.addView(chalkStick, lp(15, 2));
+    gap(chalkTray, 6);
+    chalkTray.addView(eraser, lp(18, 4));
+    choices.addView(chalkTray, lp(-1, 8));
+
+    activeMenu[0] = showConsole(dialogBuilder().returnFocusTo(opener).setView(choices)
+        .pinActions().setNegativeButton("戻る", null), "学ぶ");
   }
 
   private void addDailyCard(LinearLayout parent, boolean tight) {
@@ -3660,45 +3712,96 @@ public final class MainActivity extends Activity {
   private void showTrainStation(View opener, ShinkansenView train) {
     if (dailyTrain != train || !opener.isAttachedToWindow()) return;
     TrainRoster.Choice current = TrainRoster.read(get(TrainRoster.PREF, ""));
-    TrainRoster.Choice[] roster = TrainRoster.Choice.values();
-    CharSequence[] boards = new CharSequence[roster.length];
-    for (int i = 0; i < roster.length; i++) {
-      TrainRoster.Choice choice = roster[i];
-      boards[i] = (choice == current ? "✓  " : "") + show(choice.title, choice.reading);
+    LinearLayout station = col();
+    station.setAccessibilityPaneTitle("彦星駅 · Hikoboshi Station");
+    int signFace = lightNavigation ? 0xff23505a : 0xff172a35;
+    int boardFace = lightNavigation ? 0xff203441 : 0xff111b25;
+    int signInk = 0xfff5f7ed;
+    int boardInk = 0xffffdd90;
+    int boardSoft = 0xffd4dfdf;
+
+    // A real sign above the tracks, then one continuous departure board (no button plates).
+    LinearLayout sign = col();
+    sign.setBackgroundColor(signFace);
+    sign.setPaddingRelative(dp(12), dp(5), dp(12), dp(6));
+    LinearLayout name = label("彦星駅", "ひこぼしえき", 17, signInk, boardSoft, "Hikoboshi Station");
+    name.setAccessibilityHeading(true);
+    name.setContentDescription("彦星駅 · Hikoboshi Station");
+    explainLabel(name, "彦星駅", "ひこぼしえき", "Hikoboshi Station. Choose a train for the Home scenery card.");
+    sign.addView(name, lp(-1, -2));
+    station.addView(sign, lp(-1, -2));
+    station.addView(new TrainStationArt(this, current.model, lightNavigation), lp(-1, 78));
+    gap(station, 8);
+
+    LinearLayout board = col();
+    board.setBackgroundColor(boardFace);
+    TextView heading = text(show("番線  /  発車案内", "ばんせん  /  はっしゃあんない"), 12, boardInk);
+    if (englishGuides()) heading.setText(englishGuideText("番線  /  発車案内", "Departures", boardSoft));
+    heading.setPaddingRelative(dp(10), dp(6), dp(9), dp(5));
+    heading.setContentDescription("発車案内 · Departures");
+    heading.setAccessibilityHeading(true);
+    explainLabel(heading, "発車案内", "はっしゃあんない", "Departures. Tap a row to choose the train you want.");
+    board.addView(heading, lp(-1, -2));
+    for (TrainRoster.Choice choice : TrainRoster.Choice.values()) {
+      View rule = new View(this);
+      rule.setBackgroundColor(0xff435564);
+      rule.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+      board.addView(rule, new LinearLayout.LayoutParams(-1, Math.max(1, dp(1))));
+      boolean selected = choice == current;
+      boolean auto = choice == TrainRoster.Choice.AUTO;
+      String platform = auto ? "A" : Integer.toString(choice.ordinal());
+      LinearLayout entry = row();
+      entry.setGravity(Gravity.CENTER_VERTICAL);
+      entry.setMinimumHeight(dp(48));
+      entry.setPaddingRelative(dp(8), dp(5), dp(8), dp(5));
+      StateListDrawable states = new StateListDrawable();
+      states.addState(new int[] {android.R.attr.state_pressed}, new ColorDrawable(0xff426068));
+      states.addState(new int[] {android.R.attr.state_focused}, new ColorDrawable(0xff39565c));
+      states.addState(new int[0], new ColorDrawable(selected ? 0xff304947 : boardFace));
+      entry.setBackground(states);
+      entry.setSelected(selected);
+
+      TextView number = text(platform, 14, selected ? boardFace : boardInk);
+      number.setGravity(Gravity.CENTER);
+      number.setBackgroundColor(selected ? boardInk : 0xff353e41);
+      number.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+      entry.addView(number, lp(25, 25));
+      gap(entry, 8);
+      LinearLayout caption = label(choice.title, choice.reading, 15,
+          selected ? boardInk : signInk, boardSoft, choice.english);
+      caption.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+      if (selected) {
+        String status = englishGuides() ? "✓ Selected" : "✓ " + show("選択中", "せんたくちゅう");
+        caption.addView(text(status, 11, boardInk), lp(-1, -2));
+      }
+      entry.addView(caption, new LinearLayout.LayoutParams(0, -2, 1f));
+      gap(entry, 4);
+      android.widget.ImageView sprite = new android.widget.ImageView(this);
+      android.graphics.drawable.BitmapDrawable art = new android.graphics.drawable.BitmapDrawable(
+          getResources(), ShinkansenView.trainBitmap(choice.model));
+      art.setFilterBitmap(false);
+      sprite.setImageDrawable(art);
+      sprite.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+      sprite.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+      entry.addView(sprite, lp(39, 16));
+      String platformLabel = auto ? "" : "番線 " + platform + " · Platform " + platform + " · ";
+      entry.setContentDescription(platformLabel + choice.title + " · " + choice.english
+          + (selected ? " · 選択中 · Selected" : ""));
+      press(entry, () -> {
+        LauncherDialog.dismissTop(this);
+        if (dailyTrain != train || !opener.isAttachedToWindow()) return;
+        if (choice != current) put(TrainRoster.PREF, choice.stored);
+        train.setTrainModel(choice.model);
+        describeTrainCard(opener, flag(TRAIN_STATIC, false));
+      }, "select", null, null, null);
+      explainLabel(entry, choice.title, choice.reading, choice.explanation);
+      entry.setAccessibilityDelegate(ENGLISH_MEANING_ACTION);
+      board.addView(entry, lp(-1, -2));
     }
+    station.addView(board, lp(-1, -2));
     sound("open");
-    showConsole(dialogBuilder()
-        .returnFocusTo(opener).pinActions()
-        .inspectHeading((heading, title) -> explainLabel(heading, "列車の駅", "れっしゃのえき",
-            "Train station. Choose which train runs on the scenery card."))
-        .setMessage(show("乗り場から列車を選ぶ。", "のりばかられっしゃをえらぶ。")
-            + "\nChoose a train from the platform.")
-        .setItems(boards, (dialog, i) -> {
-          if (dailyTrain != train || !opener.isAttachedToWindow()) return;
-          TrainRoster.Choice choice = roster[i];
-          if (choice != current) put(TrainRoster.PREF, choice.stored);
-          train.setTrainModel(choice.model);
-          describeTrainCard(opener, flag(TRAIN_STATIC, false));
-        })
-        .inspectListItems((option, i) -> {
-          TrainRoster.Choice choice = roster[i];
-          boolean selected = choice == current;
-          option.setSelected(selected);
-          option.setContentDescription(choice.title + " · " + choice.english
-              + (selected ? " · 選択中 · Selected" : ""));
-          explainLabel(option, choice.title, choice.reading, choice.explanation);
-          option.setAccessibilityDelegate(ENGLISH_MEANING_ACTION);
-          if (option instanceof TextView) {
-            android.graphics.drawable.BitmapDrawable sprite = new android.graphics.drawable.BitmapDrawable(
-                getResources(), ShinkansenView.trainBitmap(choice.model));
-            sprite.setFilterBitmap(false);
-            sprite.setBounds(0, 0, dp(39), dp(11));
-            TextView button = (TextView) option;
-            button.setCompoundDrawablePadding(dp(8));
-            button.setCompoundDrawablesRelative(sprite, null, null, null);
-          }
-        })
-        .setNegativeButton("閉じる", null), "列車の駅 · Train station");
+    showConsole(dialogBuilder().returnFocusTo(opener).pinActions().setView(station)
+        .setNegativeButton("閉じる", null), null);
   }
 
   private void syncDailyWordDay(long day) {
@@ -4361,22 +4464,321 @@ public final class MainActivity extends Activity {
     }
   }
 
-  private void addReadingAppsAction() {
-    body.addView(button("読書アプリを開く", "どくしょアプリをひらく",
-        "Open an installed reading app instead", this::launchLearning), lp(-1, -2));
-    gap(body, 8);
+  private static final String YOMU_STORY_TITLE = "どんぐりと山猫";
+  private static final String YOMU_STORY_ENGLISH = "The Acorns and the Wildcat";
+  private LibraryShelfView libraryShelf;
+  private LinearLayout libraryList;
+  private boolean importingEpub;
+  private EpubLibrary.Book yomuBook;
+  private boolean bundledYomu, loadingYomu;
+  private int yomuChapter, yomuPart, yomuEpoch;
+  private String yomuText, yomuCredits;
+  private List<Integer> yomuOffsets = Collections.emptyList();
+
+  private void libraryPage() {
+    body.addView(button("ホームに戻る", "ホームにもどる", "Back to Home",
+        () -> go("home", "back")), lp(-1, 48));
+    gap(body, 12);
+    heading("本棚", "ほんだな", "Book library");
+    LibraryShelfView shelf = new LibraryShelfView(this, lo, insetRim(),
+        readableSecondary(fg, well, bg), accent);
+    libraryShelf = shelf;
+    shelf.setBackground(menuSurface(12));
+    body.addView(shelf, lp(-1, 70));
+    gap(body, 10);
+    body.addView(glossText("端末のEPUBと日本語の童話", "たんまつのいーぱぶとにほんごのどうわ",
+        "Read your EPUB files and a Japanese children's story, offline.", 14, muted), lp(-1, -2));
+    gap(body, 10);
+    body.addView(settingsButton("EPUBを追加", "いーぱぶをついか", "Add a local EPUB", this::pickEpub), lp(-1, 48));
+    gap(body, 12);
+    LinearLayout local = libraryList = col();
+    body.addView(local, lp(-1, -2));
+    refreshYomuShelf(local);
+    gap(body, 14);
+    settingsLabel("日本語の童話", "にほんごのどうわ", "Japanese children's story");
+    gap(body, 5);
+    LinearLayout story = col();
+    story.setPadding(dp(12), dp(7), dp(12), dp(7));
+    story.setMinimumHeight(dp(56));
+    story.setBackground(controlSurface(utilityPlate(true)));
+    story.addView(label(YOMU_STORY_TITLE, "どんぐりとやまねこ", 17, YOMU_STORY_ENGLISH), lp(-1, -2));
+    story.addView(glossText("宮沢賢治", "みやざわけんじ", "Kenji Miyazawa", 13, muted), lp(-1, -2));
+    story.setContentDescription(YOMU_STORY_TITLE + " · " + YOMU_STORY_ENGLISH + " · Kenji Miyazawa");
+    press(story, this::openYomuStory, "open", YOMU_STORY_TITLE, "どんぐりとやまねこ", YOMU_STORY_ENGLISH);
+    body.addView(story, lp(-1, -2));
+  }
+
+  private boolean ownsYomuShelf(LinearLayout local) {
+    return local != null && libraryList == local && page.equals("library")
+        && !expanding && !isFinishing() && !isDestroyed();
+  }
+
+  private void refreshYomuShelf(LinearLayout local) {
+    if (!ownsYomuShelf(local) || io.isShutdown()) return;
+    local.removeAllViews();
+    local.addView(glossText(importingEpub ? "EPUBを読み込み中…" : "本を確認中…", "",
+        importingEpub ? "Importing EPUB…" : "Checking your local books…", 14, muted), lp(-1, -2));
+    io.execute(() -> {
+      List<EpubLibrary.Book> loaded = null;
+      try { loaded = new EpubLibrary(this).books(); }
+      catch (java.io.IOException | RuntimeException ignored) { /* Report without paths or book text. */ }
+      List<EpubLibrary.Book> books = loaded;
+      handler.post(() -> {
+        if (!ownsYomuShelf(local)) return;
+        local.removeAllViews();
+        if (books == null || books.isEmpty()) {
+          local.addView(glossText(books == null ? "本棚を開けませんでした" : "追加した本はありません", "",
+              books == null ? "Could not load the local shelf." : "No imported books yet.", 14, muted), lp(-1, -2));
+          return;
+        }
+        settingsLabelIn(local, "追加した本", "ついかしたほん", "Imported books");
+        gap(local, 5);
+        for (EpubLibrary.Book book : books) {
+          TextView title = button(book.title, "", "Open this local EPUB", () -> openEpubBook(book));
+          title.setSingleLine(false);
+          title.setMinHeight(dp(48));
+          title.setContentDescription(book.title + " · Local EPUB");
+          local.addView(title, lp(-1, -2));
+          gap(local, 5);
+        }
+      });
+    });
+  }
+
+  private void settingsLabelIn(LinearLayout parent, String title, String reading, String meaning) {
+    LinearLayout label = inspectSetting(label(title, reading, 16, meaning), title, reading, meaning);
+    label.setAccessibilityHeading(true);
+    parent.addView(label, lp(-1, -2));
+  }
+
+  private void pickEpub() {
+    if (importingEpub) return;
+    try {
+      Intent select = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+          .setType("*/*")
+          .putExtra(Intent.EXTRA_MIME_TYPES,
+              new String[] {"application/epub+zip", "application/octet-stream", "application/zip"});
+      startActivityForResult(select, REQUEST_EPUB);
+    } catch (ActivityNotFoundException | SecurityException unavailable) {
+      toast("ファイルを選べませんでした · Could not open the file picker.");
+    }
+  }
+
+  private void importEpub(Uri item) {
+    if (importingEpub || io.isShutdown() || !"content".equals(item.getScheme())) return;
+    importingEpub = true;
+    if (ownsYomuShelf(libraryList)) {
+      libraryList.removeAllViews();
+      libraryList.addView(glossText("EPUBを読み込み中…", "", "Importing EPUB…", 14, muted));
+    }
+    io.execute(() -> {
+      boolean imported = false;
+      try (java.io.InputStream input = getContentResolver().openInputStream(item)) {
+        if (input != null) imported = new EpubLibrary(this).importBook(input, epubDisplayName(item)) != null;
+      } catch (java.io.IOException | RuntimeException rejected) {
+        // Invalid input or a lost read grant must never leave a partial shelf entry.
+      }
+      boolean success = imported;
+      handler.post(() -> {
+        importingEpub = false;
+        if (!ownsYomuShelf(libraryList)) return;
+        toast(success ? "本棚に追加しました · Book added to your local shelf."
+            : "EPUBを追加できませんでした · Could not add this EPUB.");
+        refreshYomuShelf(libraryList);
+      });
+    });
+  }
+
+  private String epubDisplayName(Uri item) {
+    try (android.database.Cursor row = getContentResolver().query(item,
+        new String[] {android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+      if (row != null && row.moveToFirst()) {
+        String name = row.getString(0);
+        if (name != null) {
+          name = name.replaceFirst("(?i)\\.epub$", "").trim();
+          int end = name.offsetByCodePoints(0, Math.min(100, name.codePointCount(0, name.length())));
+          if (end > 0) return name.substring(0, end);
+        }
+      }
+    } catch (RuntimeException unavailable) { /* A provider need not expose metadata. */ }
+    return "Imported EPUB";
+  }
+
+  private void openYomuStory() {
+    closeYomuVolume();
+    bundledYomu = loadingYomu = true;
+    go("story", "");
+    loadYomuChapter(0, false);
+  }
+
+  private void openEpubBook(EpubLibrary.Book book) {
+    closeYomuVolume();
+    yomuBook = book;
+    loadingYomu = true;
+    go("book", "");
+    loadYomuChapter(0, false);
+  }
+
+  private void closeYomuVolume() {
+    yomuEpoch++;
+    yomuBook = null;
+    bundledYomu = loadingYomu = false;
+    yomuText = yomuCredits = null;
+    yomuOffsets = Collections.emptyList();
+    yomuChapter = yomuPart = 0;
+  }
+
+  private int yomuChapterCount() {
+    return bundledYomu ? 1 : yomuBook == null ? 0 : yomuBook.chapterTitles.size();
+  }
+
+  private void loadYomuChapter(int chapter, boolean atEnd) {
+    if (chapter < 0 || chapter >= yomuChapterCount() || io.isShutdown()) return;
+    int request = ++yomuEpoch;
+    boolean story = bundledYomu;
+    EpubLibrary.Book book = yomuBook;
+    boolean alreadyLoading = loadingYomu && yomuChapter == chapter;
+    yomuChapter = chapter;
+    yomuPart = 0;
+    yomuText = null;
+    yomuOffsets = Collections.emptyList();
+    loadingYomu = true;
+    resetYomuViewport();
+    if (!alreadyLoading) render();
+    io.execute(() -> {
+      String text = null, credits = null;
+      try {
+        if (story) {
+          text = yomuAsset("yomu-acorns-and-wildcat.txt");
+          try { credits = yomuAsset("yomu-acorns-and-wildcat-source.txt"); }
+          catch (java.io.IOException unavailable) { /* Keep the story readable. */ }
+        } else text = new EpubLibrary(this).readChapter(book, chapter);
+      } catch (java.io.IOException | RuntimeException unavailable) { /* Use the inline retry. */ }
+      String passage = text, source = credits;
+      List<Integer> offsets = passage == null ? Collections.emptyList() : LibraryTextPages.offsets(passage);
+      handler.post(() -> {
+        if (request != yomuEpoch || isDestroyed() || isFinishing()
+            || !page.equals(story ? "story" : "book")) return;
+        loadingYomu = false;
+        yomuText = passage;
+        if (source != null) yomuCredits = source;
+        yomuOffsets = offsets;
+        yomuPart = atEnd ? Math.max(0, yomuOffsets.size() - 2) : 0;
+        render();
+      });
+    });
+  }
+
+  private String yomuAsset(String file) throws java.io.IOException {
+    try (java.io.Reader reader = new java.io.InputStreamReader(getAssets().open(file),
+        java.nio.charset.StandardCharsets.UTF_8)) {
+      StringBuilder text = new StringBuilder();
+      char[] buffer = new char[4096];
+      int read;
+      while ((read = reader.read(buffer)) != -1) {
+        if (text.length() + read > 250_000) throw new java.io.IOException("Reading asset too large");
+        text.append(buffer, 0, read);
+      }
+      return text.toString();
+    }
+  }
+
+  private void libraryReaderPage() {
+    if (!bundledYomu && yomuBook == null) {
+      libraryPage(); // Old saved story route from before the library.
+      return;
+    }
+    body.addView(button("本棚に戻る", "ほんだなにもどる", "Back to the library",
+        () -> go("library", "back")), lp(-1, 48));
+    gap(body, 12);
+    if (bundledYomu) {
+      heading(YOMU_STORY_TITLE, "どんぐりとやまねこ", YOMU_STORY_ENGLISH);
+      body.addView(glossText("宮沢賢治", "みやざわけんじ", "Kenji Miyazawa", 14, muted), lp(-1, -2));
+      if (yomuCredits != null) {
+        gap(body, 6);
+        body.addView(settingsButton("出典", "しゅってん", "Read the story's source and credits",
+            () -> showConsole(dialogBuilder().setMessage(yomuCredits).setNegativeButton("閉じる", null),
+                "出典 · Source and credits")), lp(-1, 48));
+      }
+    } else {
+      heading(yomuBook.title, "", "Local EPUB");
+      body.addView(text(yomuBook.chapterTitles.get(yomuChapter), 16, muted), lp(-1, -2));
+      if (yomuChapterCount() > 1) {
+        gap(body, 6);
+        body.addView(settingsButton("目次", "もくじ", "Choose a chapter", this::chooseYomuChapter), lp(-1, 48));
+      }
+    }
+    gap(body, 12);
+    if (loadingYomu) {
+      body.addView(glossText("読み込み中…", "", "Loading reading text…", 14, muted));
+      return;
+    }
+    if (yomuOffsets.size() < 2 || yomuText == null) {
+      body.addView(glossText("文章を開けませんでした", "", "Could not open the reading text.", 14, muted));
+      body.addView(settingsButton("再試行", "さいしこう", "Retry opening the text",
+          () -> loadYomuChapter(yomuChapter, false)), lp(-1, 48));
+      return;
+    }
+    if (yomuOffsets.size() > 2) {
+      body.addView(text((yomuPart + 1) + " / " + (yomuOffsets.size() - 1), 13, muted));
+      gap(body, 5);
+    }
+    addLookupPassage(yomuText.substring(yomuOffsets.get(yomuPart), yomuOffsets.get(yomuPart + 1)), false);
+    gap(body, 10);
+    LinearLayout pages = row();
+    TextView previous = settingsButton("前へ", "まえへ", "Read the previous page or chapter",
+        () -> turnYomuPage(-1));
+    TextView next = settingsButton("次へ", "つぎへ", "Read the next page or chapter",
+        () -> turnYomuPage(1));
+    previous.setEnabled(yomuPart > 0 || yomuChapter > 0);
+    next.setEnabled(yomuPart + 2 < yomuOffsets.size() || yomuChapter + 1 < yomuChapterCount());
+    pages.addView(previous, new LinearLayout.LayoutParams(0, dp(48), 1));
+    gap(pages, 6);
+    pages.addView(next, new LinearLayout.LayoutParams(0, dp(48), 1));
+    body.addView(pages, lp(-1, -2));
+  }
+
+  private void chooseYomuChapter() {
+    EpubLibrary.Book book = yomuBook;
+    if (book == null) return;
+    CharSequence[] titles = book.chapterTitles.toArray(new CharSequence[0]);
+    showConsole(dialogBuilder().setItems(titles, (dialog, which) -> {
+      if (book == yomuBook && which != yomuChapter) loadYomuChapter(which, false);
+    }).recycleChoiceRows().setNegativeButton("閉じる", null), "目次 · Chapters");
+  }
+
+  private void turnYomuPage(int direction) {
+    int next = yomuPart + direction;
+    if (next >= 0 && next + 1 < yomuOffsets.size()) {
+      yomuPart = next;
+      resetYomuViewport();
+      render();
+    } else loadYomuChapter(yomuChapter + direction, direction < 0);
+  }
+
+  private void resetYomuViewport() {
+    clearReaderExamine();
+    if (scroll != null) scroll.scrollTo(0, 0);
+  }
+
+  private boolean readerFromHome;
+
+  private void backFromReader() {
+    if (readerFromHome) go("home", "back");
+    else returnToWordsFromTool();
   }
 
   private void readerPage() {
-    body.addView(button("言葉に戻る", "ことばにもどる", "Back to Words",
-        this::returnToWordsFromTool), lp(-1, -2));
+    body.addView(readerFromHome
+        ? button("ホームに戻る", "ホームにもどる", "Back to Home", this::backFromReader)
+        : button("言葉に戻る", "ことばにもどる", "Back to Words", this::backFromReader), lp(-1, -2));
     gap(body, 12);
     heading("文章を読む", "ぶんしょうをよむ", "Read pasted or shared text");
-    String source = sharedReaderText;
-    if (source.isEmpty()) {
-      addReaderTextInput();
-      return;
-    }
+    if (sharedReaderText.isEmpty()) addReaderTextInput();
+    else addLookupPassage(sharedReaderText, true);
+  }
+
+  private void addLookupPassage(String source, boolean showEnd) {
     body.addView(glossText("単語をタップ。範囲を選んで辞書でも調べられます。",
         "たんごをタップ。はんいをえらんでじしょでもしらべられます。",
         "Tap a word to look it up, or select text and choose Dictionary.", 14, muted));
@@ -4404,8 +4806,10 @@ public final class MainActivity extends Activity {
     plate.addView(passage, lp(-1, -2));
     plate.addView(status, lp(-1, -2));
     body.addView(plate, lp(-1, -2));
-    gap(body, 10);
-    body.addView(glossText("文章の終わり", "ぶんしょうのおわり", "End of passage.", 13, muted));
+    if (showEnd) {
+      gap(body, 10);
+      body.addView(glossText("文章の終わり", "ぶんしょうのおわり", "End of passage.", 13, muted));
+    }
   }
 
   private void bindPassageExamine(ReaderPassage passage, TextView status, String source,
@@ -7230,7 +7634,6 @@ public final class MainActivity extends Activity {
         .putBoolean(FirstOpenSetup.READING_PRESET_SELECTED, true);
     if (preset != null) {
       choice.putString("language", preset.language)
-          .putBoolean(SerialStory.READINGS, preset.storyReadings)
           .putBoolean("simpleGreeting", preset.simpleGreeting);
     }
     choice.apply();
@@ -8025,120 +8428,6 @@ public final class MainActivity extends Activity {
     });
   }
 
-  private void openStory() {
-    storyEnglishVisible = false;
-    go("story", "open");
-  }
-
-  private void storyPage() {
-    int index = SerialStory.bookmarked(get(SerialStory.BOOKMARK, ""));
-    SerialStory.Episode episode = SerialStory.episode(index);
-    boolean readings = flag(SerialStory.READINGS, false);
-    body.addView(button("ホームに戻る", "ホームにもどる", "Back to Home",
-        () -> go("home", "back")), lp(-1, -2));
-    gap(body, 12);
-    heading(SerialStory.TITLE, SerialStory.READING, SerialStory.ENGLISH);
-    TextView bookmark = glossText("しおり · " + (index + 1) + " / " + SerialStory.count(), "",
-        "Bookmark: episode " + (index + 1) + " of " + SerialStory.count()
-            + ". Your place is saved on this device.", 13, muted);
-    body.addView(bookmark, lp(-1, -2));
-    gap(body, 8);
-    heading(episode.title, episode.reading, episode.englishTitle);
-    ArrayList<View> kanaLines = new ArrayList<>(episode.size());
-    ArrayList<View> englishLines = new ArrayList<>(episode.size() + 1);
-    LinearLayout aids = readingPlate();
-    settingsSwitch(aids, "読み方を表示", "よみかたをひょうじ",
-        "Show kana readings beneath the Japanese lines.", readings, enabled -> {
-          put(SerialStory.READINGS, enabled);
-          setReadingAidVisibility(kanaLines, enabled);
-        });
-    separator(aids);
-    settingsSwitch(aids, "英訳を表示", "えいやくをひょうじ",
-        "Show each line’s English translation and the chapter’s study note.",
-        storyEnglishVisible, enabled -> {
-          storyEnglishVisible = enabled;
-          setReadingAidVisibility(englishLines, enabled);
-        });
-    body.addView(aids, lp(-1, -2));
-    gap(body, 10);
-    body.addView(glossText("単語をタップして調べる", "たんごをタップしてしらべる",
-        "Tap a word to look it up, or select it and choose Dictionary.", 13, muted), lp(-1, -2));
-    gap(body, 9);
-    LinearLayout prose = readingPlate();
-    for (int i = 0; i < episode.size(); i++) {
-      SerialStory.Line line = episode.line(i);
-      if (i > 0) {
-        gap(prose, 10);
-        separator(prose);
-        gap(prose, 10);
-      }
-      ReaderPassage original = new ReaderPassage();
-      original.setText(line.japanese);
-      TextView status = text("", 13, muted);
-      status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-      status.setVisibility(View.GONE);
-      bindPassageExamine(original, status, line.japanese, Collections.emptyList());
-      prose.addView(original, lp(-1, -2));
-      prose.addView(status, lp(-1, -2));
-      TextView kana = text(line.kana, 14, muted);
-      kana.setTextLocale(Locale.JAPANESE);
-      kana.setPadding(0, dp(5), 0, 0);
-      kanaLines.add(kana);
-      prose.addView(kana, lp(-1, -2));
-      TextView translation = text(line.english, 15, fg);
-      translation.setTextLocale(Locale.ENGLISH);
-      translation.setPadding(0, dp(7), 0, 0);
-      englishLines.add(translation);
-      prose.addView(translation, lp(-1, -2));
-    }
-    body.addView(prose, lp(-1, -2));
-    LinearLayout notePlate = readingPlate();
-    LinearLayout noteLabel = explainLabel(label("学習メモ", "がくしゅうメモ", 16),
-        "学習メモ", "がくしゅうメモ", "Study note");
-    noteLabel.setAccessibilityHeading(true);
-    notePlate.addView(noteLabel, lp(-1, -2));
-    gap(notePlate, 6);
-    TextView note = text(episode.note, 14, muted);
-    note.setTextLocale(Locale.ENGLISH);
-    notePlate.addView(note, lp(-1, -2));
-    LinearLayout noteGroup = col();
-    gap(noteGroup, 10);
-    noteGroup.addView(notePlate, lp(-1, -2));
-    englishLines.add(noteGroup);
-    body.addView(noteGroup, lp(-1, -2));
-    setReadingAidVisibility(kanaLines, readings);
-    setReadingAidVisibility(englishLines, storyEnglishVisible);
-
-    gap(body, 14);
-    LinearLayout chapters = row();
-    if (index > 0) chapters.addView(button("前の話", "まえのはなし", "Previous episode",
-        () -> turnStory(index - 1)), new LinearLayout.LayoutParams(0, -2, 1));
-    if (index + 1 < SerialStory.count()) {
-      if (index > 0) gap(chapters, 8);
-      chapters.addView(button("次の話", "つぎのはなし", "Next episode",
-          () -> turnStory(index + 1)), new LinearLayout.LayoutParams(0, -2, 1));
-    } else {
-      TextView continuation = glossText("つづく。", "つづく", "To be continued.", 15, accent);
-      continuation.setGravity(Gravity.CENTER);
-      chapters.addView(continuation, new LinearLayout.LayoutParams(0, -2, 1));
-    }
-    body.addView(chapters, lp(-1, -2));
-    gap(body, 14);
-    addReadingAppsAction();
-  }
-
-  private void setReadingAidVisibility(List<View> aids, boolean visible) {
-    for (View aid : aids) aid.setVisibility(visible ? View.VISIBLE : View.GONE);
-  }
-
-  private void turnStory(int index) {
-    if (index < 0 || index >= SerialStory.count()) return;
-    put(SerialStory.BOOKMARK, SerialStory.episode(index).id);
-    storyEnglishVisible = false;
-    if (scroll != null) scroll.scrollTo(0, 0);
-    render();
-  }
-
   private void vocabPage(List<Lexicon.Word> allWords, List<Lexicon.Word> words, Set<String> stars) {
     String jump = pendingSavedWordJump;
     LinearLayout titleRow = row();
@@ -8535,7 +8824,8 @@ public final class MainActivity extends Activity {
       REQUEST_BACKUP = 14,
       REQUEST_RESTORE = 15,
       REQUEST_BACKUP_BEFORE_RESTORE = 16,
-      REQUEST_ANKI_SETUP = 17;
+      REQUEST_ANKI_SETUP = 17,
+      REQUEST_EPUB = 18;
   private String pendingExport;
   private Uri backupBeforeRestoreSource;
   private LauncherDialog backupRestoreDialog;
@@ -8583,6 +8873,10 @@ public final class MainActivity extends Activity {
   @Override
   protected void onActivityResult(int code, int result, Intent data) {
     super.onActivityResult(code, result, data);
+    if (code == REQUEST_EPUB) {
+      if (result == RESULT_OK && data != null && data.getData() != null) importEpub(data.getData());
+      return;
+    }
     if (code == REQUEST_BACKUP_BEFORE_RESTORE) {
       Uri source = backupBeforeRestoreSource;
       if (source == null) return;
@@ -10566,6 +10860,7 @@ public final class MainActivity extends Activity {
     favoritesShine.setEnabled(animate && page.equals("home") && !expanding);
     if (clock != null) clock.setColonPulseEnabled(animate);
     if (dailyTrain != null) dailyTrain.setMotionEnabled(animate);
+    if (libraryShelf != null) libraryShelf.setMotionEnabled(animate && page.equals("library") && !expanding);
     if (greet != null) greet.setAmbientActive(animate && page.equals("home"));
     updateMediaVisualizer();
     updateMediaWave();
