@@ -6,6 +6,7 @@ import java.util.List;
 /** Readings for the short, authored Settings captions and status labels. */
 final class SettingsCaption {
   private static final String[][] READINGS = {
+    {"最新版", "さいしんばん"},
     {"未設定", "みせってい"}, {"未許可", "みきょか"}, {"使用中", "しようちゅう"},
     {"許可済", "きょかず"}, {"操作音", "そうさおん"}, {"画面", "がめん"}, {"季節", "きせつ"},
     {"名前", "なまえ"}, {"音量", "おんりょう"}, {"振動", "しんどう"}, {"再生", "さいせい"}, {"通知", "つうち"},

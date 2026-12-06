@@ -8,6 +8,17 @@ public final class HomeWindowLayoutTest {
     check(HomeWindowLayout.spread(640, 360) && HomeWindowLayout.shortWide(640, 360), "landscape");
     check(HomeWindowLayout.spread(800, 1100) && !HomeWindowLayout.shortWide(800, 1100), "large tablet");
     check(!HomeWindowLayout.spread(500, 450) && !HomeWindowLayout.shortWide(500, 450), "narrow split");
+    check(HomeWindowLayout.phoneLandscape(true, false, 360, 640, 360), "rotated phone console");
+    check(HomeWindowLayout.phoneLandscape(true, false, 412, 915, 412), "tall phone rotated");
+    check(!HomeWindowLayout.phoneLandscape(false, false, 360, 640, 360), "short-wide portrait configuration");
+    check(!HomeWindowLayout.phoneLandscape(true, false, 600, 1024, 600), "landscape tablet stays on existing spread");
+    check(!HomeWindowLayout.phoneLandscape(true, false, 310, 520, 310), "narrow split stays on existing layout");
+    check(!HomeWindowLayout.phoneLandscape(true, true, 360, 640, 360), "wide split stays on existing layout");
+    check(!HomeWindowLayout.phoneLandscape(true, false, 600, 800, 410), "short tablet window keeps the spread");
+    check(HomeWindowLayout.PHONE_LANDSCAPE_HOME_MIN <= 360 - 86 - 24 - 3,
+        "standard landscape fits above 86dp dock, navigation and root padding");
+    check(HomeWindowLayout.PHONE_LANDSCAPE_HOME_MIN >= 98 + 48 + 53 + 12 + 10,
+        "short-window viewport keeps every scene card and its gutters");
     check(HomeWindowLayout.maxHomeWidth(800, 1100) > HomeWindowLayout.maxHomeWidth(600, 960),
         "spread retains more of the measured width");
   }

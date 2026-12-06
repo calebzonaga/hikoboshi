@@ -12,6 +12,15 @@ final class HomeWindowLayout {
     return width >= 560 && height > 0 && height < 540;
   }
 
+  // Minimum includes body padding; a regular phone has ample room above the dock.
+  static final int PHONE_LANDSCAPE_HOME_MIN = 228;
+
+  static boolean phoneLandscape(boolean rotated, boolean multiWindow, int smallestWidth,
+      int width, int height) {
+    return rotated && !multiWindow && smallestWidth < 600
+        && width > height && width >= 560 && height > 0 && height <= 430;
+  }
+
   static boolean compact(int height) {
     return height > 0 && height < 690;
   }

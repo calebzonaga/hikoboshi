@@ -645,9 +645,47 @@ public final class MainActivity extends Activity {
 
   @Override
   public void onConfigurationChanged(Configuration c) {
+    String previousPage = page;
+    EditText previous = configurationEditor();
+    // This state belongs to the live view rebuild only. Do not put the Reader draft or
+    // shared text in the Bundle, preferences, logs, or any other persistent store.
+    String draft = previous == null ? null : previous.getText().toString();
+    int start = previous == null ? -1 : previous.getSelectionStart();
+    int end = previous == null ? -1 : previous.getSelectionEnd();
+    boolean focused = previous != null && previous.hasFocus();
+    boolean imeVisible = focused && configurationImeVisible(previous);
     super.onConfigurationChanged(c);
     syncDisplayRefresh();
     render();
+    if (draft == null || !previousPage.equals(page)) return;
+    EditText replacement = configurationEditor();
+    if (replacement == null) return;
+    if (!draft.contentEquals(replacement.getText())) replacement.setText(draft);
+    if (focused) replacement.requestFocus();
+    if (start >= 0 && end >= 0)
+      replacement.setSelection(Math.min(start, replacement.length()), Math.min(end, replacement.length()));
+    if (imeVisible) replacement.postDelayed(() -> {
+      if (active && replacement.isAttachedToWindow() && replacement.hasFocus()
+          && replacement.hasWindowFocus() && configurationEditor() == replacement
+          && !configurationImeVisible(replacement)) {
+        InputMethodManager keyboard = getSystemService(InputMethodManager.class);
+        if (keyboard != null) keyboard.showSoftInput(replacement, InputMethodManager.SHOW_IMPLICIT);
+      }
+    }, 100L);
+  }
+
+  private EditText configurationEditor() {
+    if (body == null || expanding) return null;
+    if (page.equals("search") || page.equals("dictionary"))
+      return body.findViewWithTag("searchInput");
+    return page.equals("reader") ? body.findViewWithTag("readerDraftInput") : null;
+  }
+
+  private boolean configurationImeVisible(EditText editor) {
+    WindowInsets insets = editor.getRootWindowInsets();
+    if (insets == null) return false;
+    if (Build.VERSION.SDK_INT >= 30) return insets.isVisible(WindowInsets.Type.ime());
+    return insets.getSystemWindowInsetBottom() > insets.getStableInsetBottom() + dp(60);
   }
 
   @Override
@@ -689,6 +727,11 @@ public final class MainActivity extends Activity {
   private boolean shortWideWindow() {
     Configuration config = getResources().getConfiguration();
     return HomeWindowLayout.shortWide(config.screenWidthDp, config.screenHeightDp);
+  }
+
+  private boolean phoneLandscape(Configuration config) {
+    return HomeWindowLayout.phoneLandscape(config.orientation == Configuration.ORIENTATION_LANDSCAPE,
+        isInMultiWindowMode(), config.smallestScreenWidthDp, config.screenWidthDp, config.screenHeightDp);
   }
 
   private LinearLayout viewportColumn(int maxDp) {
@@ -1544,7 +1587,17 @@ public final class MainActivity extends Activity {
         : 540);
     body.setPadding(dp(indexedCatalog && !railOnRight ? 7 : gutter()), dp(fixedHome ? 3 : 11),
         dp(railOnRight ? 7 : gutter()), dp(fixedHome ? 7 : 16));
-    if (fixedHome) {
+    if (fixedHome && phoneLandscape(windowConfig)) {
+      // Fixed at ordinary phone dimensions. A short split/tall inset can make this
+      // viewport smaller; keep all controls reachable rather than clipping the bottom row.
+      body.setMinimumHeight(dp(HomeWindowLayout.PHONE_LANDSCAPE_HOME_MIN));
+      scroll = new ScrollView(this);
+      scroll.setFillViewport(true);
+      scroll.setVerticalScrollBarEnabled(false);
+      scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+      workspace.addView(scroll, new LinearLayout.LayoutParams(-1, -1));
+      scroll.addView(body, new ScrollView.LayoutParams(-1, -2, Gravity.CENTER_HORIZONTAL));
+    } else if (fixedHome) {
       scroll = null;
       LinearLayout.LayoutParams viewport = new LinearLayout.LayoutParams(-1, -1);
       viewport.gravity = Gravity.CENTER_HORIZONTAL;
@@ -1678,6 +1731,10 @@ public final class MainActivity extends Activity {
 
   private void home() {
     Configuration config = getResources().getConfiguration();
+    if (phoneLandscape(config)) {
+      landscapeHome();
+      return;
+    }
     int height = config.screenHeightDp;
     boolean dual = HomeWindowLayout.spread(config.screenWidthDp, height);
     boolean tight = HomeWindowLayout.compact(height);
@@ -1711,12 +1768,48 @@ public final class MainActivity extends Activity {
     addDailyCard(left, tight);
     if (left == right) gap(right, rhythm);
 
+    attachHomeFavorites(right, tight);
+    gap(right, rhythm);
+    addQuickActions(right, tight);
+    gap(right, rhythm);
+    addHomeUtilities(right);
+  }
+
+  private void landscapeHome() {
+    // Two console windows share the same vertical footprint: information and scenery on
+    // the left, favorites and direct controls on the right. Keep playback across the bottom.
+    LinearLayout spread = row();
+    spread.setBaselineAligned(false);
+    spread.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+    body.addView(spread, new LinearLayout.LayoutParams(-1, 0, 1));
+    LinearLayout scene = col(), controls = col();
+    spread.addView(scene, new LinearLayout.LayoutParams(0, -1, 1f));
+    gap(spread, 12);
+    spread.addView(controls, new LinearLayout.LayoutParams(0, -1, 1.12f));
+
+    // Fold brand and connectivity into the upper-left card. Its height can grow without
+    // taking space from the independently measured favorite grid.
+    scene.addView(buildClockPanel(true, 0, homeToolbar(true)),
+        new LinearLayout.LayoutParams(-1, dp(98), 1f));
+    gap(scene, 6);
+    scene.addView(buildGreetingPanel(true), lp(-1, 48));
+    gap(scene, 6);
+    addDailyCard(scene, true, 1f);
+
+    attachHomeFavorites(controls, true);
+    gap(controls, 6);
+    addQuickActions(controls, true);
+    gap(controls, 6);
+    addHomeUtilities(controls);
+  }
+
+  private void attachHomeFavorites(LinearLayout parent, boolean tight) {
     favoriteSlot = col();
     favoriteSlot.setGravity(Gravity.TOP);
     favoriteSlot.setPadding(0, dp(3), 0, 0);
     favoriteHeight = favoriteWidth = 0;
     compactFavorites = tight;
-    right.addView(favoriteSlot, new LinearLayout.LayoutParams(-1, 0, 1f));
+    parent.addView(favoriteSlot, new LinearLayout.LayoutParams(-1, 0, 1f));
     LinearLayout slot = favoriteSlot;
     favoritePreDraw = () -> {
       if (slot != favoriteSlot || expanding || !page.equals("home")) return true;
@@ -1732,10 +1825,6 @@ public final class MainActivity extends Activity {
       return false; // Lay out the new children before displaying this frame.
     };
     slot.getViewTreeObserver().addOnPreDrawListener(favoritePreDraw);
-    gap(right, rhythm);
-    addQuickActions(right, tight);
-    gap(right, rhythm);
-    addHomeUtilities(right);
   }
 
   private void addHomeUtilities(LinearLayout parent) {
@@ -3090,6 +3179,10 @@ public final class MainActivity extends Activity {
   }
 
   private void addDailyCard(LinearLayout parent, boolean tight) {
+    addDailyCard(parent, tight, 0f);
+  }
+
+  private void addDailyCard(LinearLayout parent, boolean tight, float extraHeightWeight) {
     LinearLayout split = row();
     split.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
     split.setBaselineAligned(false);
@@ -3225,7 +3318,7 @@ public final class MainActivity extends Activity {
     });
     trainCard.setOnTouchListener(new TrainCardTouch(trainCard, examineTouch, changeSpeed, trainAvailable));
     split.addView(trainCard, new LinearLayout.LayoutParams(0, -1, 1f));
-    parent.addView(split, lp(-1, cardHeight));
+    parent.addView(split, new LinearLayout.LayoutParams(-1, dp(cardHeight), extraHeightWeight));
   }
 
   private void describeTrainCard(View card, boolean staticMode) {
@@ -3832,6 +3925,7 @@ public final class MainActivity extends Activity {
         "Type or paste Japanese here, or share text to Hikoboshi from another app.", 15, fg));
     gap(editor, 10);
     EditText draft = input(show("読む文章", "よむぶんしょう"));
+    draft.setTag("readerDraftInput");
     draft.setSingleLine(false);
     draft.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
     draft.setImeOptions(draft.getImeOptions() | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
@@ -8431,8 +8525,8 @@ public final class MainActivity extends Activity {
         13, muted), lp(-1, -2));
     gap(body, 7);
     EditText e = input(dictionaryPage ? "日本語・かな・English" : "アプリ・言葉・設定");
+    e.setTag("searchInput");
     if (!dictionaryPage) {
-      e.setTag("searchInput");
       e.setImeOptions(EditorInfo.IME_ACTION_GO);
       e.setOnEditorActionListener(this::submitAppSearch);
     }
@@ -9247,6 +9341,7 @@ public final class MainActivity extends Activity {
   }
 
   private static final String UPDATE_PREFS = "official_updates";
+  private static final String UPDATE_CURRENT_MESSAGE = "最新版を使用中です。";
   private final java.util.concurrent.ThreadPoolExecutor updateIo = IdleWorker.serial("Hikoboshi-update", 3_000L);
   private final Runnable updateOnOpen = () -> checkAppUpdate(false);
   private volatile boolean updateForeground, updateAutomatic = true;
@@ -9341,7 +9436,7 @@ public final class MainActivity extends Activity {
           nextUpdate = result;
           if (!keepVerified) verifiedUpdate = null;
           if (result == null) {
-            if (manual || updateSettingsVisible()) updateStatus("最新版を使用中です。", "You’re up to date.");
+            if (manual || updateSettingsVisible()) updateStatus(UPDATE_CURRENT_MESSAGE, "You’re up to date.");
           } else {
             if (keepVerified) updateStatus("検証が完了しました。", "Verified. Tap Install to continue.");
             else updateStatus("更新できます： " + result.version, "Version " + result.version + " is available.");
@@ -9385,8 +9480,11 @@ public final class MainActivity extends Activity {
           if (enabled) scheduleAppUpdateCheck();
           else handler.removeCallbacks(updateOnOpen);
         });
-    body.addView(inspectSetting(label(updateMessageJa, "", 13, muted, muted, updateMessageEn),
-        updateMessageJa, "", updateMessageEn), lp(-1, -2));
+    View headline = UPDATE_CURRENT_MESSAGE.equals(updateMessageJa)
+        ? settingsCaption(updateMessageJa, updateMessageEn, 13, muted)
+        : inspectSetting(label(updateMessageJa, "", 13, muted, muted, updateMessageEn),
+            updateMessageJa, "", updateMessageEn);
+    body.addView(headline, lp(-1, -2));
     if (updateDownloading) {
       body.addView(settingsButton("ダウンロードを中止", "ダウンロードをちゅうし",
           "Cancel update download", () -> updateCancelDownload = true), lp(-1, -2));
