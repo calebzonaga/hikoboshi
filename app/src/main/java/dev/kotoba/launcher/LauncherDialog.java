@@ -197,7 +197,8 @@ final class LauncherDialog implements DialogInterface {
       actionParent = panel;
       choiceList = null;
     }
-    ConsoleShellDrawable framePlate = ConsoleShellDrawable.chamfered(dp(17), dp(2), top, bottom, edge);
+    ConsoleShellDrawable framePlate = ConsoleShellDrawable.chamfered(dp(17), dp(2), top, bottom, edge)
+        .pixelEdges(spec.typeface != null);
     if (spec.neonOutline) framePlate.neonOutline(accent, .68f);
     frame.setBackground(framePlate);
     frame.setClickable(true); // Taps inside the panel never dismiss it accidentally.
@@ -348,7 +349,8 @@ final class LauncherDialog implements DialogInterface {
     view.setPadding(dp(12), dp(6), dp(12), dp(6));
     // Match the bowed Favorites tiles while preserving button bounds and primary emphasis.
     ConsoleShellDrawable buttonPlate = ConsoleShellDrawable.bowed(dp(10),
-        dp(primary ? 1.5f : 1.4f), top, bottom, primary ? accent : edge);
+        dp(primary ? 1.5f : 1.4f), top, bottom, primary ? accent : edge)
+        .pixelEdges(spec.typeface != null);
     if (spec.neonOutline) buttonPlate.neonOutline(accent, primary ? .58f : .32f);
     view.setBackground(new RippleDrawable(ColorStateList.valueOf((accent & 0x00ffffff) | 0x48000000),
         buttonPlate, null));

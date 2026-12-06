@@ -1,35 +1,43 @@
 package dev.kotoba.launcher;
 
-/** A short, stepped pixel effect. The existing train frame clock supplies all ticks. */
+/** Steady, staggered wind in the pixel scene, sampled by the existing train clock. */
 final class TrainExpressStreaks {
-  static final int COUNT = 6;
+  static final int COUNT = 5;
   static final int STEP_MS = 44;
-  private static final int STEPS = 15;
-  private static final int[] ORIGIN = {43, 31, 48, 33, 18, 39};
-  private static final int[] ROW = {3, 6, 15, 1, 14, 17};
+  private static final int STEPS = 32;
+  private static final int[] OFFSET = {0, 19, 9, 24, 14};
+  private static final int[] ROW = {-9, -5, -2, 2, 6};
+  private static final int[] STRENGTH = {196, 168, 187, 151, 141};
 
   private TrainExpressStreaks() {}
 
-  static int step(long started, long now) {
-    if (started < 0 || now < started) return -1;
-    long age = now - started;
-    return age < (long) STEP_MS * STEPS ? (int) (age / STEP_MS) : -1;
+  static int step(boolean express, boolean moving, long travelPosition) {
+    if (!express || !moving || travelPosition < 0) return -1;
+    return (int) ((travelPosition / (STEP_MS * TrainMotionClock.EXPRESS_MULTIPLIER)) % STEPS);
   }
 
-  static int x(int index, int step, int trainX, int trainWidth) {
-    return trainX + trainWidth * ORIGIN[index] / 65 - step * (2 + index % 3);
+  private static int phase(int index, int step) {
+    return (step + OFFSET[index]) % STEPS;
   }
 
-  static int y(int index, int trainY, int trainHeight) {
-    return trainY + trainHeight * ROW[index] / 18 - (index < 2 ? 4 : 2);
+  static int x(int index, int step, int paneWidth) {
+    int reach = length(index, paneWidth) + 4;
+    return paneWidth - phase(index, step) * (paneWidth + reach) / (STEPS - 1);
   }
 
-  static int length(int index, int step) {
-    return 3 + index % 3 + Math.min(step, 5) / 2;
+  static int y(int index, int trainY) {
+    return Math.max(1, trainY + ROW[index]);
+  }
+
+  static int length(int index, int paneWidth) {
+    return Math.max(7, Math.min(15, paneWidth / 7)) - (index % 3);
   }
 
   static int alpha(int index, int step) {
-    if (step < 0 || step >= STEPS || step < index % 3) return 0;
-    return (STEPS - step) * (index % 2 == 0 ? 177 : 130) / STEPS;
+    if (step < 0) return 0;
+    int phase = phase(index, step);
+    // Fade just at the clipped ends, while other lanes remain visible.
+    int fade = Math.min(4, Math.min(phase, STEPS - 1 - phase));
+    return STRENGTH[index] * fade / 4;
   }
 }

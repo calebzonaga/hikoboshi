@@ -51,20 +51,21 @@ final class ShinkansenView extends View {
   private long lastDrawnPhase = Long.MIN_VALUE;
   private long readyFrame;
   private boolean frameReady;
-  private long expressBurstStarted = -1;
-  private int lastDrawnBurstStep = -1;
+  private boolean express;
+  private int lastDrawnWindStep = -1, lastDrawnCloudOffset = -1;
   private final Runnable frame = () -> {
     framePending = false;
     if (!canRun()) return;
     long now = SystemClock.uptimeMillis();
     readyFrame = currentFrame(now);
     frameReady = readyFrame != lastDrawnPhase;
-    int streakStep = TrainExpressStreaks.step(expressBurstStarted, now);
-    if (frameReady || streakStep != lastDrawnBurstStep) invalidate();
+    if (frameReady || windStep(now) != lastDrawnWindStep
+        || cloudOffset(now) != lastDrawnCloudOffset) invalidate();
     scheduleFrame(now);
   };
   private boolean motion, aggregatedVisible, framePending;
   private final TrainMotionClock travel = new TrainMotionClock(CYCLE_MS);
+  private final TrainMotionClock clouds = new TrainMotionClock(TrainCloudMotion.cycleMs(PIXEL_LOOP));
   private long staticResumedAt = -1, staticElapsed;
 
   ShinkansenView(Context context, boolean oledBlack, boolean lightAppearance) {
@@ -139,6 +140,7 @@ final class ShinkansenView extends View {
     frameReady = false;
     this.tokyo = tokyo;
     this.night = night;
+    syncClock();
     if (!staticMode) invalidate();
   }
 
@@ -153,24 +155,21 @@ final class ShinkansenView extends View {
     if (staticMode == enabled) return;
     cancelFrame();
     staticMode = enabled;
-    if (enabled) expressBurstStarted = -1;
     syncClock();
     invalidate();
   }
 
   void setExpress(boolean enabled) {
+    if (express == enabled) return;
     // Re-anchor the simulation, not the draw schedule. Hidden/static views stay paused.
+    express = enabled;
     travel.setExpress(enabled, SystemClock.uptimeMillis());
-    if (!enabled && expressBurstStarted >= 0) {
-      expressBurstStarted = -1;
-      if (canRun() && !staticMode) invalidate();
-    }
+    if (!staticMode && canRun()) invalidate();
   }
 
-  void playExpressStreaks() {
-    if (staticMode || !canRun()) return;
-    expressBurstStarted = SystemClock.uptimeMillis();
-    invalidate();
+  private int windStep(long now) {
+    if (!express || staticMode || !canRun()) return -1;
+    return TrainExpressStreaks.step(true, true, travel.positionAt(now));
   }
 
   void setMotionEnabled(boolean enabled) {
@@ -227,6 +226,7 @@ final class ShinkansenView extends View {
     long now = SystemClock.uptimeMillis();
     boolean running = canRun();
     travel.setRunning(running && !staticMode, now);
+    clouds.setRunning(running && !staticMode && !night, now);
     if ((!running || !staticMode) && staticResumedAt >= 0) {
       staticElapsed = noiseTime(now) % STATIC_CYCLE_MS;
       staticResumedAt = -1;
@@ -237,9 +237,14 @@ final class ShinkansenView extends View {
       }
       scheduleFrame(now);
     } else {
-      expressBurstStarted = -1;
       cancelFrame();
     }
+  }
+
+  private int cloudOffset(long now) {
+    if (staticMode || night) return -1;
+    int base = Math.round((tokyo ? 226f : 142f) * GRID - sampleWidth * .16f);
+    return TrainCloudMotion.offset(clouds.positionAt(now), base, PIXEL_LOOP);
   }
 
   private long noiseTime(long now) {
@@ -294,8 +299,8 @@ final class ShinkansenView extends View {
     long now = SystemClock.uptimeMillis();
     lastDrawnPhase = frameReady ? readyFrame : currentFrame(now);
     frameReady = false;
-    lastDrawnBurstStep = staticMode ? -1 : TrainExpressStreaks.step(expressBurstStarted, now);
-    if (lastDrawnBurstStep < 0) expressBurstStarted = -1;
+    lastDrawnWindStep = windStep(now);
+    lastDrawnCloudOffset = cloudOffset(now);
 
     // Only immutable raster artwork is sampled on screen; no frame bitmap is rewritten/uploaded.
     int save = canvas.save();
@@ -317,6 +322,8 @@ final class ShinkansenView extends View {
     Bitmap picture = landscape(tokyo, night, oled);
     Bitmap track = trackBitmap(tokyo, night, oled);
     Bitmap train = trainBitmap(model);
+    canvas.drawColor(oled ? 0xff000000 : night ? 0xff172b43 : tokyo ? 0xff9ac9db : 0xffb1d3db);
+    if (lastDrawnCloudOffset >= 0) drawClouds(canvas, lastDrawnCloudOffset);
     for (int x = -panoramaOffset; x < sampleWidth; x += PIXEL_LOOP)
       canvas.drawBitmap(picture, x, 0, ink);
     weatherOverlay.draw(canvas, sampleWidth, night, oled);
@@ -325,21 +332,40 @@ final class ShinkansenView extends View {
     int trainWidth = Math.max(1, Math.round(train.getWidth() * bodyScale));
     int trainHeight = Math.max(1, Math.round(train.getHeight() * bodyScale));
     trainDestination.set(trainX, trainY, trainX + trainWidth, trainY + trainHeight);
-    if (lastDrawnBurstStep >= 0) {
-      int tint = night || oled ? 0x00b4eafa : 0x004c829d;
+    if (lastDrawnWindStep >= 0) {
+      int tint = night || oled ? 0x00d4f2ff : 0x0028516c;
       for (int i = 0; i < TrainExpressStreaks.COUNT; i++) {
-        int step = lastDrawnBurstStep;
-        int alpha = TrainExpressStreaks.alpha(i, step);
+        int alpha = TrainExpressStreaks.alpha(i, lastDrawnWindStep);
         if (alpha == 0) continue;
-        int x = TrainExpressStreaks.x(i, step, trainX, trainWidth);
-        int y = TrainExpressStreaks.y(i, trainY, trainHeight);
+        int x = TrainExpressStreaks.x(i, lastDrawnWindStep, sampleWidth);
+        int y = TrainExpressStreaks.y(i, trainY);
+        int length = TrainExpressStreaks.length(i, sampleWidth);
+        // Long horizontal threads with a softer one-step tail read as wind, not weather.
         ink.setColor((alpha << 24) | tint);
-        canvas.drawRect(x, y, x + TrainExpressStreaks.length(i, step), y + 1, ink);
+        canvas.drawRect(x, y, x + length, y + 1, ink);
+        ink.setColor(((alpha / 2) << 24) | tint);
+        canvas.drawRect(x + length - 4, y + 1, x + length + 3, y + 2, ink);
       }
       ink.setColor(0xffffffff);
     }
     canvas.drawBitmap(train, null, trainDestination, ink);
     canvas.restoreToCount(save);
+  }
+
+  private void drawClouds(Canvas canvas, int offset) {
+    ink.setColor(oled ? 0xff7894a1 : 0xffecf2eb);
+    // Original three rectangles, now in a separate slow layer behind the hills and skyline.
+    for (int tile = -offset; tile < sampleWidth; tile += PIXEL_LOOP) {
+      for (int x = 56; x < 930; x += 158) {
+        float left = tile + x * GRID;
+        if (left + 26 * GRID <= 0 || left >= sampleWidth) continue;
+        int y = 9 + x % 7;
+        canvas.drawRect(left, (y + 4) * GRID, left + 26 * GRID, (y + 8) * GRID, ink);
+        canvas.drawRect(left + 4 * GRID, (y + 2) * GRID, left + 21 * GRID, (y + 5) * GRID, ink);
+        canvas.drawRect(left + 9 * GRID, y * GRID, left + 16 * GRID, (y + 3) * GRID, ink);
+      }
+    }
+    ink.setColor(0xffffffff);
   }
 
   private static Bitmap staticPicture(boolean light) {
@@ -416,10 +442,8 @@ final class ShinkansenView extends View {
     Canvas c = new Canvas(image);
     c.scale(GRID, GRID);
     Paint p = new Paint();
-    int sky = oled ? 0xff000000 : night ? 0xff172b43 : tokyo ? 0xff9ac9db : 0xffb1d3db;
     int hill = night ? (oled ? 0xff172634 : 0xff28445c) : tokyo ? 0xff749a9b : 0xff7b9a78;
     int ground = night ? (oled ? 0xff263947 : 0xff3d5969) : tokyo ? 0xff657e73 : 0xff718367;
-    rect(c, p, 0, 0, LOOP, HEIGHT, sky);
     rect(c, p, 0, 41, LOOP, HEIGHT, ground);
     drawSky(c, p, night, oled);
     if (!tokyo) {
@@ -502,13 +526,6 @@ final class ShinkansenView extends View {
         rect(c, p, x + 4, 6, x + 8, 11, oled ? 0xff000000 : 0xff172b43);
       }
     } else {
-      int cloud = oled ? 0xff7894a1 : 0xffecf2eb;
-      for (int x = 56; x < 930; x += 158) {
-        int y = 9 + x % 7;
-        rect(c, p, x, y + 4, x + 26, y + 8, cloud);
-        rect(c, p, x + 4, y + 2, x + 21, y + 5, cloud);
-        rect(c, p, x + 9, y, x + 16, y + 3, cloud);
-      }
       rect(c, p, 268, 8, 278, 16, oled ? 0xffd3ae6d : 0xfff4d694);
       rect(c, p, 270, 6, 276, 8, oled ? 0xffd3ae6d : 0xfff4d694);
       rect(c, p, 270, 16, 276, 18, oled ? 0xffd3ae6d : 0xfff4d694);

@@ -35,7 +35,8 @@ final class ConsoleShellDrawable extends Drawable {
   private int neonColor;
   private final RectF shell = new RectF(), center = new RectF();
   private final Path outer = new Path(), inner = new Path();
-  private boolean ready, hasBevel;
+  private boolean ready, hasBevel, pixelEdges;
+  private Path smoothOuter, smoothScratch, transparentRim;
   private int alpha = 255;
 
   static ConsoleShellDrawable bowed(float radiusPx, float bevelPx, int top, int bottom, int edge) {
@@ -60,6 +61,20 @@ final class ConsoleShellDrawable extends Drawable {
   static ConsoleShellDrawable roundedMenu(float radiusPx, float bevelPx, int top, int bottom,
       int edge) {
     return new ConsoleShellDrawable(Shape.ROUNDED, radiusPx, bevelPx, top, bottom, edge);
+  }
+
+  static ConsoleShellDrawable roundedGradient(float radiusPx, float bevelPx,
+      int top, int bottom, int edge) {
+    return new ConsoleShellDrawable(Shape.ROUNDED, radiusPx, bevelPx, top, bottom, edge, true);
+  }
+
+  ConsoleShellDrawable pixelEdges(boolean enabled) {
+    if (pixelEdges != enabled) {
+      pixelEdges = enabled;
+      if (ready) onBoundsChange(getBounds());
+      invalidateSelf();
+    }
+    return this;
   }
 
   /** Layer translucent strokes like the playback wave, with no blur or animation layer. */
@@ -116,6 +131,13 @@ final class ConsoleShellDrawable extends Drawable {
     center.inset(inset, inset);
     createShape(outer, shell, cornerPx);
     createShape(inner, center, Math.max(0f, cornerPx - inset * .55f));
+    if (recessed && hasBevel && topColor == Color.TRANSPARENT && bottomColor == Color.TRANSPARENT) {
+      if (transparentRim == null) transparentRim = new Path();
+      transparentRim.rewind();
+      transparentRim.setFillType(Path.FillType.EVEN_ODD);
+      transparentRim.addPath(outer);
+      transparentRim.addPath(inner);
+    }
 
     if (recessed) {
       rim.setColor(edgeColor);
@@ -177,6 +199,28 @@ final class ConsoleShellDrawable extends Drawable {
   }
 
   private void createShape(Path path, RectF r, float corner) {
+    if (!pixelEdges) {
+      createSmoothShape(path, r, corner);
+      return;
+    }
+    // Keep the unstepped outer path for the platform's convex outline/shadow. The
+    // visible faces, inner clipping and neon contour use the cached one-pixel steps.
+    Path smooth;
+    if (path == outer) {
+      if (smoothOuter == null) smoothOuter = new Path();
+      smooth = smoothOuter;
+    } else {
+      if (smoothScratch == null) smoothScratch = new Path();
+      smooth = smoothScratch;
+    }
+    smooth.rewind();
+    createSmoothShape(smooth, r, corner);
+    PixelShellGeometry.trace(smooth.approximate(.20f), r.left, r.top, r.right, r.bottom,
+        path::moveTo, path::lineTo);
+    path.close();
+  }
+
+  private void createSmoothShape(Path path, RectF r, float corner) {
     if (shape == Shape.CAPSULE) {
       float radius = Math.min(r.width(), r.height()) * .5f;
       path.addRoundRect(r, radius, radius, Path.Direction.CW);
@@ -257,7 +301,7 @@ final class ConsoleShellDrawable extends Drawable {
     int saved = alpha < 255
         ? canvas.saveLayerAlpha(shell.left, shell.top, shell.right, shell.bottom, alpha)
         : -1;
-    if (hasBevel) canvas.drawPath(outer, rim);
+    if (hasBevel) canvas.drawPath(transparentRim == null ? outer : transparentRim, rim);
     canvas.drawPath(inner, face);
     if (neonHalo != null) canvas.drawPath(inner, neonHalo);
     if (hasBevel && !recessed) canvas.drawPath(inner, lip);
@@ -282,9 +326,9 @@ final class ConsoleShellDrawable extends Drawable {
     if (shape == Shape.CAPSULE) {
       outline.setRoundRect(getBounds(), Math.min(shell.width(), shell.height()) * .5f);
     } else if (Build.VERSION.SDK_INT >= 30) {
-      outline.setPath(outer);
+      outline.setPath(pixelEdges ? smoothOuter : outer);
     } else if (Build.VERSION.SDK_INT >= 29) {
-      outline.setConvexPath(outer);
+      outline.setConvexPath(pixelEdges ? smoothOuter : outer);
     } else {
       // No non-convex outline support, if this class is ever used below the app's current minSdk.
       outline.setRoundRect(getBounds(), Math.min(cornerPx, shell.height() * .5f));

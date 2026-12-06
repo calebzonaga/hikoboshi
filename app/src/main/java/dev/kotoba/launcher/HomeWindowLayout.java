@@ -27,6 +27,12 @@ final class HomeWindowLayout {
     return actionPaneWidthDp >= 328;
   }
 
+  /** Portion of a physical cutout band still inside this window's horizontal bounds. */
+  static int cutoutOverlap(int displayInset, int outsideWindow, int windowWidth) {
+    if (displayInset <= 0 || windowWidth <= 0) return 0;
+    return Math.min(windowWidth, Math.max(0, displayInset - Math.max(0, outsideWindow)));
+  }
+
   static boolean compact(int height) {
     return height > 0 && height < 690;
   }

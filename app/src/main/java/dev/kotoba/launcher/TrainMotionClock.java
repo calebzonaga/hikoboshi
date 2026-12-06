@@ -2,6 +2,7 @@ package dev.kotoba.launcher;
 
 /** Phase-locked scenery clock. Changing speed never retimes TV noise or frame deadlines. */
 final class TrainMotionClock {
+  static final int EXPRESS_MULTIPLIER = 4;
   private final long cycleMillis;
   private long position, runningSince = -1L;
   private boolean express;
@@ -13,7 +14,7 @@ final class TrainMotionClock {
   long positionAt(long now) {
     if (runningSince < 0L) return position;
     long delta = now - runningSince;
-    return (position + (express ? delta * 2 : delta)) % cycleMillis;
+    return (position + (express ? delta * EXPRESS_MULTIPLIER : delta)) % cycleMillis;
   }
 
   void setRunning(boolean running, long now) {

@@ -17,6 +17,11 @@ public final class HomeWindowLayoutTest {
     check(!HomeWindowLayout.phoneLandscape(true, false, 600, 800, 410), "short tablet window keeps the spread");
     check(!HomeWindowLayout.landscapeThumbRail(327), "narrow safe pane retains bottom utilities");
     check(HomeWindowLayout.landscapeThumbRail(328), "wide safe pane reserves usable favorites and rail");
+    check(HomeWindowLayout.cutoutOverlap(96, 0, 780) == 96, "full window preserves either notch side");
+    check(HomeWindowLayout.cutoutOverlap(96, 40, 740) == 56, "only the part inside a pre-inset window");
+    check(HomeWindowLayout.cutoutOverlap(96, 96, 684) == 0, "system-fitted window gets no second inset");
+    check(HomeWindowLayout.cutoutOverlap(96, 120, 660) == 0, "window is already clear of notch");
+    check(HomeWindowLayout.cutoutOverlap(0, 0, 780) == 0, "no physical cutout adds no padding");
     check(HomeWindowLayout.PHONE_LANDSCAPE_HOME_MIN <= 360 - 86 - 24 - 3,
         "standard landscape fits above 86dp dock, navigation and root padding");
     check(HomeWindowLayout.PHONE_LANDSCAPE_HOME_MIN >= 98 + 48 + 53 + 12 + 10,

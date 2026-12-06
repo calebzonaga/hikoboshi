@@ -24,6 +24,7 @@ import android.text.*;
 import android.text.style.*;
 import android.view.*;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 import java.time.*;
@@ -646,39 +647,181 @@ public final class MainActivity extends Activity {
   @Override
   public void onConfigurationChanged(Configuration c) {
     String previousPage = page;
-    EditText previous = configurationEditor();
+    RotationEditText previous = configurationEditor();
     // This state belongs to the live view rebuild only. Do not put the Reader draft or
     // shared text in the Bundle, preferences, logs, or any other persistent store.
     String draft = previous == null ? null : previous.getText().toString();
-    int start = previous == null ? -1 : previous.getSelectionStart();
-    int end = previous == null ? -1 : previous.getSelectionEnd();
+    int start = previous == null ? -1 : previous.beforeRotation(true);
+    int end = previous == null ? -1 : previous.beforeRotation(false);
     boolean focused = previous != null && previous.hasFocus();
     boolean imeVisible = focused && configurationImeVisible(previous);
     super.onConfigurationChanged(c);
     syncDisplayRefresh();
-    render();
+    editorRotation = draft == null ? null : new EditorRotation(previousPage, draft, start, end);
+    try {
+      render();
+    } finally {
+      editorRotation = null;
+    }
     if (draft == null || !previousPage.equals(page)) return;
-    EditText replacement = configurationEditor();
+    RotationEditText replacement = configurationEditor();
     if (replacement == null) return;
-    if (!draft.contentEquals(replacement.getText())) replacement.setText(draft);
     if (focused) replacement.requestFocus();
-    if (start >= 0 && end >= 0)
-      replacement.setSelection(Math.min(start, replacement.length()), Math.min(end, replacement.length()));
+    replacement.restoreRotationCaret();
+    ViewTreeObserver observer = replacement.getViewTreeObserver();
+    observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+      @Override public boolean onPreDraw() {
+        (observer.isAlive() ? observer : replacement.getViewTreeObserver()).removeOnPreDrawListener(this);
+        replacement.restoreRotationCaret();
+        if (!imeVisible) replacement.finishRotation();
+        return true;
+      }
+    });
     if (imeVisible) replacement.postDelayed(() -> {
-      if (active && replacement.isAttachedToWindow() && replacement.hasFocus()
+      if (replacement.restoringRotation && active && replacement.isAttachedToWindow() && replacement.hasFocus()
           && replacement.hasWindowFocus() && configurationEditor() == replacement
           && !configurationImeVisible(replacement)) {
+        replacement.restoreRotationCaret();
         InputMethodManager keyboard = getSystemService(InputMethodManager.class);
         if (keyboard != null) keyboard.showSoftInput(replacement, InputMethodManager.SHOW_IMPLICIT);
       }
     }, 100L);
+    if (imeVisible) replacement.postDelayed(() -> {
+      replacement.restoreRotationCaret();
+      replacement.finishRotation();
+    }, 220L);
   }
 
-  private EditText configurationEditor() {
+  private EditorRotation editorRotation;
+
+  private static final class EditorRotation {
+    final String page, draft;
+    final int start, end;
+
+    EditorRotation(String page, String draft, int start, int end) {
+      this.page = page;
+      this.draft = draft;
+      this.start = start;
+      this.end = end;
+    }
+  }
+
+  private void seedConfigurationEditor(RotationEditText editor) {
+    EditorRotation seed = editorRotation;
+    if (seed == null || !seed.page.equals(page)) return;
+    if (!seed.draft.contentEquals(editor.getText())) editor.setText(seed.draft);
+    editor.beginRotation(seed.start, seed.end);
+  }
+
+  private RotationEditText configurationEditor() {
     if (body == null || expanding) return null;
     if (page.equals("search") || page.equals("dictionary"))
       return body.findViewWithTag("searchInput");
     return page.equals("reader") ? body.findViewWithTag("readerDraftInput") : null;
+  }
+
+  private final class RotationEditText extends EditText {
+    private final int bornOrientation, bornWidth, bornHeight;
+    private int lastStart = -1, lastEnd = -1, lastLength = -1;
+    private int restoreStart = -1, restoreEnd = -1;
+    private boolean trackingSelection, restoringRotation;
+
+    RotationEditText() {
+      super(MainActivity.this);
+      Configuration c = getResources().getConfiguration();
+      bornOrientation = c.orientation;
+      bornWidth = c.screenWidthDp;
+      bornHeight = c.screenHeightDp;
+      trackingSelection = true;
+    }
+
+    int beforeRotation(boolean start) {
+      if (restoringRotation && restoreStart >= 0 && restoreEnd >= 0)
+        return start ? restoreStart : restoreEnd;
+      if (lastLength == length()) return start ? lastStart : lastEnd;
+      return start ? getSelectionStart() : getSelectionEnd();
+    }
+
+    void beginRotation(int start, int end) {
+      restoringRotation = true;
+      restoreStart = start;
+      restoreEnd = end;
+      restoreRotationCaret();
+    }
+
+    void restoreRotationCaret() {
+      if (!restoringRotation || restoreStart < 0 || restoreEnd < 0) return;
+      int start = Math.min(restoreStart, length()), end = Math.min(restoreEnd, length());
+      if (getSelectionStart() != start || getSelectionEnd() != end) setSelection(start, end);
+    }
+
+    void finishRotation() {
+      if (!restoringRotation) return;
+      restoringRotation = false;
+      rememberSelection(getSelectionStart(), getSelectionEnd());
+    }
+
+    @Override protected void onSelectionChanged(int start, int end) {
+      super.onSelectionChanged(start, end);
+      rememberSelection(start, end);
+    }
+
+    private void rememberSelection(int start, int end) {
+      if (!trackingSelection || restoringRotation || start < 0 || end < 0
+          || !hasFocus() || !hasWindowFocus()) return;
+      Configuration c = getResources().getConfiguration();
+      if (c.orientation != bornOrientation || c.screenWidthDp != bornWidth || c.screenHeightDp != bornHeight)
+        return; // Android may change the resources/focus before the Activity callback runs.
+      lastStart = start;
+      lastEnd = end;
+      lastLength = length();
+    }
+
+    @Override protected void onFocusChanged(boolean focused, int direction, android.graphics.Rect previous) {
+      super.onFocusChanged(focused, direction, previous);
+      if (focused) restoreRotationCaret();
+    }
+
+    @Override public InputConnection onCreateInputConnection(EditorInfo info) {
+      // TextView puts the current caret into EditorInfo when a new IME connection is created.
+      restoreRotationCaret();
+      return super.onCreateInputConnection(info);
+    }
+
+    @Override protected void onTextChanged(CharSequence text, int start, int before, int count) {
+      super.onTextChanged(text, start, before, count);
+      finishRotation(); // A real edit takes precedence over the transient seed.
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent event) {
+      if (event.getActionMasked() == MotionEvent.ACTION_DOWN) finishRotation();
+      return super.onTouchEvent(event);
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+      if (event.getAction() == KeyEvent.ACTION_DOWN) finishRotation();
+      return super.dispatchKeyEvent(event);
+    }
+
+    @Override public boolean onKeyPreIme(int keyCode, KeyEvent event) {
+      if (keyCode == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_DOWN) finishRotation();
+      return super.onKeyPreIme(keyCode, event);
+    }
+
+    @Override public boolean performAccessibilityAction(int action, Bundle args) {
+      switch (action) {
+        case android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_SELECTION:
+        case android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT:
+        case android.view.accessibility.AccessibilityNodeInfo.ACTION_PASTE:
+        case android.view.accessibility.AccessibilityNodeInfo.ACTION_CUT:
+        case android.view.accessibility.AccessibilityNodeInfo.ACTION_NEXT_AT_MOVEMENT_GRANULARITY:
+        case android.view.accessibility.AccessibilityNodeInfo.ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY:
+          finishRotation();
+          break;
+        default: break;
+      }
+      return super.performAccessibilityAction(action, args);
+    }
   }
 
   private boolean configurationImeVisible(EditText editor) {
@@ -879,38 +1022,79 @@ public final class MainActivity extends Activity {
   }
 
   private void attachInsets(View content, View playbackDock) {
+    final boolean useDisplayCutout = content == root && phoneLandscape(getResources().getConfiguration());
+    final WindowInsets[] lastInsets = useDisplayCutout ? new WindowInsets[1] : null;
+    final int[] screen = useDisplayCutout ? new int[2] : null;
+    final android.graphics.Point displaySize = useDisplayCutout ? new android.graphics.Point() : null;
+    if (useDisplayCutout) {
+      // Initial window insets can arrive before this viewport has screen bounds.
+      content.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+        if (lastInsets[0] != null && (l != oldL || r != oldR))
+          applyInsets(view, playbackDock, lastInsets[0], screen, displaySize);
+      });
+    }
     content.setOnApplyWindowInsetsListener((view, insets) -> {
-      DisplayCutout cutout = insets.getDisplayCutout();
-      int left = cutout == null ? 0 : cutout.getSafeInsetLeft();
-      int right = cutout == null ? 0 : cutout.getSafeInsetRight();
-      // The window paints the cutout band; only the controls need this safety margin.
-      int top = cutout == null ? 0 : cutout.getSafeInsetTop();
-      int bottom = cutout == null ? 0 : cutout.getSafeInsetBottom();
-      boolean keyboard;
-      if (Build.VERSION.SDK_INT >= 30) {
-        android.graphics.Insets nav = insets.getInsets(WindowInsets.Type.navigationBars());
-        left = Math.max(left, nav.left);
-        right = Math.max(right, nav.right);
-        bottom = Math.max(bottom, nav.bottom);
-        keyboard = insets.isVisible(WindowInsets.Type.ime());
-        if (keyboard) bottom = Math.max(bottom, insets.getInsets(WindowInsets.Type.ime()).bottom);
-      } else {
-        left = Math.max(left, insets.getStableInsetLeft());
-        right = Math.max(right, insets.getStableInsetRight());
-        keyboard = insets.getSystemWindowInsetBottom() > insets.getStableInsetBottom() + dp(60);
-        bottom = Math.max(bottom,
-            Math.max(insets.getStableInsetBottom(), insets.getSystemWindowInsetBottom()));
-      }
-      view.setPadding(left, top + dp(3), right, bottom);
-      if (view == root && notchWifi != null && notchBattery != null)
-        placeNotchIndicators(view, cutout, left, top, right);
-      if (playbackDock != null) {
-        int visibility = keyboard ? View.GONE : View.VISIBLE;
-        if (playbackDock.getVisibility() != visibility) playbackDock.setVisibility(visibility);
-      }
+      if (lastInsets != null) lastInsets[0] = insets;
+      applyInsets(view, playbackDock, insets, screen, displaySize);
       return Build.VERSION.SDK_INT >= 30 ? WindowInsets.CONSUMED
           : insets.consumeDisplayCutout().consumeSystemWindowInsets();
     });
+  }
+
+  private void applyInsets(View view, View playbackDock, WindowInsets insets,
+      int[] screen, android.graphics.Point displaySize) {
+    DisplayCutout cutout = insets.getDisplayCutout();
+    int left = cutout == null ? 0 : cutout.getSafeInsetLeft();
+    int right = cutout == null ? 0 : cutout.getSafeInsetRight();
+    // The window paints the cutout band; only the controls need this safety margin.
+    int top = cutout == null ? 0 : cutout.getSafeInsetTop();
+    int bottom = cutout == null ? 0 : cutout.getSafeInsetBottom();
+    boolean keyboard;
+    if (Build.VERSION.SDK_INT >= 30) {
+      android.graphics.Insets nav = insets.getInsets(WindowInsets.Type.navigationBars());
+      left = Math.max(left, nav.left);
+      right = Math.max(right, nav.right);
+      bottom = Math.max(bottom, nav.bottom);
+      keyboard = insets.isVisible(WindowInsets.Type.ime());
+      if (keyboard) bottom = Math.max(bottom, insets.getInsets(WindowInsets.Type.ime()).bottom);
+    } else {
+      left = Math.max(left, insets.getStableInsetLeft());
+      right = Math.max(right, insets.getStableInsetRight());
+      if (screen != null) {
+        // Android 10 can report a side notch only as a content inset after rotation.
+        left = Math.max(left, insets.getSystemWindowInsetLeft());
+        right = Math.max(right, insets.getSystemWindowInsetRight());
+      }
+      keyboard = insets.getSystemWindowInsetBottom() > insets.getStableInsetBottom() + dp(60);
+      bottom = Math.max(bottom,
+          Math.max(insets.getStableInsetBottom(), insets.getSystemWindowInsetBottom()));
+    }
+    if (screen != null && view == root && view.getWidth() > 0
+        && phoneLandscape(getResources().getConfiguration())) {
+      android.view.Display display = view.getDisplay();
+      DisplayCutout physical = display == null ? null : display.getCutout();
+      if (physical != null && (physical.getSafeInsetLeft() != 0 || physical.getSafeInsetRight() != 0)) {
+        display.getRealSize(displaySize);
+        if (displaySize.x > 0) {
+          view.getLocationOnScreen(screen);
+          int width = view.getWidth();
+          left = Math.max(left, HomeWindowLayout.cutoutOverlap(
+              physical.getSafeInsetLeft(), screen[0], width));
+          right = Math.max(right, HomeWindowLayout.cutoutOverlap(
+              physical.getSafeInsetRight(), displaySize.x - (screen[0] + width), width));
+        }
+      }
+    }
+    int safeTop = top + dp(3);
+    if (view.getPaddingLeft() != left || view.getPaddingTop() != safeTop
+        || view.getPaddingRight() != right || view.getPaddingBottom() != bottom)
+      view.setPadding(left, safeTop, right, bottom);
+    if (view == root && notchWifi != null && notchBattery != null)
+      placeNotchIndicators(view, cutout, left, top, right);
+    if (playbackDock != null) {
+      int visibility = keyboard ? View.GONE : View.VISIBLE;
+      if (playbackDock.getVisibility() != visibility) playbackDock.setVisibility(visibility);
+    }
   }
 
   private void placeNotchIndicators(View content, DisplayCutout cutout, int left, int top, int right) {
@@ -1057,10 +1241,27 @@ public final class MainActivity extends Activity {
     view.setTranslationY(0f);
   }
 
+  private ConsoleShellDrawable bowedShell(float radius, float bevel, int upper, int lower, int rim) {
+    return ConsoleShellDrawable.bowed(radius, bevel, upper, lower, rim).pixelEdges(pixelStyle());
+  }
+
+  private ConsoleShellDrawable recessShell(float radius, float bevel, int upper, int lower, int rim) {
+    return ConsoleShellDrawable.bowedRecess(radius, bevel, upper, lower, rim).pixelEdges(pixelStyle());
+  }
+
+  private ConsoleShellDrawable iconShell(float radius, float bevel, AppIconPalette.Face colors,
+      int halo, boolean light) {
+    return ConsoleShellDrawable.bowedIcon(radius, bevel, colors, halo, light).pixelEdges(pixelStyle());
+  }
+
+  private ConsoleShellDrawable menuShell(float radius, float bevel, int upper, int lower, int rim) {
+    return ConsoleShellDrawable.roundedMenu(radius, bevel, upper, lower, rim).pixelEdges(pixelStyle());
+  }
+
   private Drawable quickActionPlate(boolean compact, int color) {
     // Match the Favorites curve and keep color in the edge, not behind the caption.
     int rim = blend(edge, color, lightNavigation ? .32f : .42f);
-    return controlSurface(ConsoleShellDrawable.bowed(dp(compact ? 8 : 9), dp(1.35f), hi, lo, rim));
+    return controlSurface(bowedShell(dp(compact ? 8 : 9), dp(1.35f), hi, lo, rim));
   }
 
   private int insetRim() {
@@ -1078,7 +1279,7 @@ public final class MainActivity extends Activity {
 
   // Use the Favorites silhouette for visible button faces, independent of their layout.
   private ConsoleShellDrawable actionPlate(boolean raised, int rim) {
-    return ConsoleShellDrawable.bowed(dp(10), dp(1), raised ? hi : well, raised ? lo : bg, rim);
+    return bowedShell(dp(10), dp(1), raised ? hi : well, raised ? lo : bg, rim);
   }
 
   private ConsoleShellDrawable menuOutline(ConsoleShellDrawable frame, boolean selected) {
@@ -1087,14 +1288,14 @@ public final class MainActivity extends Activity {
 
   private Drawable menuSurface(int radius) {
     return lightNavigation ? surface(false, radius)
-        : menuOutline(ConsoleShellDrawable.roundedMenu(dp(radius), dp(1.25f), well, bg, insetRim()),
+        : menuOutline(menuShell(dp(radius), dp(1.25f), well, bg, insetRim()),
             false);
   }
 
   private Drawable selectedPlate() {
-    if (oledBlack) return ConsoleShellDrawable.bowed(dp(10), dp(1.65f), bg, bg, accent);
+    if (oledBlack) return bowedShell(dp(10), dp(1.65f), bg, bg, accent);
     if (!lightNavigation)
-      return ConsoleShellDrawable.bowed(dp(10), dp(1.25f), blend(hi, accent, .12f), lo,
+      return bowedShell(dp(10), dp(1.25f), blend(hi, accent, .12f), lo,
           blend(edge, accent, .65f));
     return actionPlate(false, blend(edge, accent, .2f));
   }
@@ -1104,20 +1305,30 @@ public final class MainActivity extends Activity {
         blend(fg, accent, .35f), blend(muted, bg, .72f));
   }
 
-  private GradientDrawable surface(boolean raised, int radius) {
-    GradientDrawable d =
-        new GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            raised ? new int[] {hi, lo} : new int[] {well, bg});
+  private Drawable surface(boolean raised, int radius) {
+    return surface(raised, radius, 1, raised ? edge : insetRim());
+  }
+
+  private Drawable surface(boolean raised, int radius, int stroke, int rim) {
+    int upper = raised ? hi : well, lower = raised ? lo : bg;
+    if (pixelStyle() && radius > 0)
+      return ConsoleShellDrawable.roundedGradient(dp(radius), dp(stroke), upper, lower, rim)
+          .pixelEdges(true);
+    GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+        new int[] {upper, lower});
     d.setCornerRadius(dp(radius));
-    d.setStroke(dp(1), raised ? edge : insetRim());
+    d.setStroke(dp(stroke), rim);
     return d;
   }
 
-  private GradientDrawable flat(int color, int radius) {
+  private Drawable controlOutline(int radius, int stroke, int rim) {
+    if (pixelStyle())
+      return ConsoleShellDrawable.roundedGradient(dp(radius), dp(stroke),
+          Color.TRANSPARENT, Color.TRANSPARENT, rim).pixelEdges(true);
     GradientDrawable d = new GradientDrawable();
-    d.setColor(color);
+    d.setColor(Color.TRANSPARENT);
     d.setCornerRadius(dp(radius));
+    d.setStroke(dp(stroke), rim);
     return d;
   }
 
@@ -2072,7 +2283,7 @@ public final class MainActivity extends Activity {
   }
 
   private FrameLayout buildClockPanel(boolean compact, int dateRoom, LinearLayout toolbar) {
-    ConsoleShellDrawable clockFace = ConsoleShellDrawable.bowedRecess(dp(compact ? 12 : 14),
+    ConsoleShellDrawable clockFace = recessShell(dp(compact ? 12 : 14),
         dp(1), well, bg, insetRim());
     FrameLayout scene = new FrameLayout(this) {
       @Override protected void dispatchDraw(android.graphics.Canvas canvas) {
@@ -2176,7 +2387,7 @@ public final class MainActivity extends Activity {
     // The background can still be held by touch, but isn't a second reader focus target.
     panel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
     greetingOffset = -1;
-    panel.setBackground(ConsoleShellDrawable.bowedRecess(dp(9), dp(1),
+    panel.setBackground(recessShell(dp(9), dp(1),
         oledBlack ? Color.BLACK : blend(well, bg, .14f), bg, insetRim()));
     panel.setPadding(dp(10), dp(4), dp(10), dp(4));
     LinearLayout header = row();
@@ -2510,7 +2721,7 @@ public final class MainActivity extends Activity {
     int rim = oledBlack
         ? (tray ? NightPalette.oledDivider(edge) : blend(bg, edge, .30f))
         : blend(bg, edge, lightNavigation ? (tray ? .35f : .24f) : (tray ? .51f : .36f));
-    return ConsoleShellDrawable.bowedRecess(dp(tray ? 11 : list ? 8 : 10), dp(1), upper, lower, rim);
+    return recessShell(dp(tray ? 11 : list ? 8 : 10), dp(1), upper, lower, rim);
   }
 
   private View favoriteCell(AppEntry app, boolean list) {
@@ -2526,7 +2737,7 @@ public final class MainActivity extends Activity {
     cell.setGravity(Gravity.CENTER);
     cell.setIncludeFontPadding(true);
     cell.setPadding(dp(list ? 10 : 4), dp(3), dp(list ? 10 : 4), dp(3));
-    ConsoleShellDrawable face = ConsoleShellDrawable.bowedIcon(dp(list ? 10 : 12),
+    ConsoleShellDrawable face = iconShell(dp(list ? 10 : 12),
         dp(list ? 1 : 2), colors, AppIconPalette.neonHalo(colors, appAccent, lightNavigation), lightNavigation);
     favoritesShine.register(cell, face, app.component.flattenToString());
     // The full-size tile shows only the glyph; hold and screen readers retain the app name.
@@ -2792,7 +3003,7 @@ public final class MainActivity extends Activity {
     LinearLayout line = row();
     LinearLayout card = stacked ? col() : line;
     card.setPadding(dp(3), 0, dp(3), 0);
-    card.setBackground(ConsoleShellDrawable.bowed(dp(10), dp(1.2f), face, base, rim));
+    card.setBackground(bowedShell(dp(10), dp(1.2f), face, base, rim));
     LinearLayout controls = stacked ? row() : line;
     if (stacked) controls.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
 
@@ -3368,7 +3579,6 @@ public final class MainActivity extends Activity {
         train.setStaticMode(false);
       }
       describeTrainCard(trainCard, false);
-      if (trainExpress) train.playExpressStreaks();
     });
     trainCard.setAccessibilityDelegate(new View.AccessibilityDelegate() {
       @Override public void onInitializeAccessibilityNodeInfo(
@@ -3867,7 +4077,7 @@ public final class MainActivity extends Activity {
     boolean currentCity = city == selected;
     int ink = readableSecondary(currentCity ? blend(fg, accent, .28f) : muted, well, bg);
     if (view.getBackground() == null && currentCity)
-      view.setBackground(ConsoleShellDrawable.bowedRecess(dp(5), dp(1),
+      view.setBackground(recessShell(dp(5), dp(1),
           well, bg, insetRim()));
     boolean cached = HomeWeather.availability(reading, now, weatherInFlight)
         == HomeWeather.Availability.CACHED;
@@ -4000,7 +4210,7 @@ public final class MainActivity extends Activity {
         "にほんごをにゅうりょく、はりつけ、またはほかのアプリからきょうゆうできます。",
         "Type or paste Japanese here, or share text to Hikoboshi from another app.", 15, fg));
     gap(editor, 10);
-    EditText draft = input(show("読む文章", "よむぶんしょう"));
+    RotationEditText draft = styleInput(new RotationEditText(), show("読む文章", "よむぶんしょう"));
     draft.setTag("readerDraftInput");
     draft.setSingleLine(false);
     draft.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
@@ -4010,6 +4220,7 @@ public final class MainActivity extends Activity {
     draft.setMinLines(4);
     draft.setMaxLines(8);
     draft.setFilters(new InputFilter[] {new InputFilter.LengthFilter(SharedReaderInput.MAX_CHARS)});
+    seedConfigurationEditor(draft);
     editor.addView(draft, lp(-1, -2));
     gap(editor, 6);
     TextView length = text("", 12, muted);
@@ -5015,7 +5226,7 @@ public final class MainActivity extends Activity {
 
   private Drawable createDrawerIconFace(int color) {
     AppIconPalette.Face colors = appKeyColors(color);
-    Drawable face = ConsoleShellDrawable.bowedIcon(dp(8), dp(1.5f),
+    Drawable face = iconShell(dp(8), dp(1.5f),
         colors, appKeyHalos.get(color), lightNavigation);
     face.setBounds(0, 0, dp(39), dp(39));
     return face;
@@ -5023,7 +5234,7 @@ public final class MainActivity extends Activity {
 
   private void colorAppKey(View key, int color, int radius) {
     AppIconPalette.Face colors = appKeyColors(color);
-    key.setBackground(ConsoleShellDrawable.bowedIcon(dp(radius), dp(1.5f),
+    key.setBackground(iconShell(dp(radius), dp(1.5f),
         colors, appKeyHalos.get(color), lightNavigation));
     setAppKeyInk(key, colors.ink);
   }
@@ -5946,7 +6157,7 @@ public final class MainActivity extends Activity {
     media.setOnClickListener(v -> openPlayingApp());
     media.setSoundEffectsEnabled(false);
     FrameLayout album = mediaAlbum = new FrameLayout(this);
-    album.setBackground(ConsoleShellDrawable.bowed(dp(11), dp(1), well, bg, edge));
+    album.setBackground(bowedShell(dp(11), dp(1), well, bg, edge));
     album.setClipToOutline(true);
     mediaGlyph = text("音", 24, accent);
     mediaGlyph.setGravity(Gravity.CENTER);
@@ -6106,7 +6317,7 @@ public final class MainActivity extends Activity {
       button.setImageTintList(android.content.res.ColorStateList.valueOf(fg));
     } else {
       // Recede via the plate and ink colors, not whole-button alpha which washes out the icon.
-      Drawable recessed = ConsoleShellDrawable.bowedRecess(dp(10), dp(1), well, bg, insetRim());
+      Drawable recessed = recessShell(dp(10), dp(1), well, bg, insetRim());
       button.setBackground(new android.graphics.drawable.InsetDrawable(
           recessed, dp(2), dp(3), dp(2), dp(3)));
       button.setImageTintList(android.content.res.ColorStateList.valueOf(
@@ -7696,8 +7907,7 @@ public final class MainActivity extends Activity {
         int desired = row.getTop() - Math.max(dp(6), (height - row.getHeight()) / 2);
         viewport.scrollTo(0, KanaJump.clamp(desired, group.getHeight(), height));
         Drawable original = row.getBackground();
-        GradientDrawable outline = flat(Color.TRANSPARENT, 10);
-        outline.setStroke(dp(2), accent);
+        Drawable outline = controlOutline(10, 2, accent);
         row.setBackground(outline);
         row.postDelayed(() -> {
           if (row.getBackground() == outline) row.setBackground(original);
@@ -7890,9 +8100,8 @@ public final class MainActivity extends Activity {
 
     LinearLayout searchRow = row();
     searchRow.setGravity(Gravity.CENTER_VERTICAL);
-    GradientDrawable searchIdle = surface(false, 8);
-    GradientDrawable searchFocused = surface(false, 8);
-    searchFocused.setStroke(dp(2), accent);
+    Drawable searchIdle = surface(false, 8);
+    Drawable searchFocused = surface(false, 8, 2, accent);
     searchRow.setBackground(searchIdle);
     EditText find = input("保存語を検索");
     find.setBackground(null);
@@ -8457,7 +8666,10 @@ public final class MainActivity extends Activity {
   }
 
   private EditText input(String hint) {
-    EditText e = new EditText(this);
+    return styleInput(new EditText(this), hint);
+  }
+
+  private <T extends EditText> T styleInput(T e, String hint) {
     e.setTextColor(fg);
     e.setHintTextColor(muted);
     e.setTextSize(17);
@@ -8616,7 +8828,8 @@ public final class MainActivity extends Activity {
         dictionaryPage ? "Search in Japanese, kana, or English." : "Find apps, words, and settings.",
         13, muted), lp(-1, -2));
     gap(body, 7);
-    EditText e = input(dictionaryPage ? "日本語・かな・English" : "アプリ・言葉・設定");
+    RotationEditText e = styleInput(new RotationEditText(),
+        dictionaryPage ? "日本語・かな・English" : "アプリ・言葉・設定");
     e.setTag("searchInput");
     if (!dictionaryPage) {
       e.setImeOptions(EditorInfo.IME_ACTION_GO);
@@ -8628,10 +8841,10 @@ public final class MainActivity extends Activity {
       e.setSelection(Math.min(e.length(), Math.max(0, returning.selectionStart)),
           Math.min(e.length(), Math.max(0, returning.selectionEnd)));
     }
+    seedConfigurationEditor(e);
     LinearLayout searchField = row();
-    GradientDrawable unfocusedSearch = surface(false, 8);
-    GradientDrawable focusedSearch = surface(false, 8);
-    focusedSearch.setStroke(dp(2), accent);
+    Drawable unfocusedSearch = surface(false, 8);
+    Drawable focusedSearch = surface(false, 8, 2, accent);
     searchField.setBackground(unfocusedSearch);
     searchField.setMinimumHeight(dp(52));
     e.setBackground(null);
@@ -8894,10 +9107,7 @@ public final class MainActivity extends Activity {
         if (accessibility != null && accessibility.isTouchExplorationEnabled())
           row.performAccessibilityAction(
               android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
-        GradientDrawable outline = new GradientDrawable();
-        outline.setColor(android.graphics.Color.TRANSPARENT);
-        outline.setStroke(dp(2), accent);
-        outline.setCornerRadius(dp(9));
+        Drawable outline = controlOutline(9, 2, accent);
         outline.setBounds(0, 0, row.getWidth(), row.getHeight());
         row.getOverlay().add(outline);
         handler.postDelayed(() -> row.getOverlay().remove(outline), 2000L);
@@ -9140,7 +9350,7 @@ public final class MainActivity extends Activity {
       boolean selected = selectedTheme == target;
       ThemePalette.Preview preview = ThemePalette.preview(target, lightNavigation, oledBlack);
       int rim = selected ? preview.accent : blend(preview.edge, preview.accent, .48f);
-      ConsoleShellDrawable plate = ConsoleShellDrawable.bowed(dp(10), dp(selected ? 2f : 1.25f),
+      ConsoleShellDrawable plate = bowedShell(dp(10), dp(selected ? 2f : 1.25f),
           preview.top, preview.bottom, rim);
       if (!lightNavigation) plate.neonOutline(preview.accent, selected ? .68f : .43f);
       LinearLayout color = choiceRow(choices, themes[i], themeRead[i], APPEARANCE_THEME_NAMES[i], selected, () -> {
