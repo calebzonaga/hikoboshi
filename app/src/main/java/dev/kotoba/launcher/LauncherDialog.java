@@ -157,16 +157,43 @@ final class LauncherDialog implements DialogInterface {
     if (pinned) {
       LinearLayout fixed = new LinearLayout(activity) {
         @Override protected void onMeasure(int w, int h) {
-          super.onMeasure(cappedWidth(w), h);
+          int width = cappedWidth(w);
+          if (getChildCount() < 2 || MeasureSpec.getMode(h) == MeasureSpec.UNSPECIFIED) {
+            super.onMeasure(width, h);
+            return;
+          }
+          int horizontal = getPaddingLeft() + getPaddingRight();
+          int footer = getPaddingTop() + getPaddingBottom();
+          for (int i = 1; i < getChildCount(); i++) {
+            View action = getChildAt(i);
+            if (action.getVisibility() == View.GONE) continue;
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) action.getLayoutParams();
+            int itemWidth = getChildMeasureSpec(width,
+                horizontal + lp.leftMargin + lp.rightMargin, lp.width);
+            action.measure(itemWidth, getChildMeasureSpec(h, 0, lp.height));
+            footer += action.getMeasuredHeight() + lp.topMargin + lp.bottomMargin;
+          }
+          View reader = getChildAt(0);
+          LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) reader.getLayoutParams();
+          int oldHeight = lp.height;
+          int budget = Math.max(0, MeasureSpec.getSize(h) - footer - lp.topMargin - lp.bottomMargin);
+          reader.measure(getChildMeasureSpec(width, horizontal + lp.leftMargin + lp.rightMargin,
+              lp.width), MeasureSpec.makeMeasureSpec(budget, MeasureSpec.AT_MOST));
+          // Reserve the footer before the reader can occupy the whole height; relying
+          // on weighted WRAP_CONTENT shrinks inconsistently on older Android layouts.
+          lp.height = reader.getMeasuredHeight();
+          try {
+            super.onMeasure(width, h);
+          } finally {
+            lp.height = oldHeight;
+          }
         }
       };
       fixed.setOrientation(LinearLayout.VERTICAL);
       ScrollView reader = new ScrollView(activity);
       reader.setScrollbarFadingEnabled(false);
       reader.addView(panel, new ScrollView.LayoutParams(-1, -2));
-      // On a tall screen the dialog can wrap its message. On a short screen the
-      // weighted reader shrinks before the unweighted actions, keeping them visible.
-      fixed.addView(reader, new LinearLayout.LayoutParams(-1, -2, 1f));
+      fixed.addView(reader, new LinearLayout.LayoutParams(-1, -2));
       frame = fixed;
       actionParent = fixed;
     } else {
