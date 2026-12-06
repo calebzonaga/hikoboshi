@@ -1,0 +1,26 @@
+name: Publish manual Hikoboshi beta
+'on':
+  push:
+    branches: [qa/manual-0.2.33-beta-publish]
+    paths: ['.github/workflows/manual-033-beta.yml']
+permissions: {}
+jobs:
+  publish-preview:
+    if: github.repository == 'calebzonaga/hikoboshi' && github.ref == 'refs/heads/qa/manual-0.2.33-beta-publish'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Verify exact signed APK and publish an opt-in prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/publish_manual_033_beta.py
