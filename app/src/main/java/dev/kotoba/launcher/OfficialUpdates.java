@@ -37,17 +37,21 @@ final class OfficialUpdates {
   static final class InvalidPackage extends IOException { }
 
   static final class Release {
+    final UpdatePolicy.ReleaseTag tag;
     final String version;
     final URI apk, checksums;
     final long size;
     final String sha256;
-    Release(String version, URI apk, long size, String sha256, URI checksums) {
-      this.version = version;
+    Release(UpdatePolicy.ReleaseTag tag, URI apk, long size, String sha256, URI checksums) {
+      this.tag = tag;
+      this.version = tag.version;
       this.apk = apk;
       this.size = size;
       this.sha256 = sha256;
       this.checksums = checksums;
     }
+
+    String label() { return tag.label(); }
   }
 
   private OfficialUpdates() {}
@@ -64,35 +68,66 @@ final class OfficialUpdates {
         UpdatePolicy.CERT.equals(hex(digest().digest(signers[0].toByteArray())));
   }
 
-  static Release check(String installedVersion, BooleanSupplier cancelled) throws IOException {
-    URI feed = URI.create(UpdatePolicy.FEED);
+  static Release check(String installedVersion, UpdatePolicy.Track track, BooleanSupplier cancelled)
+      throws IOException {
+    Release stable = null;
     try {
-      return parse(new JSONObject(small(feed, true, META_MAX, cancelled)), installedVersion);
+      stable = parse(new JSONObject(small(URI.create(UpdatePolicy.FEED), true, META_MAX, cancelled)),
+          installedVersion, UpdatePolicy.Track.STABLE);
+    } catch (FeedUnavailable unavailable) {
+      if (track == UpdatePolicy.Track.STABLE) throw unavailable;
     } catch (JSONException | IllegalArgumentException invalid) {
       throw new IOException("Invalid official release response", invalid);
     }
+    if (track == UpdatePolicy.Track.STABLE) return stable;
+
+    try {
+      JSONArray recent = new JSONArray(small(URI.create(UpdatePolicy.PREVIEW_FEED), true,
+          META_MAX, cancelled));
+      return parseRecent(recent, installedVersion, stable, cancelled);
+    } catch (JSONException | IllegalArgumentException invalid) {
+      throw new IOException("Invalid official preview response", invalid);
+    }
   }
 
-  static Release parse(JSONObject release, String installedVersion) throws JSONException, IOException {
-    if (!release.has("draft") || !release.has("prerelease")
-        || release.getBoolean("draft") || release.getBoolean("prerelease")) return null;
-    String tag = release.getString("tag_name");
-    if (!tag.startsWith("v")) throw new IOException("Invalid release tag");
-    String version = tag.substring(1);
-    if (!UpdatePolicy.version(version)) throw new IOException("Invalid release version");
-    if (!UpdatePolicy.newer(installedVersion, version)) return null;
+  static Release parseRecent(JSONArray recent, String installedVersion, Release stable,
+      BooleanSupplier cancelled) throws IOException {
+    Release best = stable;
+    for (int index = 0; index < Math.min(recent.length(), UpdatePolicy.PREVIEW_SCAN_LIMIT); index++) {
+      cancellation(cancelled);
+      try {
+        Release candidate = parse(recent.getJSONObject(index), installedVersion, UpdatePolicy.Track.BETA);
+        if (candidate != null && UpdatePolicy.outranks(candidate.tag, best == null ? null : best.tag))
+          best = candidate;
+      } catch (IOException | JSONException | IllegalArgumentException invalidEntry) {
+        // Ignore unrelated, malformed or incomplete releases, not the rest of the public list.
+      }
+    }
+    return best;
+  }
+
+  static Release parse(JSONObject release, String installedVersion, UpdatePolicy.Track track)
+      throws JSONException, IOException {
+    if (!Boolean.FALSE.equals(release.opt("draft"))
+        || !(release.opt("prerelease") instanceof Boolean)) return null;
+    boolean prerelease = release.getBoolean("prerelease");
+    if (prerelease && track == UpdatePolicy.Track.STABLE) return null;
+    UpdatePolicy.ReleaseTag tag = UpdatePolicy.tag(release.getString("tag_name"), prerelease);
+    if (tag == null) throw new IOException("Invalid release tag");
+    if (!UpdatePolicy.offers(track, installedVersion, tag)) return null;
     JSONArray assets = release.getJSONArray("assets");
+    if (assets.length() > 64) throw new IOException("Too many release assets");
     URI apk = null, sums = null;
     long size = 0;
     String sha = null;
-    String name = UpdatePolicy.fileName(version);
+    String name = UpdatePolicy.fileName(tag.version);
     for (int i = 0; i < assets.length(); i++) {
       JSONObject asset = assets.getJSONObject(i);
       String assetName = asset.optString("name");
       if (!name.equals(assetName) && !"SHA256SUMS".equals(assetName)) continue;
       if (!"uploaded".equals(asset.optString("state"))) throw new IOException("Release asset not ready");
       URI url = URI.create(asset.getString("browser_download_url"));
-      if (!UpdatePolicy.assetUri(url, version, assetName)) throw new IOException("Invalid asset URL");
+      if (!UpdatePolicy.assetUriForTag(url, tag, assetName)) throw new IOException("Invalid asset URL");
       if (name.equals(assetName)) {
         if (apk != null) throw new IOException("Duplicate APK asset");
         apk = url;
@@ -110,7 +145,7 @@ final class OfficialUpdates {
       }
     }
     if (apk == null || (sha == null && sums == null)) throw new IOException("Release assets unavailable");
-    return new Release(version, apk, size, sha, sums);
+    return new Release(tag, apk, size, sha, sums);
   }
 
   static String checksum(String document, String version) throws IOException {
@@ -203,8 +238,8 @@ final class OfficialUpdates {
 
   static boolean archiveMatches(PackageInfo current, PackageInfo archive, String version) {
     return isOfficial(current) && isOfficial(archive) && version.equals(archive.versionName)
-        && UpdatePolicy.newer(current.versionName, archive.versionName)
-        && archive.getLongVersionCode() > current.getLongVersionCode();
+        && UpdatePolicy.newerArchive(current.versionName, current.getLongVersionCode(),
+            archive.versionName, archive.getLongVersionCode());
   }
 
   private static void verifyArchive(Context context, File file, String version) throws IOException {

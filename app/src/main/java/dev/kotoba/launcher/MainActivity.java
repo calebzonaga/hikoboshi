@@ -402,6 +402,7 @@ public final class MainActivity extends Activity {
   public void onCreate(Bundle b) {
     super.onCreate(b);
     prefs = getSharedPreferences("kotoba", MODE_PRIVATE);
+    updateTrack = UpdatePolicy.Track.fromPreference(updatePrefs().getString("track", null));
     optionalStartup("First-open permissions", this::initializeFirstOpenSetup);
     if (AppearanceMode.isLegacyOled(get("mode", AppearanceMode.DEFAULT))) {
       prefs.edit().putString("mode", AppearanceMode.DARK)
@@ -11439,6 +11440,8 @@ public final class MainActivity extends Activity {
   private final java.util.concurrent.ThreadPoolExecutor updateIo = IdleWorker.serial("Hikoboshi-update", 3_000L);
   private final Runnable updateOnOpen = () -> checkAppUpdate(false);
   private volatile boolean updateForeground, updateAutomatic = true;
+  private UpdatePolicy.Track updateTrack = UpdatePolicy.Track.STABLE;
+  private volatile long updateTrackEpoch;
   private boolean updateBusy, updateUnsupported, updateDownloading;
   private volatile boolean updateCancelDownload;
   private OfficialUpdates.Release nextUpdate;
@@ -11466,9 +11469,35 @@ public final class MainActivity extends Activity {
     SharedPreferences settings = updatePrefs();
     updateAutomatic = settings.getBoolean("auto", true);
     if (updateAutomatic && UpdatePolicy.checkDue(System.currentTimeMillis(),
-        settings.getLong("attempt", 0), settings.getLong("success", 0))) {
+        settings.getLong(updateTrack.preferenceKey("attempt"), 0),
+        settings.getLong(updateTrack.preferenceKey("success"), 0))) {
       handler.postDelayed(updateOnOpen, 10_000L);
     }
+  }
+
+  private void changeUpdateTrack(boolean beta) {
+    UpdatePolicy.Track selected = beta ? UpdatePolicy.Track.BETA : UpdatePolicy.Track.STABLE;
+    if (selected == updateTrack) return;
+    updateTrack = selected;
+    updateTrackEpoch++;
+    updatePrefs().edit().putString("track", selected.value).apply();
+    nextUpdate = null;
+    verifiedUpdate = null;
+    updateStatus(beta ? "ベータ版と安定版を確認します。" : "安定版のみ確認します。",
+        beta ? "Beta is on. Check for official previews and stable releases."
+             : "Stable is on. Your installed version hasn’t changed.");
+    scheduleAppUpdateCheck();
+  }
+
+  // An earlier check/download can finish after a switch, even if the user switched back.
+  // It may release the busy state, but must not change the visible offer or cache grant.
+  private boolean finishUpdateWork(long epoch) {
+    updateBusy = false;
+    updateDownloading = false;
+    if (epoch == updateTrackEpoch) return true;
+    refreshUpdateSettings();
+    scheduleAppUpdateCheck();
+    return false;
   }
 
   private boolean updateSettingsVisible() {
@@ -11492,9 +11521,14 @@ public final class MainActivity extends Activity {
   private void checkAppUpdate(boolean manual) {
     if (!updateForeground || !screenInteractive || updateUnsupported || updateBusy || updateIo.isShutdown()) return;
     SharedPreferences local = updatePrefs();
+    UpdatePolicy.Track track = updateTrack;
+    long epoch = updateTrackEpoch;
+    String attemptKey = track.preferenceKey("attempt");
+    String successKey = track.preferenceKey("success");
+    String announcedKey = track.preferenceKey("announced");
     long now = System.currentTimeMillis();
     if (!manual && (!local.getBoolean("auto", true) || !UpdatePolicy.checkDue(now,
-        local.getLong("attempt", 0), local.getLong("success", 0)))) return;
+        local.getLong(attemptKey, 0), local.getLong(successKey, 0)))) return;
     ConnectivityManager net = getSystemService(ConnectivityManager.class);
     NetworkCapabilities caps = net == null ? null : net.getNetworkCapabilities(net.getActiveNetwork());
     if (caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
@@ -11504,57 +11538,60 @@ public final class MainActivity extends Activity {
     updateBusy = true;
     OfficialUpdates.Release previouslyOffered = nextUpdate;
     String previouslyVerified = verifiedUpdate;
-    local.edit().putLong("attempt", now).apply();
+    local.edit().putLong(attemptKey, now).apply();
     if (manual) updateStatus("更新を確認中…", "Checking GitHub Releases…");
     updateIo.execute(() -> {
       try {
         PackageInfo installed = OfficialUpdates.installed(this);
         if (!OfficialUpdates.isOfficial(installed)) {
           handler.post(() -> {
-            updateBusy = false;
+            if (!finishUpdateWork(epoch)) return;
             updateUnsupported = true;
             updateStatus("このビルドは自動更新に対応していません。", "Updates are available only in the official signed standalone app.");
           });
           return;
         }
-        OfficialUpdates.Release result = OfficialUpdates.check(installed.versionName,
-            () -> !updateForeground || (!manual && !updateAutomatic));
+        OfficialUpdates.Release result = OfficialUpdates.check(installed.versionName, track,
+            () -> epoch != updateTrackEpoch || !updateForeground || (!manual && !updateAutomatic));
         boolean available = result != null && previouslyOffered != null
-            && result.version.equals(previouslyOffered.version)
+            && result.tag.tag.equals(previouslyOffered.tag.tag)
             && UpdateCache.stillVerified(UpdateFileProvider.directory(this), previouslyVerified,
                 result.sha256, result.size);
-        local.edit().putLong("success", System.currentTimeMillis()).apply();
         handler.post(() -> {
-          updateBusy = false;
-          boolean keepVerified = available && previouslyVerified.equals(verifiedUpdate);
+          if (!finishUpdateWork(epoch)) return;
+          local.edit().putLong(successKey, System.currentTimeMillis()).apply();
+          boolean keepVerified = available && java.util.Objects.equals(previouslyVerified, verifiedUpdate);
           nextUpdate = result;
           if (!keepVerified) verifiedUpdate = null;
           if (result == null) {
-            if (manual || updateSettingsVisible()) updateStatus(UPDATE_CURRENT_MESSAGE, "You’re up to date.");
+            if (manual || updateSettingsVisible()) updateStatus(UPDATE_CURRENT_MESSAGE,
+                track == UpdatePolicy.Track.BETA ? "No newer beta or stable release is available."
+                    : "No newer stable release is available.");
           } else {
             if (keepVerified) updateStatus("検証が完了しました。", "Verified. Tap Install to continue.");
-            else updateStatus("更新できます： " + result.version, "Version " + result.version + " is available.");
+            else updateStatus("更新できます： " + result.label(),
+                "Version " + result.label() + " is available.");
             if (!manual && updateForeground && updateAutomatic && !updateSettingsVisible()
-                && !result.version.equals(local.getString("announced", ""))) {
-              local.edit().putString("announced", result.version).apply();
+                && !result.label().equals(local.getString(announcedKey, ""))) {
+              local.edit().putString(announcedKey, result.label()).apply();
               toast("更新があります · Update available in Settings");
             }
           }
         });
       } catch (OfficialUpdates.FeedUnavailable unavailable) {
-        local.edit().putLong("success", System.currentTimeMillis()).apply();
         handler.post(() -> {
-          updateBusy = false;
+          if (!finishUpdateWork(epoch)) return;
+          local.edit().putLong(successKey, System.currentTimeMillis()).apply();
           if (manual || updateSettingsVisible()) updateStatus("更新情報はまだ公開されていません。", "GitHub’s release feed is unavailable or not public yet.");
         });
       } catch (java.io.InterruptedIOException cancelled) {
         handler.post(() -> {
-          updateBusy = false;
+          if (!finishUpdateWork(epoch)) return;
           if (manual || updateSettingsVisible()) updateStatus("更新を確認できませんでした。", "Couldn’t check for updates. Try again when connected.");
         });
       } catch (Exception error) {
         handler.post(() -> {
-          updateBusy = false;
+          if (!finishUpdateWork(epoch)) return;
           if (manual || updateSettingsVisible()) updateStatus("更新を確認できませんでした。", "Couldn’t check for updates. Try again when connected.");
         });
       }
@@ -11574,6 +11611,13 @@ public final class MainActivity extends Activity {
           if (enabled) scheduleAppUpdateCheck();
           else handler.removeCallbacks(updateOnOpen);
         });
+    settingsSwitch(body, "ベータ版を受け取る", "ベータばんをうけとる",
+        "Opt in to official beta updates. Returning to Stable does not downgrade the installed app.",
+        updateTrack == UpdatePolicy.Track.BETA, this::changeUpdateTrack);
+    body.addView(settingsCaption(
+        updateTrack == UpdatePolicy.Track.BETA ? "更新先：ベータ版と安定版" : "更新先：安定版",
+        updateTrack == UpdatePolicy.Track.BETA ? "Update track: Beta and Stable" : "Update track: Stable",
+        13, muted), lp(-1, -2));
     View headline = UPDATE_CURRENT_MESSAGE.equals(updateMessageJa)
         ? settingsCaption(updateMessageJa, updateMessageEn, 13, muted)
         : inspectSetting(label(updateMessageJa, "", 13, muted, muted, updateMessageEn),
@@ -11588,7 +11632,7 @@ public final class MainActivity extends Activity {
           () -> checkAppUpdate(true)), lp(-1, -2));
       if (nextUpdate != null) {
         if (verifiedUpdate == null) {
-          body.addView(settingsButton("ダウンロード", "", "Download Hikoboshi " + nextUpdate.version,
+          body.addView(settingsButton("ダウンロード", "", "Download Hikoboshi " + nextUpdate.label(),
               this::confirmUpdateDownload), lp(-1, -2));
         } else {
           body.addView(settingsButton("更新をインストール", "こうしんをインストール",
@@ -11600,10 +11644,11 @@ public final class MainActivity extends Activity {
 
   private void confirmUpdateDownload() {
     OfficialUpdates.Release release = nextUpdate;
-    if (updateBusy || release == null) return;
+    if (updateBusy || release == null || !updateTrack.permits(release.tag)) return;
     int mb = (int) Math.ceil(release.size / 1_000_000.0);
     showConsole(dialogBuilder()
-        .setMessage("Hikoboshi " + release.version + " · 約 " + mb + " MB\n\n"
+        .setMessage("Hikoboshi " + release.label() + " · 約 " + mb + " MB\n\n"
+            + (release.tag.preview() ? "This is a beta release and may be less stable. " : "")
             + "The app will verify this download before Android asks you to install it. "
             + "Your words and settings will stay in place.")
         .setNegativeButton("戻る", null)
@@ -11612,7 +11657,8 @@ public final class MainActivity extends Activity {
   }
 
   private void downloadUpdate(OfficialUpdates.Release release) {
-    if (updateBusy || nextUpdate != release || updateIo.isShutdown()) return;
+    if (updateBusy || nextUpdate != release || !updateTrack.permits(release.tag) || updateIo.isShutdown()) return;
+    long epoch = updateTrackEpoch;
     updateBusy = true;
     updateDownloading = true;
     updateCancelDownload = false;
@@ -11620,10 +11666,10 @@ public final class MainActivity extends Activity {
     updateStatus("ダウンロードと検証中…", "Downloading and verifying…");
     updateIo.execute(() -> {
       try {
-        String checked = OfficialUpdates.download(this, release, () -> updateCancelDownload);
+        String checked = OfficialUpdates.download(this, release,
+            () -> updateCancelDownload || epoch != updateTrackEpoch);
         handler.post(() -> {
-          updateBusy = false;
-          updateDownloading = false;
+          if (!finishUpdateWork(epoch)) return;
           verifiedUpdate = checked;
           updateStatus("検証が完了しました。", "Verified. Tap Install to continue.");
           if (updateForeground && !updateSettingsVisible())
@@ -11631,21 +11677,18 @@ public final class MainActivity extends Activity {
         });
       } catch (java.io.InterruptedIOException cancelled) {
         handler.post(() -> {
-          updateBusy = false;
-          updateDownloading = false;
+          if (!finishUpdateWork(epoch)) return;
           if (updateCancelDownload) updateStatus("ダウンロードを中止しました。", "Download cancelled.");
           else updateStatus("ダウンロードできませんでした。", "Download timed out. Try again.");
         });
       } catch (OfficialUpdates.InvalidPackage error) {
         handler.post(() -> {
-          updateBusy = false;
-          updateDownloading = false;
+          if (!finishUpdateWork(epoch)) return;
           updateStatus("更新ファイルを検証できませんでした。", "The APK failed verification and was not installed.");
         });
       } catch (Exception error) {
         handler.post(() -> {
-          updateBusy = false;
-          updateDownloading = false;
+          if (!finishUpdateWork(epoch)) return;
           updateStatus("ダウンロードできませんでした。", "Download failed. Check the connection and available storage.");
         });
       }
@@ -11653,7 +11696,8 @@ public final class MainActivity extends Activity {
   }
 
   private void installVerifiedUpdate() {
-    if (!updateForeground || verifiedUpdate == null || !UpdateFileProvider.file(this, verifiedUpdate).isFile()) {
+    if (!updateForeground || nextUpdate == null || !updateTrack.permits(nextUpdate.tag)
+        || verifiedUpdate == null || !UpdateFileProvider.file(this, verifiedUpdate).isFile()) {
       verifiedUpdate = null;
       updateStatus("更新ファイルをもう一度ダウンロードしてください。", "Download the update again before installing.");
       return;

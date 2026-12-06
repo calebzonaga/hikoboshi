@@ -35,8 +35,14 @@ JMdict snapshot as described in [Third-party notices](../THIRD_PARTY_NOTICES.md)
 
 ## Android in-app updates
 
-Official standalone builds check the GitHub latest-release endpoint at most
-once per day after a usable result, while Hikoboshi is in the foreground.
+**Stable** is the default update track. It reads GitHub's latest stable
+release and does not offer prereleases. In builds with channel selection,
+choose **Beta** in Settings → Data → App updates to opt in to previews.
+Switching back to Stable does not uninstall or downgrade a preview you
+already installed; it waits for a stable release newer than that build.
+
+Official standalone builds check their selected track at most once per day
+after a usable result, while Hikoboshi is in the foreground.
 Temporary network failures back off; checking can be disabled in Settings →
 Data → App updates. Manual check/download/install is always user initiated. No scheduled background work or silent installs are used.
 The release must be public for anonymous app checks to work. Never embed a
@@ -45,3 +51,20 @@ SHA256SUMS, and retain the official package ID and release signing key.
 The updater uses the release digest or checksum, the pinned signing
 certificate, and a strictly newer APK version before invoking Android’s
 installer, which still requires user confirmation.
+
+
+### Publishing a preview
+
+Mark the GitHub release as a public **prerelease**, not Latest, and use
+the tag `vX.Y.Z-beta.N`. Keep the APK's Android `versionName` numeric
+(`X.Y.Z`), the filename `Hikoboshi-X.Y.Z-standalone.apk`, and include
+`SHA256SUMS` just as for a stable release. Sign with the established release
+certificate and assign a higher `versionCode` than any official build a
+tester may already have installed. Once a tester has installed a numeric
+version, release their next updater-delivered preview with a newer numeric
+base; a new beta suffix alone does not make the app offer it again. Do not
+upload a debug-signed APK or overwrite a preview's existing asset.
+
+Check that the published preview is visible from Releases but absent from
+GitHub's stable latest-release response. Test switching tracks before and
+after downloading a preview, and confirm Stable never offers that APK.
