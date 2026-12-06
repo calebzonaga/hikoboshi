@@ -1,4 +1,3 @@
-0.2.40
+0.2.41
 
-• Backup previews no longer pop up after you leave Data settings or choose another file.
-• The home dock stops animating its hidden mini visualizer while the full music player covers it. Music playback continues as before.
+• Reader can now look up the dictionary form of common Japanese past-negative verbs, such as 食べなかった → 食べる and 読まなかった → 読む, without changing the original passage.

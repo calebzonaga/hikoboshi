@@ -12,6 +12,7 @@ final class ReaderContext {
   private static final int MAX_INFLECTED_CHARS = 20;
   private static final int MAX_TAP_CHARS = 20;
   private static final int MAX_TAP_RANGES = 10;
+  private static final String PAST_NEGATIVE = "なかった";
   private static final String[][] VERB_ENDINGS = {
       {"って", "う", "つ", "る"}, {"った", "う", "つ", "る"},
       {"んで", "む", "ぶ", "ぬ"}, {"んだ", "む", "ぶ", "ぬ"},
@@ -146,6 +147,10 @@ final class ReaderContext {
   static List<String> verbCandidates(String surface) {
     if (surface.length() < 2 || surface.length() > MAX_INFLECTED_CHARS || !verbSurface(surface))
       return java.util.Collections.emptyList();
+    // Past-negative verbs share the stem of their plain negative. Check this
+    // before the generic past suffix "った" mistakes it for an affirmative verb.
+    if (surface.endsWith(PAST_NEGATIVE))
+      surface = surface.substring(0, surface.length() - PAST_NEGATIVE.length()) + "ない";
     if (surface.equals("行って") || surface.equals("行った")) return List.of("行く", "行う");
     if (surface.equals("来て") || surface.equals("来た") || surface.equals("来ない"))
       return List.of("来る");
@@ -187,10 +192,12 @@ final class ReaderContext {
   }
 
   static int extendedVerbEnd(String source, int from, int to) {
-    // A tokenizer can stop before で or ない. Look ahead at most three adjacent kana.
+    // A tokenizer can stop before で, ない, or なかった. Keep the usual three-kana
+    // bound; only the exact four-kana past-negative suffix extends it.
     if (from < 0 || from >= to || to > source.length()
         || to - from >= MAX_INFLECTED_CHARS) return to;
-    for (int end = to; end < source.length() && end - to < 3; ) {
+    int lookahead = source.startsWith(PAST_NEGATIVE, to) ? PAST_NEGATIVE.length() : 3;
+    for (int end = to; end < source.length() && end - to < lookahead; ) {
       char ch = source.charAt(end);
       if (ch < 'ぁ' || ch > 'ゖ') return to;
       end++;

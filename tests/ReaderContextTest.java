@@ -75,6 +75,16 @@ final class ReaderContextTest {
         java.util.stream.IntStream.rangeClosed(0, dense.length()).toArray(), java.util.List.of());
     check(denseRanges.size() <= 10 && denseRanges.stream().allMatch(r -> r.start <= 10 && r.end > 10),
         "tap hypotheses are strictly bounded and cover the touched offset");
+    check(ReaderContext.verbCandidates("食べなかった").equals(java.util.List.of("食べる"))
+        && ReaderContext.verbCandidates("読まなかった").get(0).equals("読む")
+        && ReaderContext.verbCandidates("来なかった").equals(java.util.List.of("来る"))
+        && ReaderContext.verbCandidates("勉強しなかった").contains("勉強する"),
+        "past-negative recovers ichidan, godan, irregular and suru lemmas");
+    check(ReaderContext.verbCandidates("買った").get(0).equals("買う")
+        && ReaderContext.verbCandidates("こなかった").isEmpty(),
+        "unchanged affirmative past and all-kana gating");
+    check(ReaderContext.extendedVerbEnd("読まなかった。", 0, 2) == 6,
+        "past-negative suffix can join the native token");
     spanSearchPreservesBoundariesAndWork();
     System.out.println("ReaderContextTest passed");
   }
