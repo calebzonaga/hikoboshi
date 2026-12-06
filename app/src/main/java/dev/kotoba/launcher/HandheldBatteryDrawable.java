@@ -6,6 +6,10 @@ import android.graphics.ColorFilter;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.Typeface;
+import android.os.SystemClock;
+
+import java.util.function.BooleanSupplier;
 import android.graphics.drawable.Drawable;
 
 /** Compact four-segment handheld-style battery, drawn without external artwork. */
@@ -20,13 +24,50 @@ final class HandheldBatteryDrawable extends Drawable {
   private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
   private int alpha = 255;
   private int bars;
+  private boolean charging, pulsePending;
+  private final int chargeWidth, chargeColor;
+  private final Paint chargeInk = new Paint(Paint.ANTI_ALIAS_FLAG);
+  private final BooleanSupplier pulsingAllowed;
+  private final Runnable pulse = this::onPulse;
 
-  HandheldBatteryDrawable(int widthPx, int heightPx, int activeColor, int outlineColor, int trackColor) {
+  HandheldBatteryDrawable(int widthPx, int heightPx, int activeColor, int outlineColor,
+      int trackColor, int chargeWidth, int chargeColor, Typeface typeface, BooleanSupplier pulsingAllowed) {
     width = Math.max(1, widthPx);
     height = Math.max(1, heightPx);
     this.activeColor = activeColor;
     this.outlineColor = outlineColor;
     this.trackColor = trackColor;
+    this.chargeWidth = chargeWidth;
+    this.chargeColor = chargeColor;
+    this.pulsingAllowed = pulsingAllowed;
+    chargeInk.setTypeface(typeface);
+    chargeInk.setTextSize(height * .79f);
+    chargeInk.setTextAlign(Paint.Align.CENTER);
+  }
+
+  boolean setCharging(boolean enabled) {
+    if (charging == enabled) return false;
+    charging = enabled;
+    if (!enabled) cancelPulse();
+    invalidateSelf();
+    return true;
+  }
+
+  void syncChargePulse() {
+    if (!charging) return;
+    if (!pulsingAllowed.getAsBoolean()) cancelPulse();
+    invalidateSelf();
+  }
+
+  private void onPulse() {
+    pulsePending = false;
+    // No new work while detached, covered, screen-off, or reduced motion.
+    if (charging && pulsingAllowed.getAsBoolean()) invalidateSelf();
+  }
+
+  private void cancelPulse() {
+    if (pulsePending) unscheduleSelf(pulse);
+    pulsePending = false;
   }
 
   /** Applies a literal percentage. A negative or unknown percentage shows an empty cell. */
@@ -46,7 +87,7 @@ final class HandheldBatteryDrawable extends Drawable {
 
   @Override
   public int getIntrinsicWidth() {
-    return width;
+    return width + (charging ? chargeWidth : 0);
   }
 
   @Override
@@ -60,7 +101,8 @@ final class HandheldBatteryDrawable extends Drawable {
     if (bounds.isEmpty() || alpha == 0) return;
     int saved = canvas.save();
     canvas.translate(bounds.left, bounds.top);
-    canvas.scale(bounds.width() / TILE_WIDTH, bounds.height() / TILE_HEIGHT);
+    int batteryWidth = Math.min(bounds.width(), width);
+    canvas.scale(batteryWidth / TILE_WIDTH, bounds.height() / TILE_HEIGHT);
 
     paint.setStyle(Paint.Style.FILL);
     color(outlineColor);
@@ -77,6 +119,22 @@ final class HandheldBatteryDrawable extends Drawable {
       canvas.drawRoundRect(x, 2.65f, x + 3.52f, 9.35f, .62f, .62f, paint);
     }
     canvas.restoreToCount(saved);
+    if (charging && bounds.width() > batteryWidth) drawCharge(canvas, bounds, batteryWidth);
+  }
+
+  private void drawCharge(Canvas canvas, Rect bounds, int batteryWidth) {
+    long now = SystemClock.uptimeMillis();
+    boolean animate = pulsingAllowed.getAsBoolean();
+    chargeInk.setColor(chargeColor);
+    chargeInk.setAlpha(alpha);
+    chargeInk.setShadowLayer(BatteryChargeBadge.glowRadius(animate, now) * height,
+        0f, 0f, BatteryChargeBadge.glowColor(animate, now));
+    canvas.drawText("電", bounds.left + (batteryWidth + bounds.width()) * .5f,
+        bounds.exactCenterY() - (chargeInk.ascent() + chargeInk.descent()) * .5f, chargeInk);
+    if (animate && !pulsePending) {
+      pulsePending = true;
+      scheduleSelf(pulse, now + BatteryChargeBadge.FRAME_MS);
+    } else if (!animate) cancelPulse();
   }
 
   private void color(int color) {

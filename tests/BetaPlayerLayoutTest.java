@@ -37,8 +37,29 @@ public final class BetaPlayerLayoutTest {
       check(fit.projectButton(BetaPlayerLayout.TOP) == ((4 - turn) & 3), "menu socket stays fixed");
       check(fit.projectButton(BetaPlayerLayout.LEFT) == ((7 - turn) & 3), "previous socket stays fixed");
       checkButtonBank(fit);
+      checkMirrored(fit, BetaPlayerLayout.measure(wide ? 748 : 360, wide ? 346 : 748,
+          360, 780, turn, true));
     }
+    checkMirrored(stacked, BetaPlayerLayout.measure(252, 470, 360, 780, 0, true));
+    checkMirrored(split, BetaPlayerLayout.measure(420, 260, 360, 780, 1, true));
+    checkMirrored(shallow, BetaPlayerLayout.measure(560, 220, 360, 780, 1, true));
     System.out.println("MP3 glass, wheel and button sockets remain fixed in phone coordinates across rotation.");
+  }
+
+  private static void checkMirrored(BetaPlayerLayout left, BetaPlayerLayout right) {
+    check(left.wheelFirst != right.wheelFirst && left.deckRow == right.deckRow
+        && left.screenFirst == right.screenFirst && left.turn == right.turn,
+        "right swaps control modules along the existing deck axis only");
+    check(left.glassWidth == right.glassWidth && left.glassHeight == right.glassHeight
+        && left.deckWidth == right.deckWidth && left.wheel == right.wheel
+        && left.hubSize() == right.hubSize(), "glass and target sizes stay identical");
+    for (int socket = 0; socket < 4; socket++) {
+      BetaPlayerLayout.ButtonBounds a = left.button(socket), b = right.button(socket);
+      check(a.left == b.left && a.top == b.top && a.width == b.width && a.height == b.height
+          && left.projectButton(socket) == right.projectButton(socket),
+          "Menu, Previous, Next and Play stay in the same sockets");
+    }
+    checkButtonBank(right);
   }
 
   private static void checkButtonBank(BetaPlayerLayout layout) {

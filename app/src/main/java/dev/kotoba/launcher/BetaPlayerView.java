@@ -1,6 +1,7 @@
 package dev.kotoba.launcher;
 
 import android.content.Context;
+import android.content.res.Configuration;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -51,6 +52,7 @@ final class BetaPlayerView extends LinearLayout {
   private final LinearLayout console, glass, header, readout, track, trackText, controls;
   private final PlayerViewport viewport;
   private final FrameLayout wheelWell, album, actions;
+  private final boolean wheelOnRight;
   private final ImageView cover;
   private final TextView albumGlyph;
   private Bitmap artwork;
@@ -85,8 +87,9 @@ final class BetaPlayerView extends LinearLayout {
   private int screenAccent() { return dark ? accent : LCD_ACCENT; }
   private Typeface typeface;
 
-  BetaPlayerView(Context context, boolean dark, Listener listener) {
+  BetaPlayerView(Context context, boolean dark, boolean wheelOnRight, Listener listener) {
     super(context);
+    this.wheelOnRight = wheelOnRight;
     this.listener = listener;
     this.dark = dark;
     setOrientation(VERTICAL);
@@ -195,6 +198,10 @@ final class BetaPlayerView extends LinearLayout {
     progress = new WaveSeekBar(context, dark ? 0xff5dc6ed : LCD_ACCENT, false);
     progress.setOnTouchListener((v, event) -> true);
     progress.setThumb(null);
+    // This is a read-only display, not a touch control. The themed SeekBar
+    // background can still draw a pressed halo even when its thumb is absent.
+    if (getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE)
+      progress.setBackground(null);
     progress.setSplitTrack(false);
     progress.setMax(1000);
     progress.setFocusable(false);
@@ -512,7 +519,7 @@ final class BetaPlayerView extends LinearLayout {
       int deviceShort = (int) (Math.min(physicalDisplay.x, physicalDisplay.y) / density);
       int deviceLong = (int) (Math.max(physicalDisplay.x, physicalDisplay.y) / density);
       BetaPlayerLayout layout = BetaPlayerLayout.measure((int) (width / density), (int) (height / density),
-          deviceShort, deviceLong, turn);
+          deviceShort, deviceLong, turn, wheelOnRight);
       int glassWidth = dp(layout.glassWidth), screenHeight = dp(layout.glassHeight);
       int wheelSize = dp(layout.wheel);
       boolean wide = layout.wide;

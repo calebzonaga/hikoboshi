@@ -72,6 +72,16 @@ final class MainPageSwipe {
         && y > top + verticalInset && y < (float) top + height - verticalInset;
   }
 
+  /** Extra portrait origin above the dock, clipped to hardware-safe app coordinates. */
+  static boolean containsLowerPlayerOrigin(float x, float y, int left, int width, int top,
+      int height, int leftInset, int rightInset, int originalInset, int safeBottom) {
+    if (originalInset <= 0 || height <= 0 || width <= 0) return false;
+    int bandStart = top + Math.max(0, height - originalInset);
+    int bandBottom = Math.min(top + height, safeBottom);
+    return x > left + leftInset && x < (float) left + width - rightInset
+        && y >= bandStart && y < bandBottom;
+  }
+
   static int playerSwipeTravel(boolean landscape, boolean dismiss) {
     return landscape ? (dismiss ? 20 : 32) : (dismiss ? 26 : 48);
   }

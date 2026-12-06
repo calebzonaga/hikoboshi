@@ -155,7 +155,12 @@ public final class MainActivity extends Activity {
         int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
         int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 0);
         int percent = level >= 0 && scale > 0 ? (int) (100L * level / scale) : -1;
-        if (percent != cachedBattery) dirtyDeviceIndicators();
+        boolean charging = BatteryChargeBadge.charging(intent.getIntExtra(
+            BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN),
+            BatteryManager.BATTERY_STATUS_CHARGING);
+        boolean changed = charging != cachedCharging;
+        cachedCharging = charging;
+        if (percent != cachedBattery || changed) dirtyDeviceIndicators();
         return;
       }
       boolean next = Intent.ACTION_SCREEN_ON.equals(intent.getAction());
@@ -250,7 +255,7 @@ public final class MainActivity extends Activity {
   private int cachedBattery = -1, cachedWifiBars = WifiBadgeSignal.UNKNOWN;
   private TextView indicatorsRenderedFor;
   private int displayedBattery = -1, displayedWifiBars = WifiBadgeSignal.UNKNOWN;
-  private boolean displayedBattery80Mode;
+  private boolean displayedBattery80Mode, cachedCharging, displayedCharging;
   private static final String MEDIA_WAVE = "mediaWave";
   private static final String MEDIA_LIVE_WAVE = "mediaLiveWave";
   // Projection consent and sample data live in memory for one foreground session only.
@@ -1524,9 +1529,17 @@ public final class MainActivity extends Activity {
     return actionPlate(false, blend(edge, accent, .2f));
   }
 
-  private HandheldBatteryDrawable batteryIcon() {
+  private HandheldBatteryDrawable batteryIcon(TextView owner) {
     return new HandheldBatteryDrawable(dp(23), dp(12), accent,
-        blend(fg, accent, .35f), blend(muted, bg, .72f));
+        blend(fg, accent, .35f), blend(muted, bg, .72f), dp(11),
+        lightNavigation ? 0xff14633b : 0xff7cf4ad, uiTypeface, () -> chargingBadgeMayPulse(owner));
+  }
+
+  private boolean chargingBadgeMayPulse(TextView owner) {
+    return BatteryChargeBadge.pulse(cachedCharging, active && !degraded, screenInteractive,
+        owner == notchBattery && owner.isAttachedToWindow() && owner.isShown()
+            && owner.getWindowVisibility() == View.VISIBLE && !betaSheetCoversDock()
+            && !betaSheetInFlight(), motion());
   }
 
   private Drawable surface(boolean raised, int radius) {
@@ -2214,7 +2227,7 @@ public final class MainActivity extends Activity {
       surface.addView(root, new FrameLayout.LayoutParams(-1, -1));
       notchWifi = newNotchIndicator(Gravity.END);
       notchBattery = newNotchIndicator(Gravity.START);
-      notchBatteryIcon = batteryIcon();
+      notchBatteryIcon = batteryIcon(notchBattery);
       notchBattery.setCompoundDrawablePadding(dp(4));
       notchBattery.setCompoundDrawablesRelativeWithIntrinsicBounds(notchBatteryIcon, null, null, null);
       surface.addView(notchWifi, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
@@ -4892,15 +4905,22 @@ public final class MainActivity extends Activity {
       int actual = cachedBattery, wifiBars = cachedWifiBars;
       boolean capMode = flag(BatteryDisplayScale.PREF, false);
       if (indicatorsRenderedFor == notchWifi && actual == displayedBattery
-          && capMode == displayedBattery80Mode && wifiBars == displayedWifiBars) return;
+          && capMode == displayedBattery80Mode && wifiBars == displayedWifiBars
+          && cachedCharging == displayedCharging) return;
       indicatorsRenderedFor = notchWifi;
       displayedBattery = actual;
       displayedBattery80Mode = capMode;
+      displayedCharging = cachedCharging;
       displayedWifiBars = wifiBars;
       int level = BatteryDisplayScale.displayedPercent(actual, capMode);
       String battery = level == BatteryDisplayScale.UNKNOWN ? "" : level + "%";
-      String batteryDescription = BatteryDisplayScale.description(actual, capMode);
-      if (notchBatteryIcon != null) notchBatteryIcon.setBatteryPercent(level);
+      String batteryDescription = BatteryDisplayScale.description(actual, capMode)
+          + (cachedCharging ? " · 充電中 · Charging" : "");
+      if (notchBatteryIcon != null) {
+        notchBatteryIcon.setBatteryPercent(level);
+        if (notchBatteryIcon.setCharging(cachedCharging))
+          notchBattery.setCompoundDrawablesRelativeWithIntrinsicBounds(notchBatteryIcon, null, null, null);
+      }
       String wifiDescription = WifiBadgeSignal.description(wifiBars);
       String wifiHeading = WifiBadgeSignal.label(wifiBars);
       String wifiReading = wifiBars == WifiBadgeSignal.DISCONNECTED ? "みせつぞく"
@@ -4913,7 +4933,8 @@ public final class MainActivity extends Activity {
       if (notchBattery != null) {
         notchBattery.setText(battery);
         notchBattery.setContentDescription(batteryDescription);
-        explainLabel(notchBattery, "電池", "でんち", batteryDescription);
+        explainLabel(notchBattery, cachedCharging ? "電 · 充電中" : "電池",
+            cachedCharging ? "でん · じゅうでんちゅう" : "でんち", batteryDescription);
       }
     });
   }
@@ -7979,7 +8000,6 @@ public final class MainActivity extends Activity {
     if (mediaDetails != null) mediaDetails.addView(seek, lp(-1, 24));
     else playbackStack.addView(seek, lp(-1, compact ? 24 : 32));
     navigation = row();
-    final boolean swipeOnTabs = landscapeSectionNavigation();
     navigation.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
     String[] pages = MainPageSwipe.orderedPages(),
         glyphs = {"語", "家", "覧"},
@@ -7993,11 +8013,6 @@ public final class MainActivity extends Activity {
       n.setContentDescription(names[i] + " · " + meanings[i]);
       n.setSingleLine();
       n.setSelected(page.equals(p) && !expanding);
-      if (swipeOnTabs) {
-        // Keep the actual 48dp button and use its unused lower edge for one swipe hint.
-        n.setPadding(0, 0, 0, dp(3));
-        showLandscapeSwipeHint(n, n.isSelected());
-      }
       n.setAutoSizeTextTypeUniformWithConfiguration(
           10, 15, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
       n.setGravity(Gravity.CENTER);
@@ -8030,47 +8045,12 @@ public final class MainActivity extends Activity {
       if (label.isSelected() != current) {
         label.setSelected(current);
         label.setBackground(controlSurface(current ? selectedPlate() : utilityPlate(true)));
-        if (landscapeSectionNavigation() && label instanceof TextView)
-          showLandscapeSwipeHint((TextView) label, current);
       }
     }
   }
 
   private boolean landscapeSectionNavigation() {
     return getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
-  }
-
-  private void showLandscapeSwipeHint(TextView tab, boolean selected) {
-    Drawable hint = null;
-    if (selected) {
-      // An outline, not a new target. The whole tab row handles the gesture.
-      final int ink = readableSecondary(muted, hi, lo);
-      hint = new Drawable() {
-        private final android.graphics.Paint stroke =
-            new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-        @Override public void draw(android.graphics.Canvas canvas) {
-          android.graphics.Rect b = getBounds();
-          float center = b.exactCenterY();
-          float inset = dp(2), tail = dp(3), rise = dp(2);
-          float left = b.left + inset, right = b.right - inset;
-          stroke.setColor(ink);
-          stroke.setStrokeWidth(Math.max(1, dp(1)));
-          stroke.setStrokeCap(android.graphics.Paint.Cap.ROUND);
-          canvas.drawLine(left, center, right, center, stroke);
-          canvas.drawLine(left, center, left + tail, center - rise, stroke);
-          canvas.drawLine(left, center, left + tail, center + rise, stroke);
-          canvas.drawLine(right, center, right - tail, center - rise, stroke);
-          canvas.drawLine(right, center, right - tail, center + rise, stroke);
-        }
-        @Override public void setAlpha(int alpha) { stroke.setAlpha(alpha); }
-        @Override public void setColorFilter(android.graphics.ColorFilter filter) {
-          stroke.setColorFilter(filter);
-        }
-        @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
-      };
-      hint.setBounds(0, 0, dp(20), dp(7));
-    }
-    tab.setCompoundDrawablesRelative(null, null, null, hint);
   }
 
   private ImageButton transport(int icon, Runnable r) {
@@ -8570,6 +8550,7 @@ public final class MainActivity extends Activity {
   }
 
   private void syncPlayerSheetMotion() {
+    if (notchBatteryIcon != null) notchBatteryIcon.syncChargePulse();
     syncHomeDecoration();
     syncPlayerTrainMotion();
     updateMediaVisualizer();
@@ -9175,7 +9156,7 @@ public final class MainActivity extends Activity {
     if (root != null)
       overlay.setPadding(root.getPaddingLeft(), root.getPaddingTop(),
           root.getPaddingRight(), root.getPaddingBottom());
-    betaPlayerView = new BetaPlayerView(this, !lightNavigation, new BetaPlayerView.Listener() {
+    betaPlayerView = new BetaPlayerView(this, !lightNavigation, isDrawerRailOnRight(), new BetaPlayerView.Listener() {
       @Override public void onAction(BetaPlayerView.Action action) {
         if (!active || !screenInteractive || betaClosing) return;
         String fallback = action == BetaPlayerView.Action.CLOSE ? "back"
@@ -9633,6 +9614,52 @@ public final class MainActivity extends Activity {
       case PERMISSIONS: showFirstOpenSetup(); break;
       case NONE: break;
     }
+  }
+
+  private static final String REPLAY_SETUP_CONTROL = "replayFirstOpenSetup";
+
+  private void showSetupReplay() {
+    View opener = body == null ? null : body.findViewWithTag(REPLAY_SETUP_CONTROL);
+    String[] titles = {"都市を選ぶ", "日本語のレベル", "権限と連携"};
+    String[] readings = {"としをえらぶ", "にほんごのれべる", "けんげんとれんけい"};
+    String[] guides = {"Choose your city", "Japanese reading level", "Permissions and integrations"};
+    CharSequence[] choices = new CharSequence[titles.length];
+    for (int i = 0; i < titles.length; i++) choices[i] = titles[i] + " · " + guides[i];
+    showConsole(dialogBuilder().returnFocusTo(opener)
+        .setMessage("設定した内容はそのままです。変更したい項目を選んでください。\n\n"
+            + "Review the first-time setup. Nothing changes unless you select a new option.")
+        .inspectListItems((row, index) ->
+            explainLabel(row, titles[index], readings[index], guides[index]))
+        .setItems(choices, (dialog, index) -> {
+          if (index == 0) showHomeCityPicker(opener, savedHomeCity(), false, null);
+          else if (index == 1) showReplayReadingPreset(opener);
+          else if (index == 2) openSettingsTopic(4);
+        })
+        .setNegativeButton("閉じる · Close", null), "初回設定を見直す · Review first-time setup");
+  }
+
+  private void showReplayReadingPreset(View opener) {
+    FirstOpenSetup.ReadingPreset[] presets = FirstOpenSetup.ReadingPreset.values();
+    CharSequence[] choices = new CharSequence[presets.length + 1];
+    String language = get("language", "ruby");
+    boolean simpleGreeting = flag("simpleGreeting", false);
+    for (int i = 0; i < presets.length; i++) {
+      FirstOpenSetup.ReadingPreset preset = presets[i];
+      boolean current = preset.language.equals(language) && preset.simpleGreeting == simpleGreeting;
+      choices[i] = (current ? "✓ " : "") + preset.label;
+    }
+    choices[presets.length] = "現在の設定を使う · Keep current settings";
+    showConsole(dialogBuilder().returnFocusTo(opener)
+        .setMessage("Choose help for Japanese menus. Your reading content stays the same.")
+        .setItems(choices, (dialog, index) -> {
+          if (index >= presets.length) return;
+          FirstOpenSetup.ReadingPreset preset = presets[index];
+          if (preset.language.equals(language) && preset.simpleGreeting == simpleGreeting) return;
+          prefs.edit().putString("language", preset.language)
+              .putBoolean("simpleGreeting", preset.simpleGreeting).apply();
+          render();
+        })
+        .setNegativeButton("閉じる · Close", null), "日本語のレベル · Japanese reading level");
   }
 
   private void showFirstReadingPreset() {
@@ -12203,6 +12230,11 @@ public final class MainActivity extends Activity {
     settingsTopicGroup("画面と言葉", "がめんとことば", "Screen and language", 0, 1, 2);
     settingsTopicGroup("音と再生", "おととさいせい", "Sound and playback", 3, 5);
     settingsTopicGroup("権限とデータ", "けんげんとデータ", "Permissions and data", 4, 6);
+    TextView replaySetup = settingsButton("初回設定を見直す", "しょかいせっていをみなおす",
+        "Review first-time setup", this::showSetupReplay);
+    replaySetup.setTag(REPLAY_SETUP_CONTROL);
+    body.addView(replaySetup, lp(-1, -2));
+    gap(body, 8);
     try {
       String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
       body.addView(inspectSetting(text("彦星  " + version, 12, muted),
@@ -13388,6 +13420,7 @@ public final class MainActivity extends Activity {
   }
 
   private void updateAmbientMotion() {
+    if (notchBatteryIcon != null) notchBatteryIcon.syncChargePulse();
     boolean animate = active && screenInteractive && motion();
     syncHomeDecoration();
     syncPlayerTrainMotion();
@@ -13421,6 +13454,11 @@ public final class MainActivity extends Activity {
   }
 
   private boolean canStartHomeVerticalSwipe(MotionEvent e, boolean expandedPlayerOrigin) {
+    return canStartHomeVerticalSwipe(e, expandedPlayerOrigin, false);
+  }
+
+  private boolean canStartHomeVerticalSwipe(MotionEvent e, boolean expandedPlayerOrigin,
+      boolean lowerPortraitPlayerOrigin) {
     if (!page.equals("home") || editing || expanding || root == null || workspace == null
         || (scroll != null && scroll.getScrollY() != 0)) return false;
     android.view.accessibility.AccessibilityManager access =
@@ -13435,12 +13473,30 @@ public final class MainActivity extends Activity {
     }
     root.getLocationOnScreen(betaTouchLocation);
     int left = betaTouchLocation[0], width = root.getWidth();
+    int bottomGesture = windowInsets == null ? 0 : windowInsets.getSystemGestureInsets().bottom;
+    int safeBottom = betaTouchLocation[1] + root.getHeight() - Math.max(bottomGesture, root.getPaddingBottom());
     workspace.getLocationOnScreen(betaTouchLocation);
-    int height = workspace.getHeight();
+    int top = betaTouchLocation[1], height = workspace.getHeight();
     int verticalInset = MainPageSwipe.playerOriginInset(height, dp(9), dp(15),
         expandedPlayerOrigin);
-    return MainPageSwipe.containsHomeVerticalOrigin(e.getRawX(), e.getRawY(), left, width,
-        betaTouchLocation[1], height, leftInset, rightInset, verticalInset);
+    float x = e.getRawX(), y = e.getRawY();
+    if (MainPageSwipe.containsHomeVerticalOrigin(x, y, left, width, top, height,
+        leftInset, rightInset, verticalInset)) return true;
+    return lowerPortraitPlayerOrigin && MainPageSwipe.containsLowerPlayerOrigin(x, y,
+        left, width, top, height, Math.max(leftInset, root.getPaddingLeft()),
+        Math.max(rightInset, root.getPaddingRight()), verticalInset, safeBottom)
+        && !touchesHomeControl(workspace, x, y);
+  }
+
+  private boolean touchesHomeControl(View view, float x, float y) {
+    if (!betaTouchInside(view, x, y, Integer.MAX_VALUE)) return false;
+    if (view.isClickable() || view.isLongClickable()) return true;
+    if (view instanceof ViewGroup) {
+      ViewGroup group = (ViewGroup) view;
+      for (int i = group.getChildCount() - 1; i >= 0; i--)
+        if (touchesHomeControl(group.getChildAt(i), x, y)) return true;
+    }
+    return false;
   }
 
   private boolean isLandscapePlayerGesture() {
@@ -13490,7 +13546,7 @@ public final class MainActivity extends Activity {
                   || betaTouchInside(betaLayer, betaSwipeX, betaSwipeY,
                       betaLayer.getPaddingTop() + dp(24))
                   || betaDismissDisplayGap(dismissSurface, betaSwipeX, betaSwipeY))
-          : canStartHomeVerticalSwipe(e, landscape);
+          : canStartHomeVerticalSwipe(e, landscape, !landscape);
     } else if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP) {
       boolean consumed = betaSwipeConsumed;
       betaSwipeArmed = betaSwipeConsumed = false;
@@ -13698,42 +13754,32 @@ public final class MainActivity extends Activity {
     android.view.accessibility.AccessibilityManager manager =
         getSystemService(android.view.accessibility.AccessibilityManager.class);
     if (manager != null && manager.isTouchExplorationEnabled()) return false;
-    int[] where = new int[2];
+    int[] where = betaTouchLocation;
+    boolean landscape = landscapeSectionNavigation();
     int leftEdge = dp(28), rightEdge = leftEdge;
-    if (Build.VERSION.SDK_INT >= 29 && root.getRootWindowInsets() != null) {
-      android.graphics.Insets system = root.getRootWindowInsets().getSystemGestureInsets();
+    WindowInsets windowInsets = root.getRootWindowInsets();
+    if (windowInsets != null) {
+      android.graphics.Insets system = windowInsets.getSystemGestureInsets();
       leftEdge = Math.max(leftEdge, system.left);
       rightEdge = Math.max(rightEdge, system.right);
     }
+    if (landscape) {
+      leftEdge = Math.max(leftEdge, root.getPaddingLeft());
+      rightEdge = Math.max(rightEdge, root.getPaddingRight());
+    }
     root.getLocationOnScreen(where);
-    if (e.getRawX() <= where[0] + leftEdge
-        || e.getRawX() >= where[0] + root.getWidth() - rightEdge) return false;
-    if (landscapeSectionNavigation()) {
-      // In a side-by-side Drawer/Words layout a horizontal content drag has meaning.
-      // Only the visible section tabs opt in, never playback, seek, page panes or rails.
-      View tabs = navigation;
-      if (tabs == null || !tabs.isAttachedToWindow() || !tabs.isShown()) return false;
-      tabs.getLocationOnScreen(where);
-      return MainPageSwipe.containsTabOrigin(e.getRawX(), e.getRawY(), where[0], where[1],
-          tabs.getWidth(), tabs.getHeight());
-    }
+    int left = where[0], width = root.getWidth();
     workspace.getLocationOnScreen(where);
-    int verticalInset = Math.max(dp(15), Math.round(workspace.getHeight() * .10f));
-    if (e.getRawY() <= where[1] + verticalInset
-        || e.getRawY() >= where[1] + workspace.getHeight() - verticalInset) return false;
-    if (kanaRail != null) {
-      kanaRail.getLocationOnScreen(where);
-      if (e.getRawX() >= where[0] && e.getRawX() < where[0] + kanaRail.getWidth()
-          && e.getRawY() >= where[1] && e.getRawY() < where[1] + kanaRail.getHeight()) return false;
-    }
-    if (page.equals("vocab") && body != null) {
-      View field = body.findViewWithTag(SAVED_WORD_SEARCH_FIELD);
-      if (field != null) {
-        field.getLocationOnScreen(where);
-        if (e.getRawX() >= where[0] && e.getRawX() < where[0] + field.getWidth()
-            && e.getRawY() >= where[1] && e.getRawY() < where[1] + field.getHeight()) return false;
-      }
-    }
+    int height = workspace.getHeight();
+    int inset = MainPageSwipe.playerOriginInset(height, dp(9), dp(15), landscape);
+    float x = e.getRawX(), y = e.getRawY();
+    if (!MainPageSwipe.containsHomeVerticalOrigin(x, y, left, width, where[1], height,
+        leftEdge, rightEdge, inset)) return false;
+    if (betaTouchInside(kanaRail, x, y, Integer.MAX_VALUE)) return false;
+    // The Taiko app carousel owns horizontal drags started anywhere in its pane.
+    if (landscape && betaTouchInside(horizontalAppSelector, x, y, Integer.MAX_VALUE)) return false;
+    if (page.equals("vocab") && body != null && betaTouchInside(
+        body.findViewWithTag(SAVED_WORD_SEARCH_FIELD), x, y, Integer.MAX_VALUE)) return false;
     return true;
   }
 

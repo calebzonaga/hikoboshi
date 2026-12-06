@@ -75,6 +75,12 @@ public class MainPageSwipeTest {
     check(MainPageSwipe.entryDurationMs(true) == 145L, "Swipe settles faster");
     check(MainPageSwipe.entryDurationMs(false) == 225L, "Button-driven transition is unchanged");
     check(MainPageSwipe.RETURN_MS == 92L, "Short drag returns promptly");
+    if (!MainPageSwipe.containsLowerPlayerOrigin(180, 548, 0, 360, 21, 580, 28, 28, 58, 593)
+        || MainPageSwipe.containsLowerPlayerOrigin(180, 541, 0, 360, 21, 580, 28, 28, 58, 593)
+        || MainPageSwipe.containsLowerPlayerOrigin(180, 593, 0, 360, 21, 580, 28, 28, 58, 593)
+        || MainPageSwipe.containsLowerPlayerOrigin(27, 548, 0, 360, 21, 580, 28, 28, 58, 593)
+        || MainPageSwipe.containsLowerPlayerOrigin(180, 601, 0, 360, 21, 580, 28, 28, 58, 700))
+      throw new AssertionError("Portrait MP3 lower origin must leave the OS area, dock, and left edge alone");
     System.out.println("MainPageSwipeTest: passed");
   }
 

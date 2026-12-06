@@ -10,13 +10,17 @@ final class BetaPlayerLayout {
   final int turn, glassWidth, glassHeight, deckWidth, wheel, actionsWidth, actionsHeight;
   final boolean wide, deckRow, wheelFirst, screenFirst;
 
-  private BetaPlayerLayout(int turn, int glassShort, int glassLong, int wheel, boolean physicalRow) {
+  private BetaPlayerLayout(int turn, int glassShort, int glassLong, int wheel,
+      boolean physicalRow, boolean wheelOnRight) {
     this.turn = turn;
     wide = (turn & 1) != 0;
     deckRow = physicalRow != wide;
     // A left turn brings the physical bottom (controls) rightward and physical left (wheel) down.
     screenFirst = turn <= 1;
-    wheelFirst = physicalRow ? turn == 0 || turn == 3 : screenFirst;
+    boolean physicalLeftFirst = physicalRow ? turn == 0 || turn == 3 : screenFirst;
+    // Only the two control modules exchange sides. Their sockets and the glass keep
+    // their original geometry/orientation, including in the narrow stacked fallback.
+    wheelFirst = physicalLeftFirst != wheelOnRight;
     glassWidth = wide ? glassLong : glassShort;
     glassHeight = wide ? glassShort : glassLong;
     this.wheel = wheel;
@@ -26,6 +30,11 @@ final class BetaPlayerLayout {
   }
 
   static BetaPlayerLayout measure(int width, int height, int deviceShort, int deviceLong, int turn) {
+    return measure(width, height, deviceShort, deviceLong, turn, false);
+  }
+
+  static BetaPlayerLayout measure(int width, int height, int deviceShort, int deviceLong,
+      int turn, boolean wheelOnRight) {
     int orientation = turn & 3;
     boolean wide = (orientation & 1) != 0;
     // Stable reserves absorb portrait/landscape differences in system bars and notches.
@@ -48,13 +57,13 @@ final class BetaPlayerLayout {
           if (compactWheel >= 80) {
             int compactGlass = usableW - ACTION_HEIGHT - 2 * GAP - compactWheel;
             return new BetaPlayerLayout(orientation, Math.min(MAX_GLASS_SHORT, usableH),
-                compactGlass, compactWheel, false);
+                compactGlass, compactWheel, false, wheelOnRight);
           }
         }
         int glassWidth = Math.min(Math.round(usableH * 1.7f),
             usableW - GAP - Math.max(wheel, ACTION_HEIGHT));
         return new BetaPlayerLayout(orientation, Math.min(MAX_GLASS_SHORT, usableH),
-            glassWidth, wheel, true);
+            glassWidth, wheel, true, wheelOnRight);
       }
       // Tight split-screen windows still get complete targets and a scrollable upright face.
       int innerWidth = Math.max(0, width - 2 * EDGE);
@@ -63,13 +72,13 @@ final class BetaPlayerLayout {
       boolean row = innerWidth >= MIN_DECK_WIDTH;
       int wheel = row ? Math.min(MAX_WHEEL, innerWidth - ACTION_WIDTH - GAP)
           : Math.min(MAX_WHEEL, innerWidth);
-      return new BetaPlayerLayout(0, shortGlass, shortGlass, wheel, row);
+      return new BetaPlayerLayout(0, shortGlass, shortGlass, wheel, row, wheelOnRight);
     }
     int wheel = Math.min(MAX_WHEEL, safeShort - ACTION_WIDTH - GAP);
     int shortGlass = Math.min(MAX_GLASS_SHORT, safeShort);
     int longGlass = Math.max(shortGlass, Math.min(Math.round(shortGlass * 1.7f),
         safeLong - GAP - Math.max(wheel, ACTION_HEIGHT)));
-    return new BetaPlayerLayout(orientation, shortGlass, longGlass, wheel, true);
+    return new BetaPlayerLayout(orientation, shortGlass, longGlass, wheel, true, wheelOnRight);
   }
 
   int hubSize() { return Math.min(HUB_TARGET, Math.max(0, wheel - 20)); }

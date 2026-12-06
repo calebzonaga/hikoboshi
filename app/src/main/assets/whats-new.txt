@@ -1,5 +1,7 @@
-0.2.46
+0.2.47
 
-• Hikoboshi asks for fast display refresh during interaction instead of keeping it on while idle.
-• Opening and closing the player no longer runs the dock waveform or decorative train animation at the same time as the slide. Visible effects resume afterward; playback continues.
-• Home’s app-tile CRT sweep doesn’t run behind the player. Clouds in the train scenes drift on one layer in day, night, and weather.
+• Swipe up from more of the lower Home screen in portrait to open the music player.
+• Swipe left and right in landscape to switch between Words, Home, and Apps. The old two-way arrow is gone.
+• The music player follows the drawer’s handedness setting without moving the screen. Its landscape progress bar no longer draws the touch halo.
+• Revisit first-time setup from Settings without resetting your choices.
+• A green 電 beside the battery pulses while charging, with a steady glow when motion is off.
