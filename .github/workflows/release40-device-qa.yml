@@ -33,6 +33,8 @@ jobs:
           KOTOBA_APPLICATION_ID=dev.kotoba.launcher.next bash build-apk.sh
           mkdir -p qa-evidence
           { git rev-parse "$source"; git rev-parse "$source^{tree}"; sha256sum build/direct/kotoba-next.apk; } > qa-evidence/input.txt
+      - name: Ensure synthetic audio generator is available
+        run: command -v ffmpeg >/dev/null || (sudo apt-get -qq update && sudo apt-get -qq install -y ffmpeg)
       - name: Verify backups and hidden dock visualizer on a disposable accelerated Android device
         run: bash qa/release40/run.sh
       - name: Save UI test evidence

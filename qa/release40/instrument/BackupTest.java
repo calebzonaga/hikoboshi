@@ -8,6 +8,7 @@ import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.os.ParcelFileDescriptor;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.lang.reflect.Method;
 import java.util.ArrayDeque;
@@ -34,7 +35,7 @@ public final class BackupTest extends Instrumentation {
       // Exercise the real drawer UI for navigation; inject a synthetic picker-result seam
       // only after furnishing a deliberately blocked ContentResolver stream.
       enterSettings();
-      click(n -> has(n,"Data and backups"),"Data & Backups");
+      openData();
       waitNode(n -> has(n,"Restore a local Hikoboshi backup"),"restore row");
       deliver("slow");
       long deadline=SystemClock.uptimeMillis()+7000;
@@ -42,8 +43,7 @@ public final class BackupTest extends Instrumentation {
         check(SystemClock.uptimeMillis()<deadline,"slow provider never opened"); SystemClock.sleep(100);
       }
       runOnMainSync(() -> app.onBackPressed());
-      waitNode(n -> n.isClickable() && has(n,"Data and backups"),"settings index after Back");
-      click(n -> has(n,"Data and backups"),"reenter Data & Backups");
+      openData();
       waitNode(n -> has(n,"Restore a local Hikoboshi backup"),"reentered restore row");
       ctx.getContentResolver().call(BASE,"release",null,null);
       long settle=SystemClock.uptimeMillis()+1800;
@@ -63,11 +63,38 @@ public final class BackupTest extends Instrumentation {
       check(prefs.getInt("volume",-1)==71,"cancellation changed data");
       r.putString("stream","\nPASS_EXACT_SOURCE_BACKUP_PREVIEW\n");finish(Activity.RESULT_OK,r);
     } catch(Throwable t){
-      r.putString("stream","\nFAIL: "+android.util.Log.getStackTraceString(t)+"\n");
+      String uiDump="";
+      try {
+        StringBuilder dump=new StringBuilder();
+        find(n -> { if(dump.length()<7000) dump.append(s(n.getClassName())).append(" | ").append(s(n.getText()))
+            .append(" | ").append(s(n.getContentDescription())).append(" | click=").append(n.isClickable())
+            .append(" scroll=").append(n.isScrollable()).append('\n');return false;});
+        uiDump=dump.toString();
+      } catch(Throwable ignore) {}
+      r.putString("stream","\nFAIL: "+android.util.Log.getStackTraceString(t)+"\n"+uiDump);
       finish(Activity.RESULT_CANCELED,r);
     }
   }
-  private void enterSettings(){click(n -> has(n,"Settings")||has(n,"設定"),"Home Settings");}
+  private void enterSettings(){
+    click(n -> s(n.getText()).equals("設定")||s(n.getContentDescription()).startsWith("設定"),"Home Settings");
+    waitNode(n -> n.isAccessibilityFocused() || n.isHeading() && has(n,"設定"),"Settings overview");
+  }
+  private void openData(){
+    for(int i=0;i<6;i++){
+      AccessibilityNodeInfo row=find(n -> n.isClickable() && has(n,"Data and backups"));
+      if(row!=null && row.performAction(AccessibilityNodeInfo.ACTION_CLICK))return;
+      AccessibilityNodeInfo sc=find(n -> n.isScrollable() && n.getActionList().stream()
+          .anyMatch(a -> a.getId()==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD));
+      if(sc!=null)sc.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+      if(sc==null || i>=2) {
+        try(ParcelFileDescriptor ignored=ui.executeShellCommand("input swipe 180 622 180 270 380")) {
+          SystemClock.sleep(470);
+        }catch(Exception e){throw new AssertionError(e);}
+      }
+      SystemClock.sleep(300);
+    }
+    throw new AssertionError("Missing Data & Backups after scrolling Settings");
+  }
   private void deliver(String id) {
     runOnMainSync(() -> {
       try {
