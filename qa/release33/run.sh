@@ -3,9 +3,16 @@ set -euo pipefail
 E="$PWD/qa-evidence"; export E
 S="$ANDROID_HOME"; B="$S/build-tools/35.0.0"; A="$S/platform-tools/adb"
 mkdir -p "$E"
-export PATH="$S/platform-tools:$S/emulator:$PATH"
+tools_bin="$S/cmdline-tools/latest/bin"
+if [[ ! -x "$tools_bin/sdkmanager" ]]; then
+  sdm="$(find "$S/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)"
+  test -n "$sdm"
+  tools_bin="$(dirname "$sdm")"
+fi
+export PATH="$tools_bin:$S/platform-tools:$S/emulator:$PATH"
 img='system-images;android-29;default;x86_64'
-sdkmanager --install "$img" 'build-tools;35.0.0'
+sdkmanager --install "$img" 'build-tools;35.0.0' 'platforms;android-35'
+if ! command -v ffmpeg >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; fi
 test -e /dev/kvm
 sudo chmod a+rw /dev/kvm
 echo no | avdmanager create avd -n Release33HostedQA -k "$img" --force
