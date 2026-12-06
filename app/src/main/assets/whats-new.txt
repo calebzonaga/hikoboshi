@@ -1,4 +1,3 @@
-0.2.48
+0.2.49
 
-• Dynamic appearance switches at the selected city’s morning and evening boundaries without checking the time every minute away from Home. The Home clock still updates as before.
-• The offline dictionary no longer stays open unnecessarily when you return to Apps or Settings. Reading and lookup tools still work offline.
+• After your connection drops, Home weather skips repeated connection checks until Android reports a new network. Cached readings and the usual refresh schedule stay in place.

@@ -230,6 +230,8 @@ public final class MainActivity extends Activity {
   private boolean weatherInFlight;
   private final EnumMap<HomeWeather.City, Long> weatherAttempts = new EnumMap<>(HomeWeather.City.class);
   private ConnectivityManager statusNetworkManager;
+  private ConnectivityManager.NetworkCallback statusNetworkCallback;
+  private final DefaultNetworkState<Network> weatherNetwork = new DefaultNetworkState<>();
   private final ConnectionIndicatorRefresh connectionIndicators = new ConnectionIndicatorRefresh(
       this::deviceIndicatorsCanRefresh, this::refreshDeviceIndicatorsNow,
       new ConnectionIndicatorRefresh.Queue() {
@@ -241,16 +243,24 @@ public final class MainActivity extends Activity {
           handler.removeCallbacks(action);
         }
       });
-  private final ConnectivityManager.NetworkCallback statusNetworkCallback =
-      new ConnectivityManager.NetworkCallback() {
-        @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
-          dirtyDeviceIndicators();
-        }
+  private ConnectivityManager.NetworkCallback newStatusNetworkCallback() {
+    return new ConnectivityManager.NetworkCallback() {
+      @Override public void onAvailable(Network network) {
+        // Keep the existing weather cadence. A new network may still be unvalidated.
+        if (statusNetworkCallback == this) weatherNetwork.available(network);
+      }
 
-        @Override public void onLost(Network network) {
-          dirtyDeviceIndicators();
-        }
-      };
+      @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+        if (statusNetworkCallback == this) dirtyDeviceIndicators();
+      }
+
+      @Override public void onLost(Network network) {
+        if (statusNetworkCallback != this) return;
+        weatherNetwork.lost(network);
+        dirtyDeviceIndicators();
+      }
+    };
+  }
   private HandheldBatteryDrawable notchBatteryIcon;
   private boolean deviceIndicatorsDirty = true;
   private int cachedBattery = -1, cachedWifiBars = WifiBadgeSignal.UNKNOWN;
@@ -577,7 +587,9 @@ public final class MainActivity extends Activity {
       if (statusNetworkManager == null) {
         ConnectivityManager manager = getSystemService(ConnectivityManager.class);
         if (manager != null) {
-          manager.registerDefaultNetworkCallback(statusNetworkCallback, handler);
+          ConnectivityManager.NetworkCallback callback = newStatusNetworkCallback();
+          manager.registerDefaultNetworkCallback(callback, handler);
+          statusNetworkCallback = callback;
           statusNetworkManager = manager;
         }
       }
@@ -651,9 +663,12 @@ public final class MainActivity extends Activity {
     updateAmbientMotion();
     connectionIndicators.cancel();
     ConnectivityManager manager = statusNetworkManager;
+    ConnectivityManager.NetworkCallback callback = statusNetworkCallback;
     statusNetworkManager = null;
-    if (manager != null) optionalStartup("Stop watching connection status",
-        () -> manager.unregisterNetworkCallback(statusNetworkCallback));
+    statusNetworkCallback = null;
+    weatherNetwork.reset();
+    if (manager != null && callback != null) optionalStartup("Stop watching connection status",
+        () -> manager.unregisterNetworkCallback(callback));
     handler.removeCallbacks(tick);
     handler.removeCallbacks(practiceRollover);
     handler.removeCallbacks(mediaProgress);
@@ -4814,8 +4829,14 @@ public final class MainActivity extends Activity {
     long elapsed = SystemClock.elapsedRealtime();
     Long lastAttempt = weatherAttempts.get(home);
     if (lastAttempt != null && elapsed - lastAttempt < 10 * 60_000L) return;
-    ConnectivityManager cm = getSystemService(ConnectivityManager.class);
-    if (cm == null || cm.getActiveNetwork() == null) return;
+    ConnectivityManager manager = statusNetworkManager;
+    if (manager != null) {
+      if (!weatherNetwork.canAttempt(manager::getActiveNetwork)) return;
+    } else {
+      // A failed or unavailable subscription has no reliable cached state.
+      ConnectivityManager fallback = getSystemService(ConnectivityManager.class);
+      if (fallback == null || fallback.getActiveNetwork() == null) return;
+    }
     weatherAttempts.put(home, elapsed);
     weatherInFlight = true;
     weatherIo.execute(() -> {
