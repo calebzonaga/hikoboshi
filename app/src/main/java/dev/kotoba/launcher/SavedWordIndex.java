@@ -115,7 +115,9 @@ final class SavedWordIndex {
     StringBuilder folded = new StringBuilder(normalized.length());
     for (int i = 0; i < normalized.length(); i++) {
       char c = normalized.charAt(i);
-      folded.append(c >= 'ァ' && c <= 'ヶ' ? (char) (c - 0x60) : c);
+      // Kana iteration marks come after the katakana letter range; keep voicing.
+      folded.append((c >= 'ァ' && c <= 'ヶ') || c == 'ヽ' || c == 'ヾ'
+          ? (char) (c - 0x60) : c);
     }
     return folded.toString();
   }

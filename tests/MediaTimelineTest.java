@@ -13,6 +13,20 @@ public final class MediaTimelineTest {
     eq(0, MediaTimeline.progress(300_000, 1000, 1000, -1, 16_000));
     eq(1000, MediaTimeline.progress(300_000, 299_000, 1000, 1, 16_000));
     eq(500, MediaTimeline.progress(Long.MAX_VALUE, Long.MAX_VALUE / 2 + 1, 0, 1, 0));
+    eq(true, MediaTimeline.progressCanAdvance(300_000, 0, 1_000, 1f, 0));
+    eq(true, MediaTimeline.progressCanAdvance(300_000, 300_000, 1_000, -1f, 1000));
+    eq(false, MediaTimeline.progressCanAdvance(300_000, 1000, 1_000, -1f, 0));
+    eq(false, MediaTimeline.progressCanAdvance(300_000, 150_000, 0, 1f, 500));
+    eq(false, MediaTimeline.progressCanAdvance(300_000, 150_000, 1_000, -0f, 500));
+    eq(false, MediaTimeline.progressCanAdvance(300_000, 150_000, 1_000, Float.NaN, 500));
+    eq(false, MediaTimeline.progressCanAdvance(300_000, 150_000, 1_000, Float.POSITIVE_INFINITY, 500));
+    eq(false, MediaTimeline.progressCanAdvance(300_000, -1, 1_000, 1f, 0));
+    for (int second = 0; second < 600; second++) {
+      int pinned = MediaTimeline.progress(300_000, 299_000, 500, 1f, 1_500 + second * 1000L);
+      eq(1000, pinned);
+      eq(false, MediaTimeline.progressCanAdvance(300_000, 299_000, 500, 1f, pinned));
+    }
+    eq(true, MediaTimeline.progressCanAdvance(300_000, 100_000, 602_000, 1f, 333));
     eq(201_000L, MediaTimeline.target(300_000, 670));
     eq(0L, MediaTimeline.target(300_000, -1));
     eq(300_000L, MediaTimeline.target(300_000, 1200));

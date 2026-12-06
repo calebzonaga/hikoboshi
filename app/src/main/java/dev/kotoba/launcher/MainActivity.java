@@ -8576,7 +8576,8 @@ public final class MainActivity extends Activity {
         SystemClock.elapsedRealtime());
     if (!seeking && seek.getProgress() != progress) seek.setProgress(progress);
     updateBetaTrack(progress, len);
-    if (active && screenInteractive && playing && len > 0 && state.getPosition() >= 0)
+    if (active && screenInteractive && playing && MediaTimeline.progressCanAdvance(
+        len, state.getPosition(), state.getLastPositionUpdateTime(), state.getPlaybackSpeed(), progress))
       handler.postDelayed(mediaProgress, 1000);
   }
 

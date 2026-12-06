@@ -30,6 +30,14 @@ final class MediaTimeline {
     return (int) (projected * SCALE / length);
   }
 
+  /** A stationary or pinned displayed projection cannot benefit from another timer tick. */
+  static boolean progressCanAdvance(long length, long position, long updatedAt, float speed, int progress) {
+    if (length <= 0 || position < 0 || updatedAt <= 0 || !Float.isFinite(speed)) return false;
+    if (speed > 0f) return progress < SCALE;
+    if (speed < 0f) return progress > 0;
+    return false;
+  }
+
   static long target(long length, int progress) {
     if (length <= 0 || progress <= 0) return 0;
     if (progress >= SCALE) return length;

@@ -22,6 +22,12 @@ public final class SavedWordIndexTest {
     check(grouped.get("その他").equals(List.of(words[6])), "unreadable goes to Other");
     check(grouped.get("な").equals(List.of(words[7])), "katakana reading of kanji");
     check(grouped.get("ら").isEmpty(), "empty index entries are available to disable");
+    check(SavedWordIndex.matchesSearch(word("いすゞ", "いすゞ"), "イスヾ")
+        && !SavedWordIndex.matchesSearch(word("いすゞ", "いすゞ"), "イスヽ"),
+        "voiced iteration matches between scripts without losing voicing");
+    check(SavedWordIndex.matchesSearch(word("スヽキ", "スヽキ"), "すゝき")
+        && !SavedWordIndex.matchesSearch(word("スヽキ", "スヽキ"), "すゞき"),
+        "unvoiced iteration matches between scripts without gaining voicing");
     check(SavedWordIndex.group(List.of()).values().stream().allMatch(List::isEmpty),
         "empty collection does not invent words");
     check(grouped.values().stream().mapToInt(List::size).sum() == words.length, "none dropped");

@@ -1,4 +1,4 @@
-0.2.43
+0.2.44
 
-• If Hikoboshi closes after downloading an update, it can now verify the saved file offline and show Install again.
-• The updater identifies the saved version and its release track. Android still asks before installing.
+• Saved Words search recognizes matching hiragana and katakana repeat marks without confusing voiced and unvoiced forms.
+• The media progress timer stops when the position cannot move and restarts when the player reports a moving position again.
