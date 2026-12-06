@@ -7828,55 +7828,23 @@ public final class MainActivity extends Activity {
 
   private void vocabPage(List<Lexicon.Word> allWords, List<Lexicon.Word> words, Set<String> stars) {
     String jump = pendingSavedWordJump;
-    heading("ことば", "", "Words");
-    TextView toolsHeading = glossText("学習ツール", "がくしゅうつーる", "Study tools", 14, accent);
-    toolsHeading.setAccessibilityHeading(true);
-    toolsHeading.setContentDescription("学習ツール · Study tools");
-    body.addView(toolsHeading, lp(-1, -2));
-    gap(body, 7);
-
-    LinearLayout tools = col();
-    tools.setBackground(menuSurface(14));
-    tools.setPadding(dp(9), dp(8), dp(9), dp(8));
-    LinearLayout toolsTop = kotobaPairRow(), toolsBottom = kotobaPairRow();
-    TextView dictionary = kotobaControl("辞書", "じしょ", "Look up Japanese words offline",
-        () -> openWordTool("dictionary"));
-    TextView reader = kotobaControl("文章を読む", "ぶんしょうをよむ",
-        "Type or paste text into the offline Reader", () -> openWordTool("reader"));
-    TextView quick = kotobaControl("1分復習", "いっぷんふくしゅう",
-        "Review up to five starred words", () -> {});
-    quick.setOnClickListener(v -> {
-      List<Lexicon.Word> review = SavedWordIndex.starredWords(allWords, stars);
-      if (review.isEmpty()) {
-        sound("open");
-        showConsole(dialogBuilder().returnFocusTo(quick)
-            .setMessage("保存した言葉の☆を押すと、ここで復習できます。\n\nStar a saved word to practice it here.")
-            .setPositiveButton("閉じる", null), "1分復習 · Quick review");
-      } else openQuickReview(quick, review);
-    });
-    TextView export = kotobaControl("アンキへ書き出す", "アンキへかきだす",
-        "Export all saved words to Anki or TSV, regardless of the visible filter", this::exportWords);
-    // Keep the grid caption short; Examine and the sheet still identify Anki and TSV.
-    export.setText(show("書き出す", "かきだす"));
-    export.setEnabled(!allWords.isEmpty());
-    addKotobaPair(toolsTop, dictionary, reader);
-    addKotobaPair(toolsBottom, quick, export);
-    tools.addView(toolsTop, lp(-1, -2));
-    gap(tools, 6);
-    tools.addView(toolsBottom, lp(-1, -2));
-    body.addView(tools, lp(-1, -2));
-    gap(body, 15);
-
     LinearLayout titleRow = row();
     titleRow.setGravity(Gravity.CENTER_VERTICAL);
-    LinearLayout collection = explainLabel(label("保存した言葉", "ほぞんしたことば", 22),
+    LinearLayout collection = explainLabel(label("保存した言葉", "ほぞんしたことば", 22, "Saved words"),
         "保存した言葉", "ほぞんしたことば", "Saved words");
     collection.setAccessibilityHeading(true);
     titleRow.addView(collection, new LinearLayout.LayoutParams(0, -2, 1f));
-    String totalMeaning = allWords.size() == 1 ? "1 saved word" : allWords.size() + " saved words";
-    TextView total = glossText(allWords.size() + "語", allWords.size() + "ご", totalMeaning, 14, accent);
-    total.setContentDescription(totalMeaning);
-    titleRow.addView(total, lp(-2, -2));
+    gap(titleRow, 8);
+    TextView reader = miniButton("文章", "ぶんしょう", "文章 · Read or paste text",
+        () -> openWordTool("reader"));
+    reader.setBackground(controlSurface(utilityPlate(false)));
+    titleRow.addView(reader, lp(64, 48));
+    gap(titleRow, 5);
+    TextView tools = miniButton("ツール", "", "ツール · Study tools", null);
+    tools.setBackground(controlSurface(utilityPlate(false)));
+    tools.setOnClickListener(v -> performWithFeedback("open",
+        () -> showKotobaTools(tools, allWords, stars)));
+    titleRow.addView(tools, lp(64, 48));
     body.addView(titleRow, lp(-1, -2));
     gap(body, 8);
     if (allWords.isEmpty()) {
@@ -7890,7 +7858,17 @@ public final class MainActivity extends Activity {
     LinearLayout filters = kotobaPairRow();
     TextView all = wordReviewFilter("すべて", "", "Show all saved words", false);
     TextView starred = wordReviewFilter("復習", "ふくしゅう", "Show saved words starred for review", true);
-    addKotobaPair(filters, all, starred);
+    filters.addView(all, new LinearLayout.LayoutParams(0, -2, 1f));
+    gap(filters, 6);
+    filters.addView(starred, new LinearLayout.LayoutParams(0, -2, 1f));
+    TextView order = null;
+    if (!words.isEmpty()) {
+      gap(filters, 6);
+      order = miniButton("かな順", "かなじゅん", "かな順 · Change saved-word sort order", null);
+      order.setBackground(controlSurface(utilityPlate(false)));
+      order.setMinimumHeight(dp(48));
+      filters.addView(order, lp(76, -2));
+    }
     body.addView(filters, lp(-1, -2));
     // Only the first display needs to reconcile counts with storage. The row callback refreshes
     // the visible tab label using the single changed value, without rebuilding or moving the list.
@@ -7912,7 +7890,14 @@ public final class MainActivity extends Activity {
 
     LinearLayout searchRow = row();
     searchRow.setGravity(Gravity.CENTER_VERTICAL);
+    GradientDrawable searchIdle = surface(false, 8);
+    GradientDrawable searchFocused = surface(false, 8);
+    searchFocused.setStroke(dp(2), accent);
+    searchRow.setBackground(searchIdle);
     EditText find = input("保存語を検索");
+    find.setBackground(null);
+    find.setOnFocusChangeListener((view, focused) ->
+        searchRow.setBackground(focused ? searchFocused : searchIdle));
     find.setTag(SAVED_WORD_SEARCH_FIELD);
     find.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
     find.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
@@ -7929,21 +7914,49 @@ public final class MainActivity extends Activity {
     gap(searchRow, 6);
     TextView clear = kotobaControl("×", "", "Clear saved-word search", () -> find.setText(""));
     clear.setContentDescription("検索を消去 · Clear saved-word search");
+    clear.setBackground(controlSurface(utilityPlate(false)));
     searchRow.addView(clear, lp(48, 48));
     body.addView(searchRow, lp(-1, -2));
-    gap(body, 6);
-
-    LinearLayout resultBar = row();
-    resultBar.setGravity(Gravity.CENTER_VERTICAL);
     TextView count = text("", 13, muted);
     count.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-    resultBar.addView(count, new LinearLayout.LayoutParams(0, -2, 1f));
-    TextView order = kotobaControl("かな順", "かなじゅん", "Change saved-word sort order", () -> {});
-    order.setPadding(dp(10), dp(5), dp(10), dp(5));
-    resultBar.addView(order, lp(-2, -2));
-    body.addView(resultBar, lp(-1, -2));
-    gap(body, 4);
+    body.addView(count, lp(-1, -2));
+    gap(body, 6);
     bindSavedWordSearch(find, clear, count, order, words, stars, onStarChanged, jump);
+  }
+
+  private void showKotobaTools(View opener, List<Lexicon.Word> words, Set<String> stars) {
+    String[] titles = {"辞書", "1分復習", "書き出す"};
+    String[] readings = {"じしょ", "いっぷんふくしゅう", "かきだす"};
+    String[] english = {"Dictionary", "One-minute review", "Export to Anki or TSV"};
+    int count = words.isEmpty() ? 2 : 3;
+    CharSequence[] options = new CharSequence[count];
+    for (int i = 0; i < count; i++) {
+      String title = titles[i], reading = readings[i];
+      if (englishGuides()) options[i] = title + " · " + english[i];
+      else if (ruby() && !known(title + "|" + reading)) {
+        SpannableString caption = new SpannableString(title);
+        caption.setSpan(new RubySpan(reading, muted), 0, caption.length(),
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        options[i] = caption;
+      } else options[i] = show(title, reading);
+    }
+    showConsole(dialogBuilder().returnFocusTo(opener)
+        .setItems(options, (dialog, index) -> {
+          if (index == 0) openWordTool("dictionary");
+          else if (index == 1) {
+            List<Lexicon.Word> review = SavedWordIndex.starredWords(words, stars);
+            if (review.isEmpty()) {
+              showConsole(dialogBuilder().returnFocusTo(opener)
+                  .setMessage("保存した言葉の☆を押すと、ここで復習できます。\n\nStar a saved word to practice it here.")
+                  .setPositiveButton("閉じる", null), "1分復習 · Quick review");
+            } else openQuickReview(opener, review);
+          } else if (index == 2) exportWords();
+        })
+        .inspectListItems((item, i) -> {
+          item.setContentDescription(titles[i] + " · " + english[i]);
+          inspectSetting(item, titles[i], readings[i], english[i]);
+        })
+        .setNegativeButton("閉じる", null), "学習ツール · Study tools");
   }
 
   private TextView kotobaControl(String title, String reading, String meaning, Runnable tap) {
@@ -7974,12 +7987,6 @@ public final class MainActivity extends Activity {
     pair.setGravity(Gravity.CENTER_VERTICAL);
     pair.setBaselineAligned(false);
     return pair;
-  }
-
-  private void addKotobaPair(LinearLayout row, View left, View right) {
-    row.addView(left, new LinearLayout.LayoutParams(0, -2, 1f));
-    gap(row, 7);
-    row.addView(right, new LinearLayout.LayoutParams(0, -2, 1f));
   }
 
   private void kotobaEmpty(LinearLayout parent, String title, String reading, String meaning,
@@ -8016,8 +8023,7 @@ public final class MainActivity extends Activity {
         if (body != owner || !page.equals("vocab")) return;
         boolean newest = savedWordsNewestFirst;
         String query = SavedWordIndex.foldSearch(field.getText().toString());
-        clear.setEnabled(field.length() != 0);
-        clear.setAlpha(clear.isEnabled() ? 1f : .48f);
+        updateSavedWordClear(clear, field.length());
         if (query.equals(previous) && newest == previousNewest) return;
         previous = query;
         previousNewest = newest;
@@ -8043,6 +8049,7 @@ public final class MainActivity extends Activity {
         String countLabel = matches + "語" + (query.isEmpty() ? "" : " 一致");
         String countMeaning = query.isEmpty() ? matches + (matches == 1 ? " word shown" : " words shown")
             : matches + (matches == 1 ? " matching word" : " matching words");
+        count.setVisibility(query.isEmpty() ? View.GONE : View.VISIBLE);
         count.setText(countLabel);
         count.setContentDescription(countMeaning);
         inspectSetting(count, countLabel, matches + "ご" + (query.isEmpty() ? "" : " いっち"), countMeaning);
@@ -8070,7 +8077,7 @@ public final class MainActivity extends Activity {
       String reading = savedWordsNewestFirst ? "あたらしいじゅん" : "かなじゅん";
       String meaning = savedWordsNewestFirst ? "Newest saved first. Tap for kana order."
           : "Kana order. Tap for newest saved first.";
-      order.setText(show(title, reading) + "  ⇅");
+      order.setText(show(title, reading) + " ⇅");
       order.setContentDescription(title + " · " + meaning);
       inspectSetting(order, title, reading, meaning);
     };
@@ -8098,8 +8105,7 @@ public final class MainActivity extends Activity {
       @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
       @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
         savedWordsQuery = text.toString();
-        clear.setEnabled(text.length() != 0);
-        clear.setAlpha(clear.isEnabled() ? 1f : .48f);
+        updateSavedWordClear(clear, text.length());
         handler.removeCallbacks(update);
         handler.postDelayed(update, 150L);
       }
@@ -8107,6 +8113,11 @@ public final class MainActivity extends Activity {
     });
     updateOrder.run();
     update.run();
+  }
+
+  private void updateSavedWordClear(TextView clear, int length) {
+    clear.setEnabled(length != 0);
+    clear.setVisibility(length == 0 ? View.INVISIBLE : View.VISIBLE);
   }
 
   private TextView wordReviewFilter(String title, String reading, String meaning, boolean starred) {
@@ -8127,7 +8138,7 @@ public final class MainActivity extends Activity {
             Math.min(Math.max(0, selectionEnd), nextField.length()));
     });
     filter.setSelected(checked);
-    filter.setBackground(controlSurface(checked ? selectedPlate() : utilityPlate(true)));
+    filter.setBackground(controlSurface(checked ? selectedPlate() : utilityPlate(false)));
     return filter;
   }
 
