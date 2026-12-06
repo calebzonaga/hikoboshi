@@ -3,9 +3,9 @@ package dev.kotoba.launcher;
 import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteException;
 import android.os.CancellationSignal;
 import java.io.*;
-import java.text.Normalizer;
 import java.util.*;
 
 final class OfflineDictionary implements Closeable {
@@ -23,6 +23,7 @@ final class OfflineDictionary implements Closeable {
   private final Context context;
   private SQLiteDatabase db;
   private DailyWordIndex dailyIndex;
+  private boolean spellingVocabularyOpen;
 
   OfflineDictionary(Context context) {
     this.context = context.getApplicationContext();
@@ -54,13 +55,7 @@ final class OfflineDictionary implements Closeable {
   }
 
   static String normalize(String text) {
-    String input = Normalizer.normalize(text.trim(), Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
-    StringBuilder out = new StringBuilder(input.length());
-    for (int i = 0; i < input.length(); i++) {
-      char ch = input.charAt(i);
-      out.append(ch >= 'ァ' && ch <= 'ヶ' ? (char) (ch - 0x60) : ch);
-    }
-    return out.toString();
+    return DictionarySpelling.normalize(text);
   }
 
   synchronized List<Lexicon.Word> search(String raw, CancellationSignal signal) throws IOException {
@@ -103,6 +98,63 @@ final class OfflineDictionary implements Closeable {
     }
     signal.throwIfCanceled();
     return new ArrayList<>(items.values());
+  }
+
+  static final class SearchResult {
+    final List<Lexicon.Word> words;
+    final List<String> suggestions;
+
+    SearchResult(List<Lexicon.Word> words, List<String> suggestions) {
+      this.words = words;
+      this.suggestions = suggestions;
+    }
+  }
+
+  /** Run ordinary ranked search unchanged. Guess spellings only when it returns nothing. */
+  synchronized SearchResult searchWithSuggestions(String raw, CancellationSignal signal)
+      throws IOException {
+    List<Lexicon.Word> words = search(raw, signal);
+    if (!words.isEmpty()) return new SearchResult(words, Collections.emptyList());
+    String query = normalize(raw).trim();
+    if (!DictionarySpelling.shouldCheck(true, query))
+      return new SearchResult(words, Collections.emptyList());
+    signal.throwIfCanceled();
+    try {
+      return new SearchResult(words, suggestSpellings(query, signal));
+    } catch (SQLiteException optionalIndexUnavailable) {
+      // Missing optional vocabulary support must not mark a healthy dictionary as unavailable.
+      signal.throwIfCanceled();
+      return new SearchResult(words, Collections.emptyList());
+    }
+  }
+
+  private List<String> suggestSpellings(String query, CancellationSignal signal) throws IOException {
+    Map<String, Integer> edits = DictionarySpelling.candidates(query, signal::throwIfCanceled);
+    boolean english = DictionarySpelling.script(query) == DictionarySpelling.Script.ENGLISH;
+    SQLiteDatabase sql = database();
+    if (english && !spellingVocabularyOpen) {
+      // fts4aux seeks whole terms in the existing FTS index, without creating a second lexicon.
+      // The temp table belongs to the same read-only-main, single-connection database.
+      sql.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS temp.spelling_terms USING fts4aux(main,english)");
+      spellingVocabularyOpen = true;
+    }
+    List<DictionarySpelling.Hit> matches = new ArrayList<>();
+    String[] keys = edits.keySet().toArray(new String[0]);
+    for (int start = 0; start < keys.length; start += DictionarySpelling.BATCH) {
+      signal.throwIfCanceled();
+      int end = Math.min(keys.length, start + DictionarySpelling.BATCH);
+      String[] args = Arrays.copyOfRange(keys, start, end);
+      String bounds = "(" + String.join(",", Collections.nCopies(args.length, "?")) + ")";
+      String sqlQuery = english
+          ? "SELECT term,0,documents FROM temp.spelling_terms WHERE term IN " + bounds + " AND col='*'"
+          : "SELECT key,max(priority),count(*) FROM lookup WHERE key IN " + bounds + " GROUP BY key";
+      try (Cursor cursor = sql.rawQuery(sqlQuery, args, signal)) {
+        while (cursor.moveToNext())
+          matches.add(new DictionarySpelling.Hit(cursor.getString(0), cursor.getInt(1), cursor.getInt(2)));
+      }
+    }
+    signal.throwIfCanceled();
+    return DictionarySpelling.rank(edits, matches);
   }
 
   /** Reader lookup must not accidentally define a longer word that merely shares a prefix. */
@@ -157,5 +209,6 @@ final class OfflineDictionary implements Closeable {
       db.close();
       db = null;
     }
+    spellingVocabularyOpen = false;
   }
 }
