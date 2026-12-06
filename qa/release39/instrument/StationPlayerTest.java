@@ -176,7 +176,7 @@ public final class StationPlayerTest extends Instrumentation {
         return n -> desc(n).equals("彦星駅 · Hikoboshi Station") || label(n).equals("彦星駅");
     }
     private static Predicate<AccessibilityNodeInfo> button(String jp, String en) {
-        return n -> n.isClickable() && (label(n).contains(jp) || desc(n).contains(en));
+        return n -> n.isClickable() && (label(n).contains(jp) || desc(n).contains(jp) || desc(n).contains(en));
     }
     private static Rect rect(AccessibilityNodeInfo n) { Rect r = new Rect(); n.getBoundsInScreen(r); return r; }
     private static String text(CharSequence s) { return s == null ? "" : s.toString(); }
