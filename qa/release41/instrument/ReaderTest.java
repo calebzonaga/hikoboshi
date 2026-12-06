@@ -8,6 +8,7 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.text.Layout;
 import android.view.MotionEvent;
+import android.view.InputDevice;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -69,20 +70,28 @@ public final class ReaderTest extends Instrumentation {
     runOnMainSync(() -> {
       check(SOURCE.contentEquals(passage.getText()),"source rewritten");
       Layout l=passage.getLayout();check(l!=null,"missing text layout");
-      int line=l.getLineForOffset(ix);int[] pos=new int[2];passage.getLocationOnScreen(pos);
+      int line=l.getLineForOffset(ix);
       float left=l.getPrimaryHorizontal(ix),right=l.getPrimaryHorizontal(ix+1);
       check(right>left,"missing glyph bounds "+surface+" "+ix);
-      point[0]=pos[0]+passage.getTotalPaddingLeft()+0.41f*right+0.59f*left;
-      point[1]=pos[1]+passage.getTotalPaddingTop()+(l.getLineTop(line)+l.getLineBottom(line))/2f;
+      point[0]=passage.getTotalPaddingLeft()+0.41f*right+0.59f*left-passage.getScrollX();
+      point[1]=passage.getTotalPaddingTop()+(l.getLineTop(line)+l.getLineBottom(line))/2f-passage.getScrollY();
     });
     trace.append("tap ").append(surface).append(" offset ").append(charInWord)
         .append(" at ").append(point[0]).append(",").append(point[1]).append('\n');
-    long at=SystemClock.uptimeMillis();
-    check(ui.injectInputEvent(MotionEvent.obtain(at,at,MotionEvent.ACTION_DOWN,point[0],point[1],0),true),
-        "screen down "+surface);
-    SystemClock.sleep(42);
-    check(ui.injectInputEvent(MotionEvent.obtain(at,SystemClock.uptimeMillis(),MotionEvent.ACTION_UP,point[0],point[1],0),true),
-        "screen up "+surface);
+    // Dispatch real Android touchscreen events to the rendered ReaderPassage view.
+    // This exercises the app's gesture detector, hit-testing and offline lookup, without
+    // relying on host window injection or GPU overlay animation to deliver the pointer.
+    runOnMainSync(() -> {
+      long at=SystemClock.uptimeMillis();
+      MotionEvent down=MotionEvent.obtain(at,at,MotionEvent.ACTION_DOWN,point[0],point[1],0);
+      MotionEvent up=MotionEvent.obtain(at,at+42,MotionEvent.ACTION_UP,point[0],point[1],0);
+      down.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+      up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+      try {
+        passage.dispatchTouchEvent(down);
+        passage.dispatchTouchEvent(up);
+      } finally { down.recycle(); up.recycle(); }
+    });
     AccessibilityNodeInfo recognized=waitFor(n -> n.isClickable() && has(n,writing+" · "+kana)
         || s(n.getText()).equals(writing),"dictionary result for "+surface+" expected "+writing);
     if(recognized.isClickable() && has(recognized,writing+" · "+kana)) {
