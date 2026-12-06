@@ -1,5 +1,6 @@
-0.2.33
-• Try Now Playing (Beta) in Settings → Playback. It’s off by default. The dock opens into a click-wheel player that can control another app’s media session or play MP3s you select.
-• The optional live waveform reacts to compatible external playback after you grant Android’s capture permission. The ordinary progress bar is still available.
-• Home and the app drawer make better use of landscape space, while keeping controls clear of the camera and navigation areas.
-• Yomu adds a library for Japanese EPUBs and a built-in short story. Memo shows timestamped private posts, with quick delete and a choice of sort order.
+0.2.34
+• Tap the Home media dock to return to the playing app. Swipe up from the artwork or title to open the opt-in Now Playing player. The player slides in from the bottom and can close with its header button, a downward header swipe, or Back.
+• Now Playing has one center Play/Pause button, transport and menu controls on the wheel, larger artwork in a fixed-size screen, and wheel sounds and haptics that respect your settings. Waveform capture starts after Android approval on supported sources; unsupported sources keep an ordinary progress bar.
+• Home favorites snap to fixed grid cells. Landscape Apps offers an optional horizontal selector, Home shortcut screens make better use of wide layouts, and portrait Apps and Kotoba share the landscape color accents and icons.
+• Jisho has a dictionary-desk design. 16-bit shapes have clearer stepped edges. Train selection closes the station immediately, and the optional Practice Flame sits beside the Home battery.
+• App Updates keeps Stable as the default, with an opt-in Beta track. Repeated position updates and app drawer selection now skip redundant UI work.

@@ -45,6 +45,20 @@ final class StatusIndicatorPlacementTest {
     p = place(20, 15, 0, 15, true, 0, 0);
     check(p.wifiWidth == 0 && p.batteryWidth == 0 && p.reserveTop == 0,
         "Fully inset window hides zero-width gauges without reserving space");
-    System.out.println("Status indicator placement tests passed (11 cases)");
+    StatusIndicatorPlacement.Placement withFlame = StatusIndicatorPlacement.place(
+        392, 0, 26, 0, false, 0, 0, List.of(centered), 56, 108, 18, 10, 8, 78, 17);
+    int flame = StatusIndicatorPlacement.companionWidth(withFlame.batteryWidth, 40, 2);
+    check(flame == 40 && withFlame.batteryWidth - flame - 2 == 66,
+        "Practice flame keeps the battery full-width in its notch flank");
+    check(withFlame.batteryX == centered.right + 10
+        && withFlame.batteryX + withFlame.batteryWidth <= 392,
+        "Practice flame and battery share the same safe flank");
+    check(StatusIndicatorPlacement.companionWidth(38, 40, 2) == 18,
+        "Narrow companion retains at least half for the battery");
+    check(StatusIndicatorPlacement.companionWidth(2, 40, 2) == 0,
+        "No companion squeezed into a zero-width battery");
+    check(StatusIndicatorPlacement.companionWidth(66, 0, 0) == 0,
+        "Toggle off leaves the former battery and inset unchanged");
+    System.out.println("Status indicator placement and practice flame companion tests passed");
   }
 }

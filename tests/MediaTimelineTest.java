@@ -27,10 +27,30 @@ public final class MediaTimelineTest {
     eq(Long.MAX_VALUE, MediaTimeline.relativeTarget(Long.MAX_VALUE, Long.MAX_VALUE - 5,
         0, 0f, 0, Long.MAX_VALUE));
     eq(0L, MediaTimeline.relativeTarget(Long.MAX_VALUE, Long.MAX_VALUE, 0, 0f, 0, Long.MIN_VALUE));
+    positionUpdateBurst();
     eq("Song", MediaTimeline.firstLabel(" Song ", "Other"));
     eq("Episode", MediaTimeline.firstLabel(" ", " Episode "));
     eq("", MediaTimeline.firstLabel(null, "  "));
     System.out.println("Media timeline bounds, unknown position, clock skew and labels passed.");
+  }
+
+  private static void positionUpdateBurst() {
+    int pausedRefreshes = 0, duplicatePlayingRefreshes = 0;
+    for (int i = 1; i <= 1_000; i++) {
+      if (MediaTimeline.positionChanged(60_000, 1_000, 0f, 60_000, 1_000 + i, 0f, false))
+        pausedRefreshes++;
+      if (MediaTimeline.positionChanged(60_000, 1_000, 1f, 60_000, 1_000, 1f, true))
+        duplicatePlayingRefreshes++;
+    }
+    eq(0, pausedRefreshes);
+    eq(0, duplicatePlayingRefreshes);
+    eq(true, MediaTimeline.positionChanged(60_000, 1_000, 0f, 61_000, 2_000, 0f, false));
+    eq(true, MediaTimeline.positionChanged(60_000, 1_000, 1f, 60_000, 1_001, 1f, true));
+    eq(true, MediaTimeline.positionChanged(60_000, 1_000, 1f, 60_000, 1_000, 2f, true));
+    eq(true, MediaTimeline.positionChanged(60_000, 1_000, 0f, 60_000, 2_000, -1f, true));
+    eq(true, MediaTimeline.positionChanged(-1, 1_000, 1f, 0, 1_000, 1f, true));
+    eq(false, MediaTimeline.positionChanged(60_000, 0, 1f, 60_000, 1_000, Float.NaN, true));
+    eq(false, MediaTimeline.positionChanged(-1, 1_000, 1f, -1, 2_000, -1f, true));
   }
 
   private static void eq(Object expected, Object actual) {

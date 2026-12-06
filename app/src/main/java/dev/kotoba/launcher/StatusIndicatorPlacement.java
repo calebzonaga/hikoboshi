@@ -67,6 +67,11 @@ final class StatusIndicatorPlacement {
         y, height, Math.max(topInset, y + height));
   }
 
+  /** Leaves at least half the shared space for the battery when the window is narrow. */
+  static int companionWidth(int reserved, int requested, int gap) {
+    return Math.min(Math.max(0, requested), Math.max(0, reserved - Math.max(0, gap)) / 2);
+  }
+
   private static boolean intersects(List<Opening> openings, int left, int right) {
     for (Opening camera : openings) if (left < camera.right && right > camera.left) return true;
     return false;

@@ -26,6 +26,10 @@ javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
   app/src/main/java/dev/kotoba/launcher/JishoDesk.java tests/JishoDeskTest.java
 java -cp "$OUT" dev.kotoba.launcher.JishoDeskTest
 
+javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
+  app/src/main/java/dev/kotoba/launcher/AppRailSelection.java tests/AppRailSelectionTest.java
+java -cp "$OUT" dev.kotoba.launcher.AppRailSelectionTest
+
 # Exercise real private-cache files with a fake archive parser on the host.
 javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
   app/src/main/java/dev/kotoba/launcher/UpdateCache.java tests/UpdateCacheTest.java

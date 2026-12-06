@@ -6,6 +6,19 @@ final class MediaTimeline {
 
   private MediaTimeline() {}
 
+  /** A repeated session report need not restart the progress refresh. */
+  static boolean positionChanged(long previousPosition, long previousUpdate, float previousSpeed,
+      long position, long update, float speed, boolean projectsPosition) {
+    if (previousPosition != position) return true;
+    // Paused, buffering or unknown positions never project against the clock.
+    if (!projectsPosition || position < 0) return false;
+    // Unknown clock origins and zero/nonfinite rates always render the reported position.
+    boolean projectedBefore = previousUpdate > 0 && Float.isFinite(previousSpeed) && previousSpeed != 0f;
+    boolean projectedNow = update > 0 && Float.isFinite(speed) && speed != 0f;
+    return projectedBefore != projectedNow
+        || (projectedNow && (previousUpdate != update || previousSpeed != speed));
+  }
+
   static int progress(long length, long elapsed, long updatedAt, float speed, long now) {
     // -1 is PlaybackState's POSITION_UNKNOWN, not a track that starts at the clock origin.
     if (length <= 0 || elapsed < 0) return 0;

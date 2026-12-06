@@ -1265,13 +1265,31 @@ public final class MainActivity extends Activity {
           openings.add(new StatusIndicatorPlacement.Opening(rect.left, rect.right));
     }
     DisplayCutout camera = physical != null ? physical : cutout;
+    int flameGap = practiceFlame == null ? 0 : dp(2);
+    int preferredFlameWidth = practiceFlame == null ? 0 : dp(40);
     StatusIndicatorPlacement.Placement placement = StatusIndicatorPlacement.place(width, left, top, right,
         landscape, camera == null ? 0 : camera.getSafeInsetLeft(),
         camera == null ? 0 : camera.getSafeInsetRight(), openings,
-        dp(56), dp(66), dp(18), dp(10), dp(8), dp(78), dp(17));
+        dp(56), dp(66) + flameGap + preferredFlameWidth, dp(18), dp(10), dp(8), dp(78), dp(17));
     placeNotchIndicator(notchWifi, placement.wifiWidth, placement.height, placement.wifiX, placement.y);
-    placeNotchIndicator(notchBattery, placement.batteryWidth, placement.height,
-        placement.batteryX, placement.y);
+    int flameWidth = StatusIndicatorPlacement.companionWidth(
+        placement.batteryWidth, preferredFlameWidth, flameGap);
+    int separator = flameWidth > 0 ? flameGap : 0;
+    int batteryWidth = placement.batteryWidth - flameWidth - separator;
+    placeNotchIndicator(notchBattery, batteryWidth, placement.height, placement.batteryX, placement.y);
+    if (practiceFlame != null) {
+      int flameX = placement.batteryX + batteryWidth + separator;
+      placeNotchIndicator(practiceFlame, flameWidth, placement.height, flameX, placement.y);
+      if (practiceFlame.getParent() instanceof FrameLayout) {
+        FrameLayout surface = (FrameLayout) practiceFlame.getParent();
+        // Enlarge only the tap area, not the reserved status strip or clock layout.
+        int bottom = Math.min(surface.getHeight(), placement.y + dp(48));
+        if (flameWidth > 0 && bottom > placement.y) {
+          surface.setTouchDelegate(new android.view.TouchDelegate(
+              new Rect(flameX, placement.y, flameX + flameWidth, bottom), practiceFlame));
+        } else surface.setTouchDelegate(null);
+      }
+    }
     return placement.reserveTop;
   }
 
@@ -2141,6 +2159,16 @@ public final class MainActivity extends Activity {
       notchBattery.setCompoundDrawablesRelativeWithIntrinsicBounds(notchBatteryIcon, null, null, null);
       surface.addView(notchWifi, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
       surface.addView(notchBattery, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
+      if (page.equals("home") && flag(PracticeFlame.SHOW_PREF, false)) {
+        TextView flame = practiceFlame = fitText("火", 14, 11, 1, muted);
+        flame.setGravity(Gravity.CENTER);
+        press(flame, () -> markPracticeToday(flame), "", null, null, null);
+        inspectSetting(flame, "火", "ひ",
+            "Practice flame. Tap to mark today's practice until midnight in your Home city,"
+                + " or your device timezone if you haven't selected a city.");
+        surface.addView(flame, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
+        flame.setVisibility(View.GONE);
+      }
       windowContent = surface;
     }
     attachInsets(root, dock);
@@ -2596,17 +2624,7 @@ public final class MainActivity extends Activity {
     setExamine(marker, v -> { sound("open"); dayPartHelp.run(); return true; });
     dateGroup.addView(dateDetails, lp(-1, compact ? 26 : 29));
     calendar.addView(dateGroup, new LinearLayout.LayoutParams(0, -1, 1));
-    if (flag(PracticeFlame.SHOW_PREF, false)) {
-      // Replace the existing inter-column gutter, sharing the width cost instead
-      // of shrinking the digital clock by an entire touch target.
-      TextView flame = practiceFlame = fitText("火", 16, 12, 1, muted);
-      flame.setGravity(Gravity.CENTER);
-      press(flame, () -> markPracticeToday(flame), "", null, null, null);
-      inspectSetting(flame, "火", "ひ",
-          "Practice flame. Tap to mark today if you practiced. It stays lit until midnight in your Home city,"
-              + " or your device timezone if you have not selected a city.");
-      calendar.addView(flame, lp(48, 48));
-    } else gap(calendar, 10);
+    gap(calendar, 10);
 
     LinearLayout clockGroup = col();
     clock = new SegmentClockView(this);
@@ -6555,6 +6573,7 @@ public final class MainActivity extends Activity {
     }
 
     void showApp(int offset) {
+      if (center != null && current == offset) return;
       int bucket = HorizontalDrawerSelection.section(drawerApps, offset);
       if (bucket < 0) return;
       current = offset;
@@ -7122,6 +7141,8 @@ public final class MainActivity extends Activity {
   private final class KanaRail extends LinearLayout {
     final Map<String, TextView> letters = new LinkedHashMap<>();
     final boolean words;
+    private final AppRailSelection<TextView> appSelection;
+    private Drawable appSelectionPlate;
     String selected = "", dragKey = "", holdKey = "";
     int requestedScrollY = -1;
     boolean dragging, moved, held;
@@ -7135,6 +7156,7 @@ public final class MainActivity extends Activity {
     KanaRail(boolean words) {
       super(MainActivity.this);
       this.words = words;
+      appSelection = words ? null : new AppRailSelection<>(this::paintAppSelection);
       hold = () -> {
         TextView anchor = letters.get(holdKey);
         if (dragging && !moved && anchor != null && isAttachedToWindow()) {
@@ -7151,6 +7173,10 @@ public final class MainActivity extends Activity {
       hidePreview();
       removeAllViews();
       letters.clear();
+      if (appSelection != null) {
+        appSelection.clearDetached();
+        appSelectionPlate = null;
+      }
       selected = "";
       requestedScrollY = -1;
       boolean festival = !words && festivalLandscapeDrawer(getResources().getConfiguration());
@@ -7164,6 +7190,7 @@ public final class MainActivity extends Activity {
         label.setSingleLine();
         label.setEnabled(available);
         label.setTag(key);
+        if (appSelection != null) label.setTextColor(inactiveAppRailInk(label));
         label.setContentDescription(key.equals("★") ? "★ システム · System apps index" :
             key + (words ? " · Saved Words kana index" : " · Kana index"));
         label.setSoundEffectsEnabled(false);
@@ -7178,9 +7205,27 @@ public final class MainActivity extends Activity {
       if (!kanaAnchors.isEmpty()) highlight(kanaAnchors.keySet().iterator().next());
     }
 
+    private int inactiveAppRailInk(TextView label) {
+      if (!label.isEnabled()) return blend(muted, bg, .48f);
+      return "★".equals(label.getTag()) ? accent : fg;
+    }
+
+    private void paintAppSelection(TextView label, boolean current) {
+      label.setSelected(current);
+      label.setTextColor(current ? accent : inactiveAppRailInk(label));
+      if (current && appSelectionPlate == null) appSelectionPlate = selectedPlate();
+      // The previous cell is cleared before the next is selected, so this drawable has one host.
+      label.setBackground(current ? appSelectionPlate : null);
+    }
+
     void highlight(String key) {
       if (key.equals(selected)) return;
       selected = key;
+      if (appSelection != null) {
+        TextView label = letters.get(key);
+        appSelection.select(label != null && label.isEnabled() ? label : null);
+        return;
+      }
       for (Map.Entry<String, TextView> item : letters.entrySet()) {
         TextView label = item.getValue();
         boolean current = item.getKey().equals(key) && label.isEnabled();
@@ -7902,7 +7947,11 @@ public final class MainActivity extends Activity {
             prior == null ? 0 : prior.getState(), prior == null ? 0L : prior.getActions(),
             state != null, state == null ? 0 : state.getState(), state == null ? 0L : state.getActions())) {
           queueMediaDockUpdate();
-        } else if (state != null) {
+        } else if (prior != null && state != null
+            && MediaTimeline.positionChanged(
+                prior.getPosition(), prior.getLastPositionUpdateTime(), prior.getPlaybackSpeed(),
+                state.getPosition(), state.getLastPositionUpdateTime(), state.getPlaybackSpeed(),
+                playing(state))) {
           queueMediaPositionUpdate();
         }
       }
@@ -11616,7 +11665,7 @@ public final class MainActivity extends Activity {
           homeLayouts();
           gap(body, 10);
           toggle(body, "練習の火", "れんしゅうのひ",
-              "Practice flame. Show a small 火 beside the Home clock so you can mark today’s practice.",
+              "Practice flame. Show a small 火 beside the Home battery so you can mark today’s practice.",
               PracticeFlame.SHOW_PREF, false, this::render);
           gap(body, 18);
           drawerRailSettings();
