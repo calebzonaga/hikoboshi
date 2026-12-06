@@ -149,6 +149,7 @@ public final class MainActivity extends Activity {
       String action = intent.getAction();
       if (Intent.ACTION_TIME_CHANGED.equals(action) || Intent.ACTION_TIMEZONE_CHANGED.equals(action)) {
         syncPracticeFlame();
+        recheckVisibleClock();
         return;
       }
       if (Intent.ACTION_BATTERY_CHANGED.equals(action)) {
@@ -416,8 +417,15 @@ public final class MainActivity extends Activity {
   private void syncMinuteTick() {
     if (!minuteTickNeeded()) handler.removeCallbacks(tick);
     else if (!handler.hasCallbacks(tick)) {
-      handler.postDelayed(tick, MinuteTickPolicy.nextDelayMs(System.currentTimeMillis()));
+      long delay = date != null ? MinuteTickPolicy.nextDelayMs(System.currentTimeMillis())
+          : MinuteTickPolicy.nextAppearanceDelayMs(now(), lightNavigation);
+      handler.postDelayed(tick, delay);
     }
+  }
+
+  private void recheckVisibleClock() {
+    handler.removeCallbacks(tick);
+    if (minuteTickNeeded()) handler.post(tick);
   }
 
   private final BroadcastReceiver appChange =
@@ -538,7 +546,10 @@ public final class MainActivity extends Activity {
   protected void onResume() {
     super.onResume();
     handler.removeCallbacks(releaseIdleSounds);
-    if (dictionaryWarm) keepDictionaryWarmFor(30_000L);
+    // Passive surfaces retain the shorter lease scheduled on pause; lookups still
+    // renew their own lease when the user actually searches.
+    if (dictionaryWarm && DictionaryWarmLease.renewOnResume(page, expanding))
+      keepDictionaryWarmFor(30_000L);
     active = true;
     if (degraded) return;
     if (betaEnabled()) {
@@ -2276,6 +2287,8 @@ public final class MainActivity extends Activity {
     updateDeviceIndicators();
     updateClock();
     syncPracticeFlame();
+    // Render may enter/leave Home, switch city or change the appearance mode.
+    handler.removeCallbacks(tick);
     syncMinuteTick();
     if (!reuseDock) updateMedia();
     Runnable openSearchKeyboard = null;

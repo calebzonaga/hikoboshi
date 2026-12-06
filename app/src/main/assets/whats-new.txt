@@ -1,7 +1,4 @@
-0.2.47
+0.2.48
 
-• Swipe up from more of the lower Home screen in portrait to open the music player.
-• Swipe left and right in landscape to switch between Words, Home, and Apps. The old two-way arrow is gone.
-• The music player follows the drawer’s handedness setting without moving the screen. Its landscape progress bar no longer draws the touch halo.
-• Revisit first-time setup from Settings without resetting your choices.
-• A green 電 beside the battery pulses while charging, with a steady glow when motion is off.
+• Dynamic appearance switches at the selected city’s morning and evening boundaries without checking the time every minute away from Home. The Home clock still updates as before.
+• The offline dictionary no longer stays open unnecessarily when you return to Apps or Settings. Reading and lookup tools still work offline.
