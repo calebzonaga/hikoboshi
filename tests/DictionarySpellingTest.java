@@ -24,6 +24,14 @@ public final class DictionarySpellingTest {
     equal(2, edits("ひらがあ").get("ひらがな"), "kana substitution");
     equal(0, edits("こにんちは").get("こんにちは"), "kana swap");
     equal("しんかんんせん", DictionarySpelling.normalize("ｼﾝｶﾝﾝｾﾝ"), "kana width and script normalization");
+    equal("いすゞ", DictionarySpelling.normalize("イスヾ"), "voiced Katakana iteration");
+    equal("いすゝ", DictionarySpelling.normalize("イスヽ"), "unvoiced Katakana iteration");
+    equal("こゝろ", DictionarySpelling.normalize("コヽロ"), "iteration within a word");
+    equal("いすゞ", DictionarySpelling.normalize("いすゞ"), "Hiragana form unchanged");
+    for (String mark : List.of("ヽ", "ヾ", "ゝ", "ゞ"))
+      equal(mark, DictionarySpelling.normalize(mark), "Standalone symbol identity");
+    equal("コヽロ", DictionarySpelling.display("ココロ", "こゝろ"),
+        "Katakana spelling display preserves script for the mark");
     equal("dicitonary", DictionarySpelling.normalize("　Ｄｉｃｉｔｏｎａｒｙ　").trim(),
         "English width normalization with full-width spacing");
     equal("シンカンセン", DictionarySpelling.display("ｼﾝｶﾝﾝｾﾝ", "しんかんせん"),

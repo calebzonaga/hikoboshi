@@ -24,7 +24,11 @@ final class DictionarySpelling {
     StringBuilder out = new StringBuilder(input.length());
     for (int i = 0; i < input.length(); i++) {
       char c = input.charAt(i);
-      out.append(c >= 'ァ' && c <= 'ヶ' ? (char) (c - 0x60) : c);
+      // The four isolated marks each have their own dictionary entry. Fold
+      // the Katakana pair only in word context, preserving the voicing.
+      boolean wordIteration = (c == 'ヽ' || c == 'ヾ') && out.length() > 0
+          && out.charAt(out.length() - 1) >= 'ぁ' && out.charAt(out.length() - 1) <= 'ゖ';
+      out.append((c >= 'ァ' && c <= 'ヶ') || wordIteration ? (char) (c - 0x60) : c);
     }
     return out.toString();
   }
@@ -123,7 +127,9 @@ final class DictionarySpelling {
     StringBuilder converted = new StringBuilder(corrected.length());
     for (int i = 0; i < corrected.length(); i++) {
       char c = corrected.charAt(i);
-      converted.append(c >= 'ぁ' && c <= 'ゖ' ? (char) (c + 0x60) : c);
+      boolean wordIteration = (c == 'ゝ' || c == 'ゞ') && i > 0
+          && corrected.charAt(i - 1) >= 'ぁ' && corrected.charAt(i - 1) <= 'ゖ';
+      converted.append((c >= 'ぁ' && c <= 'ゖ') || wordIteration ? (char) (c + 0x60) : c);
     }
     return converted.toString();
   }

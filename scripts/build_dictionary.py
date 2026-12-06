@@ -14,7 +14,12 @@ CREATE TABLE lookup (key TEXT NOT NULL, id INTEGER NOT NULL, priority INTEGER NO
 CREATE VIRTUAL TABLE english USING fts4(gloss, tokenize=unicode61);
 """)
 def norm(text):
-    return ''.join(chr(ord(c)-96) if 'ァ'<=c<='ヶ' else c for c in unicodedata.normalize('NFKC',text).lower())
+    out = []
+    for c in unicodedata.normalize('NFKC', text).lower():
+        # Match query folding, but keep a standalone iteration mark distinct.
+        word_iteration = c in 'ヽヾ' and out and 'ぁ' <= out[-1] <= 'ゖ'
+        out.append(chr(ord(c) - 96) if 'ァ' <= c <= 'ヶ' or word_iteration else c)
+    return ''.join(out)
 for word in doc['words']:
     gloss=list(dict.fromkeys(g['text'] for s in word['sense'] for g in s['gloss'] if g.get('lang','eng')=='eng'))
     readings=word['kana']
