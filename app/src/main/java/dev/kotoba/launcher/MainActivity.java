@@ -2296,7 +2296,7 @@ public final class MainActivity extends Activity {
     if (drawerViewport != null && current != null) restoreDrawerViewport(current, body, drawerViewport);
     else if (savedSection != null && savedSection.y > 0 && current != null)
       restoreMainSectionViewport(current, savedSection);
-    else if (y > 0 && current != null) current.post(() -> {
+    else if (y > 0 && current != null && !renderingSetupReplayReturn) current.post(() -> {
       if (current == scroll) current.scrollTo(0, y);
     });
     updateDeviceIndicators();
@@ -9654,6 +9654,9 @@ public final class MainActivity extends Activity {
 
   private void showSetupReplay() {
     View opener = body == null ? null : body.findViewWithTag(REPLAY_SETUP_CONTROL);
+    int openerViewportTop = opener == null || scroll == null ? 0 : opener.getTop() - scroll.getScrollY();
+    boolean openerKeyboardFocus = opener != null && opener.isFocused();
+    boolean openerSpokenFocus = opener != null && opener.isAccessibilityFocused();
     String[] titles = {"都市を選ぶ", "日本語のレベル", "権限と連携"};
     String[] readings = {"としをえらぶ", "にほんごのれべる", "けんげんとれんけい"};
     String[] guides = {"Choose your city", "Japanese reading level", "Permissions and integrations"};
@@ -9666,13 +9669,15 @@ public final class MainActivity extends Activity {
             explainLabel(row, titles[index], readings[index], guides[index]))
         .setItems(choices, (dialog, index) -> {
           if (index == 0) showHomeCityPicker(opener, savedHomeCity(), false, null);
-          else if (index == 1) showReplayReadingPreset(opener);
+          else if (index == 1) showReplayReadingPreset(opener, openerViewportTop,
+              openerKeyboardFocus, openerSpokenFocus);
           else if (index == 2) openSettingsTopic(4);
         })
         .setNegativeButton("閉じる · Close", null), "初回設定を見直す · Review first-time setup");
   }
 
-  private void showReplayReadingPreset(View opener) {
+  private void showReplayReadingPreset(View opener, int openerViewportTop,
+      boolean openerKeyboardFocus, boolean openerSpokenFocus) {
     FirstOpenSetup.ReadingPreset[] presets = FirstOpenSetup.ReadingPreset.values();
     CharSequence[] choices = new CharSequence[presets.length + 1];
     String language = get("language", "ruby");
@@ -9691,9 +9696,51 @@ public final class MainActivity extends Activity {
           if (preset.language.equals(language) && preset.simpleGreeting == simpleGreeting) return;
           prefs.edit().putString("language", preset.language)
               .putBoolean("simpleGreeting", preset.simpleGreeting).apply();
-          render();
+          if (opener == null) {
+            render();
+            return;
+          }
+          // The old absolute offset is not meaningful when labels change height.
+          // Let the opener anchor be this render's only viewport restoration.
+          renderingSetupReplayReturn = true;
+          try { render(); }
+          finally { renderingSetupReplayReturn = false; }
+          restoreSetupReplayOpener(openerViewportTop, openerKeyboardFocus, openerSpokenFocus);
         })
         .setNegativeButton("閉じる · Close", null), "日本語のレベル · Japanese reading level");
+  }
+
+  private boolean renderingSetupReplayReturn;
+
+  private void restoreSetupReplayOpener(int top, boolean keyboardFocus, boolean spokenFocus) {
+    ScrollView viewport = scroll;
+    LinearLayout overview = body;
+    View opener = overview == null ? null : overview.findViewWithTag(REPLAY_SETUP_CONTROL);
+    if (viewport == null || opener == null || !viewport.isAttachedToWindow()) return;
+    View initialFocus = getCurrentFocus();
+    long input = searchRestoreTouch;
+    ViewTreeObserver observer = viewport.getViewTreeObserver();
+    observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+      @Override public boolean onPreDraw() {
+        if (observer.isAlive()) observer.removeOnPreDrawListener(this);
+        if (viewport != scroll || overview != body || !opener.isAttachedToWindow()
+            || !active || !hasWindowFocus() || !"settings".equals(page) || settingsTopic >= 0
+            || expanding || LauncherDialog.isShowing(MainActivity.this)
+            || searchRestoreTouch != input) return true;
+        viewport.scrollTo(0, opener.getTop() - top);
+        if (!opener.getLocalVisibleRect(new Rect())) return true;
+        if (spokenFocus && LauncherDialog.touchExploration(MainActivity.this)) {
+          if (LauncherDialog.focusedAccessibilityChild(root, new Rect()) == null)
+            opener.performAccessibilityAction(
+                android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+        } else if (keyboardFocus && !viewport.isInTouchMode() && opener.isFocusable()
+            && (getCurrentFocus() == null || getCurrentFocus() == initialFocus)) {
+          opener.requestFocus();
+          viewport.scrollTo(0, opener.getTop() - top);
+        }
+        return true;
+      }
+    });
   }
 
   private void showFirstReadingPreset() {

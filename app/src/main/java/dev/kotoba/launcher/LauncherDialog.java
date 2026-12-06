@@ -476,7 +476,7 @@ final class LauncherDialog implements DialogInterface {
     return group.getChildCount() == 0 ? null : group.getChildAt(group.getChildCount() - 1);
   }
 
-  private static boolean touchExploration(Activity activity) {
+  static boolean touchExploration(Activity activity) {
     AccessibilityManager manager = activity.getSystemService(AccessibilityManager.class);
     return manager != null && manager.isTouchExplorationEnabled();
   }
@@ -494,7 +494,7 @@ final class LauncherDialog implements DialogInterface {
     return false;
   }
 
-  private static View focusedAccessibilityChild(View view, Rect visible) {
+  static View focusedAccessibilityChild(View view, Rect visible) {
     if (!view.isShown() || !view.getLocalVisibleRect(visible)) return null;
     if (view.isAccessibilityFocused()) return view;
     if (view instanceof ViewGroup) {
