@@ -4,6 +4,11 @@ package dev.kotoba.launcher;
 final class BetaPlayerSheetMotion {
   private BetaPlayerSheetMotion() {}
 
+  /** The moving or hidden sheet does not fully occlude the dock. */
+  static boolean coversDock(boolean closing, boolean transitioning, float alpha, float translationY) {
+    return !closing && !transitioning && alpha == 1f && translationY == 0f;
+  }
+
   static float translationY(int height, float openness) {
     float value = Float.isFinite(openness) ? Math.max(0f, Math.min(1f, openness)) : 0f;
     return Math.max(0, height) * (1f - value);

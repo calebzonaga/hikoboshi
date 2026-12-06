@@ -1,3 +1,4 @@
-0.2.39
-The landscape train station keeps the animated platform beside a scrollable departures board. Rotating keeps the station open.
-The MP3 player has a compact scenery strip built into the display and quieter buttons that keep their full touch targets.
+0.2.40
+
+• Backup previews no longer pop up after you leave Data settings or choose another file.
+• The home dock stops animating its hidden mini visualizer while the full music player covers it. Music playback continues as before.

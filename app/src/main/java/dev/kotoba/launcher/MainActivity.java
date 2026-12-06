@@ -172,6 +172,7 @@ public final class MainActivity extends Activity {
         refreshVisibleDaily();
         updateMedia();
         connectionIndicators.refreshNow();
+        maybeShowBackupPreview();
       } else {
         discardWaveConsent();
         stopLiveWave();
@@ -437,9 +438,13 @@ public final class MainActivity extends Activity {
       dailyWordDay = b.getLong("dailyWordDay", Long.MIN_VALUE);
       dailyOffset = b.getInt("dailyOffset", 0);
       editing = b.getBoolean("editing");
+      awaitingRestorePicker = b.getBoolean("awaitingRestorePicker");
       String interruptedBackupSource = b.getString("backupBeforeRestoreSource");
-      if (interruptedBackupSource != null)
+      if (interruptedBackupSource != null) {
         backupBeforeRestoreSource = Uri.parse(interruptedBackupSource);
+        backupBeforeRestoreGeneration = b.getBoolean("resumePreviewAfterBackup", true)
+            ? backupPreviewGate.generation() : -1L;
+      }
       int topic = b.getInt("settingsTopic", -1);
       if (page.equals("settings") && topic >= 0 && topic < SETTING_TOPICS.length) {
         settingsTopic = topic;
@@ -585,6 +590,7 @@ public final class MainActivity extends Activity {
     updateForeground = true;
     scheduleUpdateCacheCleanup();
     scheduleAppUpdateCheck();
+    maybeShowBackupPreview();
   }
 
   @Override
@@ -699,8 +705,12 @@ public final class MainActivity extends Activity {
     out.putBoolean("editing", editing);
     out.putInt("settingsTopic", settingsTopic);
     out.putInt("settingsOverviewScroll", settingsOverviewScroll);
-    if (backupBeforeRestoreSource != null)
+    out.putBoolean("awaitingRestorePicker", awaitingRestorePicker);
+    // The system redelivers an outstanding picker result, not an IO write already dispatched.
+    if (backupBeforeRestoreSource != null) {
       out.putString("backupBeforeRestoreSource", backupBeforeRestoreSource.toString());
+      out.putBoolean("resumePreviewAfterBackup", backupPreviewGate.current(backupBeforeRestoreGeneration));
+    }
     super.onSaveInstanceState(out);
   }
 
@@ -1353,6 +1363,7 @@ public final class MainActivity extends Activity {
     if (hasFocus) {
       applySystemBars();
       scheduleReleaseNotes();
+      maybeShowBackupPreview();
     }
     syncDisplayRefresh();
   }
@@ -1918,6 +1929,7 @@ public final class MainActivity extends Activity {
   }
 
   private void renderContent(boolean fromSwipe, DrawerViewport<ComponentName> drawerViewport) {
+    if (!onBackupSurface()) invalidateBackupPreview();
     LauncherDialog.dismissAll(this);
     resetViewMotion(body);
     retireFavoriteSlot();
@@ -8425,7 +8437,12 @@ public final class MainActivity extends Activity {
     if (mediaEqualizer == null) return;
     boolean playing = playing(playbackState);
     boolean show = flag(MEDIA_VISUALIZER, true) && (playing || paused(playbackState));
-    mediaEqualizer.setPlayback(show, playing, show && active && screenInteractive && motion());
+    FrameLayout sheet = betaLayer;
+    boolean covered = sheet != null && Color.alpha(bg) == 255
+        && BetaPlayerSheetMotion.coversDock(betaClosing, betaTransition != null,
+            sheet.getAlpha(), sheet.getTranslationY());
+    mediaEqualizer.setPlayback(show, playing,
+        show && active && screenInteractive && !covered && motion());
   }
 
   private void updateMediaWave() {
@@ -9067,7 +9084,10 @@ public final class MainActivity extends Activity {
     content.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
     syncPlayerTrainMotion();
     updateBetaTrack(seek == null ? 0 : seek.getProgress(), duration());
-    if (!animate || !motion()) return;
+    if (!animate || !motion()) {
+      updateMediaVisualizer();
+      return;
+    }
     // Keep the first frame hidden until its bottom-sheet travel distance is measured.
     overlay.setAlpha(0f);
     ViewTreeObserver observer = overlay.getViewTreeObserver();
@@ -9095,6 +9115,7 @@ public final class MainActivity extends Activity {
       else {
         layer.setTranslationY(0f);
         layer.setAlpha(1f);
+        updateMediaVisualizer();
       }
       return;
     }
@@ -9112,7 +9133,10 @@ public final class MainActivity extends Activity {
         if (betaLayer != layer || betaTransition != animator) return;
         betaTransition = null;
         if (betaClosing) removeBetaLayer();
-        else layer.setTranslationY(0f);
+        else {
+          layer.setTranslationY(0f);
+          updateMediaVisualizer();
+        }
       }
     });
     if (closing) animator.reverse();
@@ -9123,8 +9147,11 @@ public final class MainActivity extends Activity {
     betaOpenWanted = false;
     if (betaLayer == null || betaClosing) return;
     betaClosing = true;
-    if (animate && (betaTransition != null || betaLayer.getAlpha() > 0f)) animateBetaPlayer(true);
-    else removeBetaLayer();
+    if (animate && (betaTransition != null || betaLayer.getAlpha() > 0f)) {
+      // The dock is visible again as soon as the departing sheet starts moving.
+      updateMediaVisualizer();
+      animateBetaPlayer(true);
+    } else removeBetaLayer();
   }
 
   private void removeBetaLayer() {
@@ -9140,6 +9167,7 @@ public final class MainActivity extends Activity {
     betaLayer = null;
     betaClosing = false;
     syncPlayerTrainMotion();
+    updateMediaVisualizer();
   }
 
   private void seekBetaPlayerBy(long deltaMs) {
@@ -9594,6 +9622,7 @@ public final class MainActivity extends Activity {
     return dialogBuilder(() -> handler.post(() -> {
       renderAppCatalogIfNeeded();
       scheduleReleaseNotes();
+      maybeShowBackupPreview();
     }));
   }
 
@@ -10779,7 +10808,12 @@ public final class MainActivity extends Activity {
       REQUEST_WAVE_PROJECTION = 20,
       REQUEST_LOCAL_WAVE_AUDIO = 22;
   private String pendingExport;
+  private final BackupPreviewGate backupPreviewGate = new BackupPreviewGate();
+  // A destination selected in the system picker authorizes the backup write independently
+  // of whether the preview is still visible. The generation gates UI reentry only.
   private Uri backupBeforeRestoreSource;
+  private long backupBeforeRestoreGeneration;
+  private boolean backupBeforeRestoreWriting, awaitingRestorePicker;
   private LauncherDialog backupRestoreDialog;
 
   private void startAnki(List<Lexicon.Word> words) {
@@ -10856,9 +10890,12 @@ public final class MainActivity extends Activity {
     if (code == REQUEST_BACKUP_BEFORE_RESTORE) {
       Uri source = backupBeforeRestoreSource;
       if (source == null) return;
+      long request = backupBeforeRestoreGeneration;
+      backupBeforeRestoreSource = null;
       Uri target = result == RESULT_OK && data != null ? data.getData() : null;
       Runnable resumePreview = () -> {
-        backupBeforeRestoreSource = null;
+        if (!backupPreviewGate.current(request) || !onBackupSurface()) return;
+        backupBeforeRestoreWriting = false;
         // A normal provider visit leaves the validated dialog in place. After recreation
         // reopen the source and revalidate without falling through to a restore.
         if (backupRestoreDialog == null || !backupRestoreDialog.isPresented()) previewRestore(source);
@@ -10867,16 +10904,21 @@ public final class MainActivity extends Activity {
       else if (source.equals(target)) {
         toast("復元元とは別のファイルを選んでください。");
         resumePreview.run();
-      } else writeBackup(target, resumePreview);
+      } else {
+        backupBeforeRestoreWriting = backupPreviewGate.current(request) && onBackupSurface();
+        writeBackup(target, resumePreview);
+      }
       return;
     }
-    if ((code == REQUEST_BACKUP || code == REQUEST_RESTORE)
-        && result == RESULT_OK
-        && data != null
-        && data.getData() != null) {
-      android.net.Uri uri = data.getData();
-      if (code == REQUEST_BACKUP) writeBackup(uri, null);
-      else previewRestore(uri);
+    if (code == REQUEST_RESTORE) {
+      boolean currentPicker = awaitingRestorePicker;
+      awaitingRestorePicker = false;
+      if (currentPicker && result == RESULT_OK && data != null && data.getData() != null)
+        previewRestore(data.getData());
+      return;
+    }
+    if (code == REQUEST_BACKUP && result == RESULT_OK && data != null && data.getData() != null) {
+      writeBackup(data.getData(), null);
       return;
     }
     if (code == REQUEST_TSV) {
@@ -10930,7 +10972,20 @@ public final class MainActivity extends Activity {
     });
   }
 
+  private boolean onBackupSurface() {
+    return page.equals("settings") && settingsTopic == 6 && !expanding;
+  }
+
+  private void maybeShowBackupPreview() {
+    Runnable present = backupPreviewGate.take(onBackupSurface() && active && screenInteractive
+        && !degraded && !isFinishing() && !isDestroyed() && hasWindowFocus()
+        && root != null && root.isAttachedToWindow() && !LauncherDialog.isShowing(this));
+    if (present != null) present.run();
+  }
+
   private void previewRestore(Uri uri) {
+    if (!onBackupSurface()) return;
+    long request = backupPreviewGate.generation();
     io.execute(() -> {
       try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
         if (in == null) throw new java.io.IOException();
@@ -10941,16 +10996,18 @@ public final class MainActivity extends Activity {
           bytes.write(buffer, 0, count);
         }
         LocalBackup.Preview validated = LocalBackup.previewUtf8(bytes.toByteArray());
-        handler.post(() -> {
-          if (!isFinishing() && !isDestroyed() && !degraded) confirmRestore(uri, validated);
-        });
+        handler.post(() -> finishBackupPreview(request, () -> confirmRestore(uri, validated)));
       } catch (Exception invalidOrUnreadable) {
-        handler.post(() -> {
-          if (!isFinishing() && !isDestroyed())
-            toast("バックアップを読み込めません。設定やデータは変更されていません。");
-        });
+        handler.post(() -> finishBackupPreview(request,
+            () -> toast("バックアップを読み込めません。設定やデータは変更されていません。")));
       }
     });
+  }
+
+  private void finishBackupPreview(long request, Runnable present) {
+    if (!onBackupSurface() || isFinishing() || isDestroyed() || degraded) return;
+    backupPreviewGate.complete(request, present);
+    maybeShowBackupPreview();
   }
 
   private void backupPreviewLine(LinearLayout parent, String japanese, String reading, String english) {
@@ -10961,6 +11018,7 @@ public final class MainActivity extends Activity {
   }
 
   private void confirmRestore(Uri source, LocalBackup.Preview preview) {
+    long previewGeneration = backupPreviewGate.generation();
     LinearLayout details = col();
     details.setPadding(dp(12), dp(5), dp(12), dp(6));
     String date = preview.createdAt == null ? null : preview.createdAt.toString().split("T", 2)[0];
@@ -10995,15 +11053,23 @@ public final class MainActivity extends Activity {
         "Android permissions and the default Home app do not change.");
     TextView save = inspectableMenuButton("先に現在のデータを保存", "さきにげんざいのデータをほぞん",
         "Save a backup of your current data first", () -> {
-          if (backupBeforeRestoreSource != null) return;
+          if (backupBeforeRestoreSource != null || backupBeforeRestoreWriting) return;
           backupBeforeRestoreSource = source;
+          backupBeforeRestoreGeneration = previewGeneration;
           if (!openBackupDocument(false, REQUEST_BACKUP_BEFORE_RESTORE)) backupBeforeRestoreSource = null;
         });
     save.setContentDescription("先に現在のデータを保存 · Save a backup of current data first");
     details.addView(save, lp(-1, -2));
     backupRestoreDialog = showConsole(dialogBuilder().allowNested().setView(details)
         .setNegativeButton("戻る", null)
-        .validatePositiveButton(() -> backupBeforeRestoreSource == null)
+        .onUserDismiss(() -> {
+          // Back, the scrim and button-driven dismissal end this preview. Programmatic
+          // removal on a same-route redraw does not: backup completion may revalidate there.
+          if (backupPreviewGate.current(previewGeneration)) invalidateBackupPreview();
+        })
+        .validatePositiveButton(() -> !backupBeforeRestoreWriting
+            && (backupBeforeRestoreSource == null
+                || !backupPreviewGate.current(backupBeforeRestoreGeneration)))
         .setPositiveButton("復元", (dialog, which) -> {
           backupRestoreDialog = null;
           io.execute(() -> {
@@ -11028,8 +11094,17 @@ public final class MainActivity extends Activity {
         }), "バックアップを復元");
   }
 
+  private void invalidateBackupPreview() {
+    backupPreviewGate.invalidate();
+    awaitingRestorePicker = false;
+    backupBeforeRestoreWriting = false;
+  }
+
   private void backupFile(boolean restore) {
-    openBackupDocument(restore, restore ? REQUEST_RESTORE : REQUEST_BACKUP);
+    if (restore) {
+      invalidateBackupPreview();
+      awaitingRestorePicker = openBackupDocument(true, REQUEST_RESTORE);
+    } else openBackupDocument(false, REQUEST_BACKUP);
   }
 
   private boolean openBackupDocument(boolean restore, int request) {

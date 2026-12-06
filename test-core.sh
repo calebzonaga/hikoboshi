@@ -100,3 +100,7 @@ java -cp "$OUT" dev.kotoba.launcher.LivePcmScopeTest
 javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
   app/src/main/java/dev/kotoba/launcher/EmbeddedMp3Cover.java tests/EmbeddedMp3CoverTest.java
 java -cp "$OUT" dev.kotoba.launcher.EmbeddedMp3CoverTest
+
+javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
+  app/src/main/java/dev/kotoba/launcher/BackupPreviewGate.java tests/BackupPreviewGateTest.java
+java -cp "$OUT" dev.kotoba.launcher.BackupPreviewGateTest
