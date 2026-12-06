@@ -34,16 +34,44 @@ public final class RealWaveRunner extends Instrumentation {
       c.getSharedPreferences("kotoba",0).edit().putBoolean("now_playing_beta",true)
           .putBoolean("motion",true).putBoolean("mediaLiveWave",true).commit();
       c.getSharedPreferences("first_open_setup",0).edit().putInt("state",2).commit();
+      c.getSharedPreferences("local_release_notes", 0).edit().putLong("shown_version",
+          c.getPackageManager().getPackageInfo(c.getPackageName(), 0).getLongVersionCode()).commit();
       launcher=startActivitySync(new Intent(Intent.ACTION_MAIN)
           .setClassName(c.getPackageName(),"dev.kotoba.launcher.MainActivity")
           .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
       service=c.getClassLoader().loadClass("dev.kotoba.launcher.BetaMp3PlaybackService");
+      Uri tone = Uri.parse("content://dev.hikoboshi.wavefixture.tone/fixture.mp3");
+      require(c.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+          == android.content.pm.PackageManager.PERMISSION_GRANTED,
+          "grant RECORD_AUDIO to the disposable candidate before starting");
+      try (android.content.res.AssetFileDescriptor fd =
+               c.getContentResolver().openAssetFileDescriptor(tone, "r")) {
+        require(fd != null && fd.getLength() > 0, "test fixture is not a playable provider asset");
+      }
+      android.util.Log.i("HikoWaveFixture","Provider preflight passed");
       main(() -> service("play",new Class<?>[]{Context.class,Uri.class,String.class},
-          launcher, Uri.parse("content://dev.hikoboshi.wavefixture.tone/fixture.mp3"),"PCM fixture"));
-      await("visible real native PCM",9000,() -> {
-        Object dock=get(launcher,"seek");
-        return dock!=null && get(launcher,"localWaveSamples") instanceof float[] && points(dock).length>0;
+          launcher, tone,"PCM fixture"));
+      await("MediaSession reports local playback",12000,() -> {
+        Object state=get(launcher,"playbackState");
+        return Boolean.TRUE.equals(invoke(launcher,"isBetaLocal",new Class<?>[0]))
+            && state instanceof PlaybackState
+            && ((PlaybackState)state).getState()==PlaybackState.STATE_PLAYING;
       });
+      long baseline = position();
+      SystemClock.sleep(350);
+      require(position()>baseline, "native MediaPlayer position did not advance");
+      android.util.Log.i("HikoWaveFixture","Native playback and position passed, checking Visualizer");
+      try {
+        await("visible real native PCM",8000,() -> {
+          Object dock=get(launcher,"seek");
+          return dock!=null && get(launcher,"localWaveSamples") instanceof float[] && points(dock).length>0;
+        });
+      } catch (AssertionError noSamples) {
+        main(() -> android.util.Log.e("HikoWaveFixture","PCM unavailable: wave state="
+            + get(launcher,"localWaveState")+", active="+get(launcher,"active")
+            +", screenInteractive="+get(launcher,"screenInteractive")));
+        throw noSamples;
+      }
       main(() -> invoke(launcher,"showBetaPlayer",new Class<?>[]{boolean.class},true));
       await("settled sheet",4000,() -> {
         View v=(View)get(launcher,"betaLayer");

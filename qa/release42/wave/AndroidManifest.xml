@@ -5,6 +5,6 @@
   <application android:label="Hikoboshi covered wave fixture" android:debuggable="true">
     <activity android:name=".GrantTone" android:exported="true"/>
     <provider android:name=".ToneProvider" android:authorities="dev.hikoboshi.wavefixture.tone"
-        android:exported="false" android:grantUriPermissions="true"/>
+        android:exported="true" android:grantUriPermissions="true"/>
   </application>
 </manifest>

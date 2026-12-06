@@ -26,6 +26,7 @@ public final class WaveRunner extends Instrumentation {
       c.getSharedPreferences("kotoba", 0).edit().putBoolean("now_playing_beta", true)
           .putBoolean("motion", true).commit();
       c.getSharedPreferences("first_open_setup", 0).edit().putInt("state", 2).commit();
+      c.getSharedPreferences("local_release_notes",0).edit().putLong("shown_version",44).commit();
       launcher = startActivitySync(new Intent(Intent.ACTION_MAIN)
           .setClassName(c.getPackageName(), "dev.kotoba.launcher.MainActivity")
           .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
