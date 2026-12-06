@@ -17,6 +17,16 @@ public class DrawerViewportTest {
     check(anchor.restoredScrollY(id -> id.equals("above") || id.equals("below") ? 610 : -1)
         == 205, "Invisible or removed neighbors fall back to prior absolute scroll");
     check(anchor.restoredScrollY(id -> id.equals("next") ? 20 : -1) == 0, "Clamp at top");
+    DrawerViewport<String> paired = new DrawerViewport<>(205, 100, null);
+    paired.addUnchangedRow("left", 201, 254);
+    paired.addUnchangedRow("right", 201, 254);
+    paired.addUnchangedRow("next", 255, 307);
+    check(paired.restoredScrollY(id -> Map.of("left", 250, "right", 310).getOrDefault(id, -1))
+        == 254, "First visible tile anchors even when the two members land in separate rows");
+    check(paired.restoredScrollY(id -> id.equals("right") ? 300 : -1) == 304,
+        "Visible pair companion is the backup if first tile disappears");
+    check(paired.restoredScrollY(id -> -1, 171) == 171,
+        "No surviving app anchors falls back to remembered section position");
     System.out.println("DrawerViewportTest: passed");
   }
 

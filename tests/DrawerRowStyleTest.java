@@ -17,6 +17,11 @@ public class DrawerRowStyleTest {
     check(!kana.showReading("設定", "せってい"), "No guide in kana mode");
     check(nativeText.label("設定", "せってい").equals("設定"), "Native mode retains kanji");
     check(!nativeText.showReading("設定", "せってい"), "No guide in native mode");
+    check(!DrawerRowStyle.canPairInLandscape(689, 0, 1f), "Narrow window stays single column");
+    check(DrawerRowStyle.canPairInLandscape(690, 0, 1f), "Standard phone landscape can pair");
+    check(!DrawerRowStyle.canPairInLandscape(690, 140, 1f), "Cutouts can force one column");
+    check(!DrawerRowStyle.canPairInLandscape(860, 0, 1.25f), "Larger lettering stays single column");
+    check(DrawerRowStyle.canPairInLandscape(860, 80, .9f), "Wide safe group has two tracks");
     System.out.println("DrawerRowStyleTest: passed");
   }
 

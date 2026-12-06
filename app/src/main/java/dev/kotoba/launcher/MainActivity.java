@@ -1653,6 +1653,8 @@ public final class MainActivity extends Activity {
   }
 
   private final MainSectionScrollMemory sectionScroll = new MainSectionScrollMemory();
+  private MainSectionScrollMemory.Position rememberedDrawerPosition;
+  private DrawerViewport<ComponentName> rememberedDrawerViewport;
   private ScrollView pendingSectionViewport;
   private MainSectionScrollMemory.Position pendingSectionPosition;
   private int pendingSectionInteraction;
@@ -1674,7 +1676,12 @@ public final class MainActivity extends Activity {
   private void rememberMainSectionViewport(String oldPage) {
     if (scroll == pendingSectionViewport) return;
     MainSectionScrollMemory.Position position = mainSectionViewport();
-    if (position != null) sectionScroll.remember(oldPage, renderedReviewStarredOnly, position);
+    if (position == null) return;
+    sectionScroll.remember(oldPage, renderedReviewStarredOnly, position);
+    if ("apps".equals(oldPage)) {
+      rememberedDrawerPosition = position;
+      rememberedDrawerViewport = festivalDrawerWindow(getResources().getConfiguration()) ? captureDrawerViewport() : null;
+    }
   }
 
   private void restoreMainSectionViewport(ScrollView current, MainSectionScrollMemory.Position saved) {
@@ -1691,7 +1698,11 @@ public final class MainActivity extends Activity {
         if (scroll != current || expanding || drawerInteraction != interaction || current.getScrollY() != 0)
           return true;
         View header = kanaAnchors.get(saved.section);
-        current.scrollTo(0, saved.restoredY(header == null ? -1 : header.getTop()));
+        int target = saved.restoredY(header == null ? -1 : header.getTop());
+        if (page.equals("apps") && rememberedDrawerPosition == saved && rememberedDrawerViewport != null)
+          target = rememberedDrawerViewport.restoredScrollY(
+              component -> drawerRowTop(body, component), target);
+        current.scrollTo(0, target);
         int y = current.getScrollY();
         if (saved.railPinned && kanaRail != null && header != null
             && header.getBottom() > y && header.getTop() < y + current.getHeight()) {
@@ -1810,13 +1821,58 @@ public final class MainActivity extends Activity {
     kanaAnchors.clear();
     Configuration windowConfig = getResources().getConfiguration();
     boolean landscapeConsole = fixedHome && phoneLandscape(windowConfig);
-    body = indexedCatalog || landscapeConsole ? col() : viewportColumn(fixedHome
+    boolean landscapeKotoba = showSavedWords
+        && windowConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+        && windowConfig.screenWidthDp >= 560;
+    boolean festivalDrawer = festivalLandscapeDrawer(windowConfig);
+    LinearLayout wordToolsLane = null;
+    body = indexedCatalog || landscapeConsole || landscapeKotoba ? col() : viewportColumn(fixedHome
         ? HomeWindowLayout.maxHomeWidth(windowConfig.screenWidthDp, windowConfig.screenHeightDp)
         : 540);
     int margin = landscapeConsole ? 10 : gutter();
-    body.setPadding(dp(indexedCatalog && !railOnRight ? 7 : margin), dp(fixedHome ? 3 : 11),
+    body.setPadding(dp(indexedCatalog && !railOnRight ? 7 : margin),
+        dp(fixedHome ? 3 : festivalDrawer ? 5 : 11),
         dp(railOnRight ? 7 : margin), dp(fixedHome ? 7 : 16));
-    if (landscapeConsole) {
+    if (landscapeKotoba) {
+      // Separate real viewports: the list keeps the global scroll/kana anchors, while the
+      // category controls remain available in their own lane at large fonts or with the IME.
+      LinearLayout lanes = row();
+      lanes.setGravity(Gravity.TOP);
+      lanes.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+      lanes.setBaselineAligned(false);
+      lanes.setPadding(dp(8), dp(4), dp(8), dp(4));
+      workspace.addView(lanes, lp(-1, -1));
+      ScrollView toolsViewport = new ScrollView(this);
+      toolsViewport.setFillViewport(true);
+      toolsViewport.setVerticalScrollBarEnabled(false);
+      wordToolsLane = col();
+      wordToolsLane.setPadding(dp(8), dp(6), dp(8), dp(6));
+      wordToolsLane.setBackground(menuSurface(12));
+      toolsViewport.addView(wordToolsLane, new ScrollView.LayoutParams(-1, -2));
+      lanes.addView(toolsViewport, new LinearLayout.LayoutParams(0, -1, .68f));
+      gap(lanes, 8);
+
+      LinearLayout results = row();
+      results.setBaselineAligned(false);
+      results.setBackground(menuSurface(12));
+      lanes.addView(results, new LinearLayout.LayoutParams(0, -1, 1.32f));
+      scroll = new ScrollView(this);
+      scroll.setFillViewport(true);
+      scroll.setClipToPadding(false);
+      scroll.setVerticalScrollBarEnabled(false);
+      body.setPadding(dp(indexedWords && !railOnRight ? 5 : 10), dp(6),
+          dp(indexedWords && railOnRight ? 5 : 10), dp(9));
+      if (indexedWords) {
+        kanaRail = new KanaRail(true);
+        LinearLayout.LayoutParams rail = lp(46, -1);
+        rail.topMargin = dp(7);
+        rail.bottomMargin = dp(5);
+        if (!railOnRight) results.addView(kanaRail, rail);
+        results.addView(scroll, new LinearLayout.LayoutParams(0, -1, 1f));
+        if (railOnRight) results.addView(kanaRail, rail);
+      } else results.addView(scroll, lp(-1, -1));
+      scroll.addView(body, new ScrollView.LayoutParams(-1, -2));
+    } else if (landscapeConsole) {
       // Fixed at ordinary phone dimensions. A short split/tall inset can make this
       // viewport smaller; keep all controls reachable rather than clipping the bottom row.
       body.setMinimumHeight(dp(HomeWindowLayout.PHONE_LANDSCAPE_HOME_MIN));
@@ -1837,7 +1893,7 @@ public final class MainActivity extends Activity {
       scroll.setClipToPadding(false);
       scroll.setVerticalScrollBarEnabled(false);
       if (indexedCatalog) {
-        LinearLayout sheet = viewportColumn(540);
+        LinearLayout sheet = viewportColumn(festivalDrawer ? 860 : 540);
         sheet.setOrientation(LinearLayout.HORIZONTAL);
         sheet.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         sheet.setBaselineAligned(false);
@@ -1870,7 +1926,7 @@ public final class MainActivity extends Activity {
           appsPage();
           break;
         case "vocab":
-          vocabPage(wordSnapshot, visibleSavedWords, starredWords);
+          vocabPage(wordToolsLane, wordSnapshot, visibleSavedWords, starredWords);
           showReviewStarUndo();
           break;
         case "library":
@@ -1927,7 +1983,7 @@ public final class MainActivity extends Activity {
     boolean searchArriving = changed && !oldPage.isEmpty() && page.equals("search") && motion();
     if (searchArriving) body.setTranslationY(-dp(44));
     else if (changed && !oldPage.isEmpty() && !page.equals("search"))
-      enterPage(body, oldPage, page, fromSwipe);
+      enterPage(mainPageMotionTarget(page), oldPage, page, fromSwipe);
     updateAmbientMotion();
     ScrollView current = scroll;
     MainSectionScrollMemory.Position savedSection = pendingSavedWordJump != null ? null
@@ -2095,8 +2151,10 @@ public final class MainActivity extends Activity {
   private void addHomeUtilities(LinearLayout parent, boolean rail) {
     LinearLayout actions = rail ? col() : row();
     boolean tokyo = flag("tokyo", false);
-    TextView edit = miniButton("編集", "へんしゅう", "ホーム編集 · Edit Home screen",
-        () -> go("homeEditor", "open"));
+    String editHelp = phoneLandscape(getResources().getConfiguration())
+        ? "ホーム編集 · Edit Home to add or remove favorites"
+        : "ホーム編集 · Edit Home screen";
+    TextView edit = miniButton("編集", "へんしゅう", editHelp, () -> go("homeEditor", "open"));
     HomeWeather.City home = homeCity();
     boolean cityClock = savedHomeCity() != null || AppearanceMode.DAY_NIGHT.equals(get("mode", AppearanceMode.DEFAULT));
     String localName = cityClock ? home.japanese : "現地";
@@ -2758,8 +2816,13 @@ public final class MainActivity extends Activity {
     if (favorites.isEmpty()) {
       FavoriteSlots.EmptyTray state = FavoriteSlots.emptyTray(
           !favorites().isEmpty(), appCatalogVerified, appCatalogFailed);
-      if (landscapeFavorites && state == FavoriteSlots.EmptyTray.EMPTY && trayHeight >= dp(48)) {
-        showLandscapeFavoriteActions(tray, trayHeight);
+      if (landscapeFavorites && state == FavoriteSlots.EmptyTray.EMPTY) {
+        tray.setGravity(Gravity.CENTER);
+        TextView hint = fitText(show("編集から追加", "へんしゅうからついか"), 14, 10, 1,
+            readableSecondary(muted, well, bg));
+        hint.setGravity(Gravity.CENTER);
+        explainLabel(hint, "編集から追加", "へんしゅうからついか", "Use Edit Home to add favorites.");
+        tray.addView(hint, new LinearLayout.LayoutParams(-1, Math.min(dp(36), trayHeight)));
         return;
       }
       if (state == FavoriteSlots.EmptyTray.EMPTY && trayHeight >= dp(146)) {
@@ -2817,7 +2880,9 @@ public final class MainActivity extends Activity {
         Math.max(0, (trayHeight - (occupiedRows - 1) * rowGap) / occupiedRows));
     if (rowHeightPx == 0) return;
     int spareFit = (trayHeight + rowGap) / (rowHeightPx + rowGap);
-    int visibleRows = Math.max(occupiedRows, Math.min(rows, spareFit));
+    int visibleRows = landscapeFavorites ? occupiedRows
+        : Math.max(occupiedRows, Math.min(rows, spareFit));
+    if (landscapeFavorites) tray.setGravity(Gravity.CENTER_VERTICAL);
     int spareHeight = trayHeight - visibleRows * rowHeightPx - (visibleRows - 1) * rowGap;
     int verticalInset = Math.min(dp(5), Math.max(0, spareHeight / 2));
     tray.setPadding(sideInset, verticalInset, sideInset, verticalInset);
@@ -2842,9 +2907,7 @@ public final class MainActivity extends Activity {
         int at = start + i;
         View cell;
         if (at < to) cell = favoriteCell(order, line, favorites.get(at), list, at, gripSize);
-        else if (landscapeFavorites && at == to && to == favorites.size() && rowHeightPx >= dp(48)) {
-          cell = miniButton("追加", "ついか", "追加 · Add a favorite app", this::openHomeAppPicker);
-        } else {
+        else {
           cell = new View(this);
           cell.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
           cell.setBackground(favoriteRecess(false, list));
@@ -2863,26 +2926,6 @@ public final class MainActivity extends Activity {
     page = "homeEditor";
     sound("open");
     render();
-  }
-
-  private void showLandscapeFavoriteActions(LinearLayout tray, int trayHeight) {
-    tray.setGravity(Gravity.BOTTOM);
-    tray.setPadding(dp(6), 0, dp(6), trayHeight >= dp(52) ? dp(4) : 0);
-    if (trayHeight >= dp(80)) {
-      TextView hint = fitText("いつものアプリをここに", 14, 10, 1,
-          readableSecondary(muted, well, bg));
-      hint.setGravity(Gravity.CENTER);
-      explainLabel(hint, "いつものアプリをここに", "", "Pin your everyday apps here.");
-      tray.addView(hint, new LinearLayout.LayoutParams(-1, 0, 1));
-    }
-    LinearLayout actions = row();
-    actions.addView(miniButton("アプリを選ぶ", "アプリをえらぶ",
-        "アプリを選ぶ · Choose Home shortcuts", this::openHomeAppPicker),
-        new LinearLayout.LayoutParams(0, -1, 1));
-    gap(actions, 6);
-    actions.addView(miniButton("全アプリ", "ぜんアプリ", "全アプリ · Open the app drawer",
-        () -> go("apps", "navigate")), new LinearLayout.LayoutParams(0, -1, 1));
-    tray.addView(actions, lp(-1, 48));
   }
 
   private void showEmptyFavoriteTray(LinearLayout tray) {
@@ -5943,17 +5986,93 @@ public final class MainActivity extends Activity {
     });
   }
 
-  private void appsPage() {
-    LinearLayout top = row();
-    LinearLayout title = explainLabel(label("アプリ", "", 25), "アプリ", "", "Apps");
-    title.setAccessibilityHeading(true);
-    top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-    TextView edit = miniButton(editing ? "完了" : "編集", editing ? "かんりょう" : "へんしゅう",
+  private boolean festivalLandscapeDrawer(Configuration config) {
+    return !expanding && page.equals("apps") && festivalDrawerWindow(config);
+  }
+
+  private boolean festivalDrawerWindow(Configuration config) {
+    return config.orientation == Configuration.ORIENTATION_LANDSCAPE
+        && config.screenWidthDp >= 560 && config.screenWidthDp > config.screenHeightDp;
+  }
+
+  private TextView drawerEditButton() {
+    return miniButton(editing ? "完了" : "編集", editing ? "かんりょう" : "へんしゅう",
         editing ? "完了 · Finish editing apps" : "編集 · Edit app names and readings", () -> {
           editing = !editing;
           render();
         });
-    top.addView(edit, lp(60, 48));
+  }
+
+  private static final int DRAWER_VERMILION = 0xffd24b36;
+  private static final int DRAWER_TEAL = 0xff006978;
+  private static final int DRAWER_GOLD = 0xfff3b34f;
+
+  private Drawable festivalDrawerPlate(int fill, int rim, int radius) {
+    if (pixelStyle()) return ConsoleShellDrawable.roundedGradient(
+        dp(radius), dp(1), fill, fill, rim).pixelEdges(true);
+    GradientDrawable face = new GradientDrawable();
+    face.setColor(fill);
+    face.setCornerRadius(dp(radius));
+    face.setStroke(dp(1), rim);
+    return face;
+  }
+
+  private int festivalDrawerTint(String group) {
+    if ("★".equals(group)) return DRAWER_VERMILION;
+    return group.codePointAt(0) % 2 == 0 ? DRAWER_TEAL : DRAWER_GOLD;
+  }
+
+  private void addFestivalDrawerBanner() {
+    // An original festival selection banner: a drum-colored seal, warm border, and generous track list.
+    int fill = oledBlack ? Color.BLACK : lightNavigation ? 0xffffecd1 : 0xff36251e;
+    int ink = lightNavigation ? 0xff421d17 : 0xfffff0d9;
+    int soft = lightNavigation ? 0xff603c2b : 0xfff3cfa7;
+    LinearLayout bar = row();
+    bar.setPaddingRelative(dp(8), dp(3), dp(8), dp(3));
+    bar.setBackground(festivalDrawerPlate(fill, DRAWER_VERMILION, 8));
+    TextView seal = text("選", 18, Color.WHITE);
+    seal.setGravity(Gravity.CENTER);
+    seal.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    GradientDrawable stamp = new GradientDrawable();
+    stamp.setShape(GradientDrawable.OVAL);
+    stamp.setColor(DRAWER_TEAL);
+    stamp.setStroke(dp(2), DRAWER_GOLD);
+    seal.setBackground(stamp);
+    bar.addView(seal, lp(34, 34));
+    gap(bar, 9);
+
+    LinearLayout words = col();
+    LinearLayout title = label("アプリを選ぶ", "アプリをえらぶ", 18, ink, soft, "Choose an app");
+    title.setAccessibilityHeading(true);
+    explainLabel(title, "アプリを選ぶ", "アプリをえらぶ", "Choose an app");
+    words.addView(title, lp(-1, -2));
+    if (editing) {
+      TextView help = glossText("タップで編集、長押しで英語名", "タップでへんしゅう、ながおしでえいごめい",
+          "Tap to edit. Hold for the English name.", 12, soft);
+      words.addView(help, lp(-1, -2));
+    } else if (appsLoaded && !apps.isEmpty()) {
+      String count = Integer.toString(apps.size());
+      words.addView(label(count + "件 · かな索引", count + "けん・かなさくいん",
+          12, soft, soft, count + " apps · Kana index"), lp(-1, -2));
+    }
+    bar.addView(words, new LinearLayout.LayoutParams(0, -2, 1f));
+    gap(bar, 8);
+    bar.addView(drawerEditButton(), lp(60, 48));
+    body.addView(bar, lp(-1, -2));
+    gap(body, 6);
+  }
+
+  private void appsPage() {
+    if (festivalLandscapeDrawer(getResources().getConfiguration())) {
+      addFestivalDrawerBanner();
+      showIndexedApps(false);
+      return;
+    }
+    LinearLayout top = row();
+    LinearLayout title = explainLabel(label("アプリ", "", 25), "アプリ", "", "Apps");
+    title.setAccessibilityHeading(true);
+    top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+    top.addView(drawerEditButton(), lp(60, 48));
     body.addView(top, lp(-1, -2));
     gap(body, 6);
     if (editing) {
@@ -5976,24 +6095,20 @@ public final class MainActivity extends Activity {
     int y = scroll.getScrollY(), height = scroll.getHeight();
     String selectedSection = kanaRail != null && kanaRail.requestedScrollY == y ? kanaRail.selected : null;
     DrawerViewport<ComponentName> viewport = new DrawerViewport<>(y, height, selectedSection);
+    // In the landscape track list, keep the top surviving component even if a name
+    // change moved it to a different kana track. Portrait keeps its prior policy.
+    boolean followComponent = festivalDrawerWindow(getResources().getConfiguration());
     Map<ComponentName, AppEntry> updated = new HashMap<>();
-    for (AppEntry app : apps) updated.put(app.component, app);
-    for (int i = 0; i < body.getChildCount(); i++) {
-      View group = body.getChildAt(i);
-      if (!(group instanceof DrawerRows) || group.getBottom() <= y || group.getTop() >= y + height)
-        continue;
-      DrawerRows rows = (DrawerRows) group;
-      for (int j = 0; j < rows.getChildCount(); j++) {
-        View row = rows.getChildAt(j);
-        AppEntry old = (AppEntry) row.getTag(), replacement = updated.get(old.component);
-        if (replacement == null || !old.label.equals(replacement.label)
-            || !old.customReading.equals(replacement.customReading)
-            || !old.displayReading.equals(replacement.displayReading)
-            || !old.katakanaGlyph.equals(replacement.katakanaGlyph)) continue;
-        viewport.addUnchangedRow(old.component,
-            group.getTop() + row.getTop(), group.getTop() + row.getBottom());
-      }
-    }
+    if (!followComponent) for (AppEntry app : apps) updated.put(app.component, app);
+    visitDrawerTiles(body, y, y + height, (old, top, bottom) -> {
+      AppEntry replacement = updated.get(old.component);
+      if (followComponent || replacement != null && old.label.equals(replacement.label)
+          && old.customReading.equals(replacement.customReading)
+          && old.displayReading.equals(replacement.displayReading)
+          && old.katakanaGlyph.equals(replacement.katakanaGlyph))
+        viewport.addUnchangedRow(old.component, top, bottom);
+      return true;
+    });
     return viewport;
   }
 
@@ -6022,16 +6137,78 @@ public final class MainActivity extends Activity {
   }
 
   private int drawerRowTop(LinearLayout drawer, ComponentName component) {
+    int[] matched = {-1};
+    visitDrawerTiles(drawer, Integer.MIN_VALUE, Integer.MAX_VALUE, (app, top, bottom) -> {
+      if (!component.equals(app.component)) return true;
+      matched[0] = top;
+      return false;
+    });
+    return matched[0];
+  }
+
+  private interface DrawerTileVisitor {
+    boolean visit(AppEntry app, int top, int bottom);
+  }
+
+  private void visitDrawerTiles(LinearLayout drawer, int start, int end, DrawerTileVisitor visitor) {
     for (int i = 0; i < drawer.getChildCount(); i++) {
       View group = drawer.getChildAt(i);
-      if (!(group instanceof DrawerRows)) continue;
+      if (!(group instanceof DrawerRows) || group.getBottom() <= start || group.getTop() >= end)
+        continue;
       DrawerRows rows = (DrawerRows) group;
+      int top = group.getTop();
       for (int j = 0; j < rows.getChildCount(); j++) {
         View row = rows.getChildAt(j);
-        if (component.equals(((AppEntry) row.getTag()).component)) return group.getTop() + row.getTop();
+        if (top + row.getBottom() <= start || top + row.getTop() >= end) continue;
+        if (!visitDrawerTile(row, top, visitor)) return;
       }
     }
-    return -1;
+  }
+
+  private boolean visitDrawerTile(View tile, int parentTop, DrawerTileVisitor visitor) {
+    int top = parentTop + tile.getTop();
+    if (tile instanceof DrawerPair) {
+      DrawerPair pair = (DrawerPair) tile;
+      for (int j = 0; j < pair.getChildCount(); j++)
+        if (!visitDrawerTile(pair.getChildAt(j), top, visitor)) return false;
+      return true;
+    }
+    Object tag = tile.getTag();
+    return !(tag instanceof AppEntry)
+        || visitor.visit((AppEntry) tag, top, parentTop + tile.getBottom());
+  }
+
+  private final class DrawerPair extends LinearLayout {
+    DrawerPair() {
+      super(MainActivity.this);
+      setOrientation(HORIZONTAL);
+      setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+      setGravity(Gravity.CENTER_VERTICAL);
+      setBaselineAligned(false);
+    }
+
+    LinearLayout.LayoutParams cellBounds() {
+      LinearLayout.LayoutParams bounds = new LinearLayout.LayoutParams(0, dp(52), 1f);
+      if (getChildCount() != 0) bounds.setMarginStart(dp(10));
+      return bounds;
+    }
+  }
+
+  private int drawerHorizontalInsetsDp() {
+    WindowInsets insets = getWindow().getDecorView().getRootWindowInsets();
+    if (insets == null) return 0;
+    int left = insets.getStableInsetLeft(), right = insets.getStableInsetRight();
+    if (Build.VERSION.SDK_INT >= 30) {
+      android.graphics.Insets navigation = insets.getInsets(WindowInsets.Type.navigationBars());
+      left = Math.max(left, navigation.left);
+      right = Math.max(right, navigation.right);
+    }
+    DisplayCutout cutout = insets.getDisplayCutout();
+    if (cutout != null) {
+      left = Math.max(left, cutout.getSafeInsetLeft());
+      right = Math.max(right, cutout.getSafeInsetRight());
+    }
+    return (int) Math.ceil((left + right) / getResources().getDisplayMetrics().density);
   }
 
   private final class DrawerRows extends LinearLayout {
@@ -6055,8 +6232,11 @@ public final class MainActivity extends Activity {
     }
 
     Set<String> pinned = pickingShortcuts ? favorites() : null;
-    DrawerRowStyle style = new DrawerRowStyle(get("language", "ruby"), motion(),
-        getResources().getConfiguration().fontScale);
+    Configuration config = getResources().getConfiguration();
+    boolean festival = !pickingShortcuts && festivalLandscapeDrawer(config);
+    boolean paired = festival && DrawerRowStyle.canPairInLandscape(
+        config.screenWidthDp, drawerHorizontalInsetsDp(), config.fontScale);
+    DrawerRowStyle style = new DrawerRowStyle(get("language", "ruby"), motion(), config.fontScale);
     DrawerFacePool<Drawable> iconFaces = new DrawerFacePool<>(this::createDrawerIconFace);
     int dividerColor = oledBlack ? NightPalette.oledDivider(edge) : blend(edge, bg, .55f);
     int dividerHeight = dp(1);
@@ -6064,7 +6244,7 @@ public final class MainActivity extends Activity {
       String key = AppDrawerIndex.SECTION_ORDER.get(bucket);
       int start = drawerApps.start(bucket), end = drawerApps.end(bucket);
       if (start == end && !key.equals("★")) continue;
-      View section = kanaHeading(key, false);
+      View section = kanaHeading(key, false, festival);
       kanaAnchors.put(key, section);
       if (start == end) {
         TextView empty = glossText("システムアプリが見つかりません", "システムアプリがみつかりません", "No system apps found.", 13, muted);
@@ -6074,17 +6254,33 @@ public final class MainActivity extends Activity {
         LinearLayout rows = new DrawerRows();
         // Keep the same trailing rule and row heights without a decorative View for every app.
         // The section headings remain direct children of the scroll body for the kana rail.
-        rows.setDividerDrawable(new android.graphics.drawable.ColorDrawable(dividerColor) {
+        int rule = festival ? blend(dividerColor, festivalDrawerTint(key), .22f) : dividerColor;
+        rows.setDividerDrawable(new android.graphics.drawable.ColorDrawable(rule) {
           @Override public int getIntrinsicHeight() { return dividerHeight; }
         });
         rows.setShowDividers(LinearLayout.SHOW_DIVIDER_MIDDLE | LinearLayout.SHOW_DIVIDER_END);
-        for (int i = start; i < end; i++) {
+        if (paired) {
+          for (int i = start; i < end;) {
+            DrawerPair pair = new DrawerPair();
+            AppEntry left = apps.get(drawerApps.catalogIndex(i++));
+            drawerEntry(pair, left, appReading(left), pinned, style, iconFaces);
+            if (i < end) {
+              AppEntry right = apps.get(drawerApps.catalogIndex(i++));
+              drawerEntry(pair, right, appReading(right), pinned, style, iconFaces);
+            } else {
+              Space spacer = new Space(this);
+              spacer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+              pair.addView(spacer, pair.cellBounds());
+            }
+            rows.addView(pair, lp(-1, -2));
+          }
+        } else for (int i = start; i < end; i++) {
           AppEntry app = apps.get(drawerApps.catalogIndex(i));
           drawerEntry(rows, app, appReading(app), pinned, style, iconFaces);
         }
         body.addView(rows, lp(-1, -2));
       }
-      gap(body, 11);
+      gap(body, festival ? 7 : 11);
     }
     bindKanaRail();
   }
@@ -6109,18 +6305,38 @@ public final class MainActivity extends Activity {
   }
 
   private View kanaHeading(String key, boolean words) {
+    return kanaHeading(key, words, false);
+  }
+
+  private View kanaHeading(String key, boolean words, boolean festival) {
     boolean isSystem = key.equals("★");
     LinearLayout line = row();
-    if (!oledBlack) line.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-        new int[] {blend(well, accent, .09f), 0x00000000}));
+    int ink = accent;
+    if (festival) {
+      int tone = festivalDrawerTint(key);
+      int fill = oledBlack ? Color.BLACK : lightNavigation
+          ? blend(0xfffff0da, tone, .13f) : blend(0xff1d2829, tone, .22f);
+      ink = lightNavigation ? 0xff252422 : 0xfff9efdc;
+      line.setBackground(festivalDrawerPlate(fill, tone, 5));
+      View marker = new View(this);
+      marker.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+      marker.setBackgroundColor(tone);
+      line.addView(marker, lp(4, 13));
+      gap(line, 7);
+    } else if (!oledBlack) {
+      line.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+          new int[] {blend(well, accent, .09f), 0x00000000}));
+    }
     line.setPadding(dp(10), 0, dp(8), 0);
-    TextView title = text(isSystem ? "★  システム" : key, isSystem ? 15 : 17, accent);
+    TextView title = text(isSystem ? "★  システム" : key, isSystem ? 15 : 17, ink);
     if (uiTypeface == null)
       title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
     title.setAccessibilityHeading(true);
     setExamine(title, v -> { explainKanaIndex(title, key, words); return true; });
-    line.addView(title, new LinearLayout.LayoutParams(0, -1, 1f));
-    body.addView(line, lp(-1, 35));
+    boolean grow = festival && getResources().getConfiguration().fontScale >= 1.25f;
+    line.addView(title, new LinearLayout.LayoutParams(0, grow ? -2 : -1, 1f));
+    if (grow) line.setMinimumHeight(dp(29));
+    body.addView(line, lp(-1, grow ? -2 : festival ? 29 : 35));
     return line;
   }
 
@@ -6220,7 +6436,8 @@ public final class MainActivity extends Activity {
     line.setAccessibilityDelegate(ENGLISH_APP_NAME_ACTION);
     line.setTag(app);
     if (style.growForText) line.setMinimumHeight(dp(52));
-    rows.addView(line, lp(-1, style.growForText ? -2 : 52));
+    rows.addView(line, rows instanceof DrawerPair ? ((DrawerPair) rows).cellBounds()
+        : lp(-1, style.growForText ? -2 : 52));
   }
 
   private TextView drawerPinButton(AppEntry app, Set<String> pinned, boolean animate) {
@@ -6298,10 +6515,13 @@ public final class MainActivity extends Activity {
       letters.clear();
       selected = "";
       requestedScrollY = -1;
+      boolean festival = !words && festivalLandscapeDrawer(getResources().getConfiguration());
       for (String key : words ? SavedWordIndex.SECTIONS : AppDrawerIndex.SECTION_ORDER) {
         if (key.equals("その他") && !kanaAnchors.containsKey(key)) continue;
         boolean available = kanaAnchors.containsKey(key);
-        TextView label = text(key.equals("その他") ? "他" : key, key.equals("★") ? 19 : 14, muted);
+        String mark = key.equals("その他") ? "他" : key;
+        TextView label = festival ? fitText(mark, key.equals("★") ? 19 : 14, 8, 1, muted)
+            : text(mark, key.equals("★") ? 19 : 14, muted);
         label.setGravity(Gravity.CENTER);
         label.setSingleLine();
         label.setEnabled(available);
@@ -6643,9 +6863,13 @@ public final class MainActivity extends Activity {
       divider.setLayerHeight(1, dp(1));
       dock.setBackground(divider);
     } else dock.setBackground(surface(true, 0));
-    dock.setPadding(dp(12), dp(6), dp(12), dp(8));
+    final boolean centeredLandscapeMedia = !expanding && landscapeSectionNavigation()
+        && getResources().getConfiguration().screenWidthDp >= 560;
+    final boolean wideDock = shortWideWindow() || centeredLandscapeMedia;
+    // Preserve 48dp controls while giving short landscape viewports more rows.
+    dock.setPadding(dp(12), dp(centeredLandscapeMedia ? 2 : 6),
+        dp(12), dp(centeredLandscapeMedia ? 2 : 8));
     root.addView(dock, lp(-1, -2));
-    final boolean wideDock = shortWideWindow();
     LinearLayout playbackStack = dock;
     LinearLayout dockColumns = null;
     if (wideDock) {
@@ -6654,10 +6878,12 @@ public final class MainActivity extends Activity {
       dockColumns.setBaselineAligned(false);
       dock.addView(dockColumns, lp(-1, -2));
       playbackStack = col();
-      dockColumns.addView(playbackStack, new LinearLayout.LayoutParams(0, -2, 1.25f));
+      dockColumns.addView(playbackStack,
+          new LinearLayout.LayoutParams(0, -2, centeredLandscapeMedia ? 1.55f : 1.25f));
       gap(dockColumns, 8);
     }
     LinearLayout media = mediaBar = row();
+    if (centeredLandscapeMedia) media.setMinimumHeight(dp(54));
     media.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
     media.setOnClickListener(v -> openPlayingApp());
     media.setSoundEffectsEnabled(false);
@@ -6688,9 +6914,15 @@ public final class MainActivity extends Activity {
     meterSize.setMarginStart(dp(4));
     titleRow.addView(mediaEqualizer, meterSize);
     mediaText.addView(titleRow, lp(-1, -2));
-    gap(mediaText, 4);
+    gap(mediaText, centeredLandscapeMedia ? 1 : 4);
     mediaText.addView(mediaSub, lp(-1, -2));
-    media.addView(mediaText, new LinearLayout.LayoutParams(0, -2, 1));
+    // In landscape keep the progress track under the title/artist instead of
+    // making the whole artwork and transport row sit above the centerline.
+    LinearLayout mediaDetails = centeredLandscapeMedia ? col() : null;
+    if (mediaDetails != null) {
+      mediaDetails.addView(mediaText, lp(-1, -2));
+      media.addView(mediaDetails, new LinearLayout.LayoutParams(0, -2, 1));
+    } else media.addView(mediaText, new LinearLayout.LayoutParams(0, -2, 1));
     press(mediaText, this::openPlayingApp, "", null, null, null);
     prevButton = transport(R.drawable.ic_media_previous, () -> command(0));
     prevButton.setContentDescription("前へ · Previous track");
@@ -6744,8 +6976,10 @@ public final class MainActivity extends Activity {
         });
     seek.setContentDescription("再生位置なし · Playback position unavailable");
     boolean compact = getResources().getConfiguration().screenHeightDp < 635;
-    playbackStack.addView(seek, lp(-1, compact ? 24 : 32));
+    if (mediaDetails != null) mediaDetails.addView(seek, lp(-1, 24));
+    else playbackStack.addView(seek, lp(-1, compact ? 24 : 32));
     navigation = row();
+    final boolean swipeOnTabs = landscapeSectionNavigation();
     navigation.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
     String[] pages = MainPageSwipe.orderedPages(),
         glyphs = {"語", "家", "覧"},
@@ -6759,6 +6993,11 @@ public final class MainActivity extends Activity {
       n.setContentDescription(names[i] + " · " + meanings[i]);
       n.setSingleLine();
       n.setSelected(page.equals(p) && !expanding);
+      if (swipeOnTabs) {
+        // Keep the actual 48dp button and use its unused lower edge for one swipe hint.
+        n.setPadding(0, 0, 0, dp(3));
+        showLandscapeSwipeHint(n, n.isSelected());
+      }
       n.setAutoSizeTextTypeUniformWithConfiguration(
           10, 15, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
       n.setGravity(Gravity.CENTER);
@@ -6791,8 +7030,47 @@ public final class MainActivity extends Activity {
       if (label.isSelected() != current) {
         label.setSelected(current);
         label.setBackground(controlSurface(current ? selectedPlate() : utilityPlate(true)));
+        if (landscapeSectionNavigation() && label instanceof TextView)
+          showLandscapeSwipeHint((TextView) label, current);
       }
     }
+  }
+
+  private boolean landscapeSectionNavigation() {
+    return getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+  }
+
+  private void showLandscapeSwipeHint(TextView tab, boolean selected) {
+    Drawable hint = null;
+    if (selected) {
+      // An outline, not a new target. The whole tab row handles the gesture.
+      final int ink = readableSecondary(muted, hi, lo);
+      hint = new Drawable() {
+        private final android.graphics.Paint stroke =
+            new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        @Override public void draw(android.graphics.Canvas canvas) {
+          android.graphics.Rect b = getBounds();
+          float center = b.exactCenterY();
+          float inset = dp(2), tail = dp(3), rise = dp(2);
+          float left = b.left + inset, right = b.right - inset;
+          stroke.setColor(ink);
+          stroke.setStrokeWidth(Math.max(1, dp(1)));
+          stroke.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+          canvas.drawLine(left, center, right, center, stroke);
+          canvas.drawLine(left, center, left + tail, center - rise, stroke);
+          canvas.drawLine(left, center, left + tail, center + rise, stroke);
+          canvas.drawLine(right, center, right - tail, center - rise, stroke);
+          canvas.drawLine(right, center, right - tail, center + rise, stroke);
+        }
+        @Override public void setAlpha(int alpha) { stroke.setAlpha(alpha); }
+        @Override public void setColorFilter(android.graphics.ColorFilter filter) {
+          stroke.setColorFilter(filter);
+        }
+        @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+      };
+      hint.setBounds(0, 0, dp(20), dp(7));
+    }
+    tab.setCompoundDrawablesRelative(null, null, null, hint);
   }
 
   private ImageButton transport(int icon, Runnable r) {
@@ -8426,27 +8704,43 @@ public final class MainActivity extends Activity {
     });
   }
 
-  private void vocabPage(List<Lexicon.Word> allWords, List<Lexicon.Word> words, Set<String> stars) {
+  private void vocabPage(LinearLayout toolsLane, List<Lexicon.Word> allWords,
+      List<Lexicon.Word> words, Set<String> stars) {
+    boolean landscape = toolsLane != null;
     String jump = pendingSavedWordJump;
     LinearLayout titleRow = row();
     titleRow.setGravity(Gravity.CENTER_VERTICAL);
-    LinearLayout collection = explainLabel(label("保存した言葉", "ほぞんしたことば", 22, "Saved words"),
-        "保存した言葉", "ほぞんしたことば", "Saved words");
+    LinearLayout collection = explainLabel(label("保存した言葉", "ほぞんしたことば",
+        landscape ? 16 : 22, "Saved words"), "保存した言葉", "ほぞんしたことば", "Saved words");
     collection.setAccessibilityHeading(true);
+    if (landscape) addKotobaRhythmHeader(toolsLane);
     titleRow.addView(collection, new LinearLayout.LayoutParams(0, -2, 1f));
-    gap(titleRow, 8);
     TextView reader = miniButton("文章", "ぶんしょう", "文章 · Read or paste text",
         () -> openWordTool("reader"));
-    reader.setBackground(controlSurface(utilityPlate(false)));
-    titleRow.addView(reader, lp(64, 48));
-    gap(titleRow, 5);
     TextView tools = miniButton("ツール", "", "ツール · Study tools", null);
-    tools.setBackground(controlSurface(utilityPlate(false)));
     tools.setOnClickListener(v -> performWithFeedback("open",
         () -> showKotobaTools(tools, allWords, stars)));
-    titleRow.addView(tools, lp(64, 48));
-    body.addView(titleRow, lp(-1, -2));
-    gap(body, 8);
+    if (landscape) {
+      toolsLane.addView(titleRow, lp(-1, -2));
+      gap(toolsLane, 4);
+      LinearLayout actions = kotobaPairRow();
+      styleKotobaLaneChoice(reader, 0xffe75b34, true);
+      styleKotobaLaneChoice(tools, 0xff3b9dc2, true);
+      actions.addView(reader, new LinearLayout.LayoutParams(0, -2, 1f));
+      gap(actions, 4);
+      actions.addView(tools, new LinearLayout.LayoutParams(0, -2, 1f));
+      toolsLane.addView(actions, lp(-1, -2));
+      gap(toolsLane, 4);
+    } else {
+      gap(titleRow, 8);
+      reader.setBackground(controlSurface(utilityPlate(false)));
+      titleRow.addView(reader, lp(64, 48));
+      gap(titleRow, 5);
+      tools.setBackground(controlSurface(utilityPlate(false)));
+      titleRow.addView(tools, lp(64, 48));
+      body.addView(titleRow, lp(-1, -2));
+      gap(body, 8);
+    }
     if (allWords.isEmpty()) {
       kotobaEmpty(body, "保存した言葉はまだありません。", "ほぞんしたことばはまだありません。",
           "No saved words yet.", "辞書や文章で、言葉の意味を開いて「保存」を押してください。",
@@ -8455,21 +8749,28 @@ public final class MainActivity extends Activity {
       return;
     }
 
-    LinearLayout filters = kotobaPairRow();
+    LinearLayout filters = landscape ? null : kotobaPairRow();
     TextView all = wordReviewFilter("すべて", "", "Show all saved words", false);
     TextView starred = wordReviewFilter("復習", "ふくしゅう", "Show saved words starred for review", true);
-    filters.addView(all, new LinearLayout.LayoutParams(0, -2, 1f));
-    gap(filters, 6);
-    filters.addView(starred, new LinearLayout.LayoutParams(0, -2, 1f));
+    if (landscape) {
+      gap(toolsLane, 4);
+      addKotobaLaneChoice(toolsLane, all, 0xffdf5d3e);
+      addKotobaLaneChoice(toolsLane, starred, 0xff3b9dc2);
+    } else {
+      filters.addView(all, new LinearLayout.LayoutParams(0, -2, 1f));
+      gap(filters, 6);
+      filters.addView(starred, new LinearLayout.LayoutParams(0, -2, 1f));
+    }
     TextView order = null;
     if (!words.isEmpty()) {
-      gap(filters, 6);
+      if (!landscape) gap(filters, 6);
       order = miniButton("かな順", "かなじゅん", "かな順 · Change saved-word sort order", null);
       order.setBackground(controlSurface(utilityPlate(false)));
       order.setMinimumHeight(dp(48));
-      filters.addView(order, lp(76, -2));
+      if (landscape) addKotobaLaneChoice(toolsLane, order, 0xffaa7642);
+      else filters.addView(order, lp(76, -2));
     }
-    body.addView(filters, lp(-1, -2));
+    if (!landscape) body.addView(filters, lp(-1, -2));
     // Only the first display needs to reconcile counts with storage. The row callback refreshes
     // the visible tab label using the single changed value, without rebuilding or moving the list.
     int[] reviewCount = {reviewStarredOnly ? words.size() : SavedWordIndex.starredWords(allWords, stars).size()};
@@ -8521,6 +8822,53 @@ public final class MainActivity extends Activity {
     body.addView(count, lp(-1, -2));
     gap(body, 6);
     bindSavedWordSearch(find, clear, count, order, words, stars, onStarChanged, jump);
+  }
+
+  private void addKotobaRhythmHeader(LinearLayout parent) {
+    LinearLayout band = row();
+    band.setGravity(Gravity.CENTER_VERTICAL);
+    TextView drum = fitText("鼓", 19, 14, 1, Color.WHITE);
+    drum.setGravity(Gravity.CENTER);
+    drum.setBackground(kotobaDrumFace(0xffb4432c));
+    drum.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    band.addView(drum, lp(32, 32));
+    gap(band, 6);
+    TextView heading = fitText(show("ことば道場", "ことばどうじょう"), 16, 12, 1,
+        readableSecondary(fg, well, bg));
+    heading.setContentDescription("ことば道場 · Words practice");
+    heading.setAccessibilityHeading(true);
+    explainLabel(heading, "ことば道場", "ことばどうじょう", "Words practice");
+    band.addView(heading, new LinearLayout.LayoutParams(0, -2, 1f));
+    parent.addView(band, lp(-1, -2));
+    gap(parent, 5);
+  }
+
+  private Drawable kotobaDrumFace(int color) {
+    GradientDrawable drum = new GradientDrawable();
+    drum.setShape(GradientDrawable.OVAL);
+    drum.setColor(color);
+    drum.setStroke(dp(2), blend(color, Color.WHITE, .48f));
+    return drum;
+  }
+
+  private void addKotobaLaneChoice(LinearLayout lane, TextView control, int color) {
+    styleKotobaLaneChoice(control, color, false);
+    lane.addView(control, lp(-1, -2));
+    gap(lane, 4);
+  }
+
+  private void styleKotobaLaneChoice(TextView control, int color, boolean compact) {
+    control.setMinimumHeight(dp(48));
+    control.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+    control.setPadding(dp(compact ? 5 : 8), dp(4), dp(compact ? 3 : 7), dp(4));
+    Drawable bead = kotobaDrumFace(color);
+    int size = dp(compact ? 12 : 16);
+    bead.setBounds(0, 0, size, size);
+    control.setCompoundDrawablePadding(dp(compact ? 3 : 5));
+    control.setCompoundDrawablesRelative(bead, null, null, null);
+    int rim = blend(edge, color, control.isSelected() ? .83f : .42f);
+    control.setBackground(controlSurface(control.isSelected()
+        ? bowedShell(dp(10), dp(1.7f), well, bg, rim) : actionPlate(false, rim)));
   }
 
   private void showKotobaTools(View opener, List<Lexicon.Word> words, Set<String> stars) {
@@ -11036,8 +11384,9 @@ public final class MainActivity extends Activity {
             swallowSectionGesture = false;
             if (target != null) go(target, "navigate", true);
           } else if (animateSwipePreview && body != null) {
-            if (swipePreview != body) {
-              swipePreview = body;
+            View motionTarget = mainPageMotionTarget(page);
+            if (swipePreview != motionTarget) {
+              swipePreview = motionTarget;
               swipePreview.animate().cancel();
               swipeGrabAt = dx;
               swipeGrabOffset = swipePreview.getTranslationX();
@@ -11108,10 +11457,6 @@ public final class MainActivity extends Activity {
         getSystemService(android.view.accessibility.AccessibilityManager.class);
     if (manager != null && manager.isTouchExplorationEnabled()) return false;
     int[] where = new int[2];
-    workspace.getLocationOnScreen(where);
-    int verticalInset = Math.max(dp(15), Math.round(workspace.getHeight() * .10f));
-    if (e.getRawY() <= where[1] + verticalInset
-        || e.getRawY() >= where[1] + workspace.getHeight() - verticalInset) return false;
     int leftEdge = dp(28), rightEdge = leftEdge;
     if (Build.VERSION.SDK_INT >= 29 && root.getRootWindowInsets() != null) {
       android.graphics.Insets system = root.getRootWindowInsets().getSystemGestureInsets();
@@ -11121,6 +11466,19 @@ public final class MainActivity extends Activity {
     root.getLocationOnScreen(where);
     if (e.getRawX() <= where[0] + leftEdge
         || e.getRawX() >= where[0] + root.getWidth() - rightEdge) return false;
+    if (landscapeSectionNavigation()) {
+      // In a side-by-side Drawer/Words layout a horizontal content drag has meaning.
+      // Only the visible section tabs opt in, never playback, seek, page panes or rails.
+      View tabs = navigation;
+      if (tabs == null || !tabs.isAttachedToWindow() || !tabs.isShown()) return false;
+      tabs.getLocationOnScreen(where);
+      return MainPageSwipe.containsTabOrigin(e.getRawX(), e.getRawY(), where[0], where[1],
+          tabs.getWidth(), tabs.getHeight());
+    }
+    workspace.getLocationOnScreen(where);
+    int verticalInset = Math.max(dp(15), Math.round(workspace.getHeight() * .10f));
+    if (e.getRawY() <= where[1] + verticalInset
+        || e.getRawY() >= where[1] + workspace.getHeight() - verticalInset) return false;
     if (kanaRail != null) {
       kanaRail.getLocationOnScreen(where);
       if (e.getRawX() >= where[0] && e.getRawX() < where[0] + kanaRail.getWidth()
@@ -11137,11 +11495,17 @@ public final class MainActivity extends Activity {
     return true;
   }
 
+  private View mainPageMotionTarget(String section) {
+    // Move both panes as one screen without moving the navigation or the media.
+    return workspace != null && landscapeSectionNavigation() && MainPageSwipe.isMainPage(section)
+        ? workspace : body;
+  }
+
   private void finishSwipePreview(boolean settle) {
     View preview = swipePreview;
     swipePreview = null;
     if (preview == null) return;
-    if (settle && preview == body && motion())
+    if (settle && preview == mainPageMotionTarget(page) && motion())
       preview.animate().translationX(0f).translationY(0f).alpha(1f)
           .setDuration(MainPageSwipe.RETURN_MS)
           .setInterpolator(PAGE_SLIDE).start();

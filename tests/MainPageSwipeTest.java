@@ -14,6 +14,16 @@ public class MainPageSwipeTest {
     check("home".equals(MainPageSwipe.target("vocab", -100)), "Swipe left from Words to center");
     check(MainPageSwipe.target("vocab", 100) == null && MainPageSwipe.target("apps", -100) == null,
         "No wraparound");
+    check(MainPageSwipe.containsTabOrigin(481, 312, 420, 294, 280, 48),
+        "Landscape swipe begins over the visible navigation tabs");
+    check(!MainPageSwipe.containsTabOrigin(310, 312, 420, 294, 280, 48),
+        "Adjacent playback and scrubber do not start a section swipe");
+    check(!MainPageSwipe.containsTabOrigin(481, 293, 420, 294, 280, 48),
+        "Workspace above the dock does not start a landscape section swipe");
+    check(!MainPageSwipe.containsTabOrigin(700, 312, 420, 294, 280, 48)
+        && !MainPageSwipe.containsTabOrigin(481, 342, 420, 294, 280, 48)
+        && !MainPageSwipe.containsTabOrigin(420, 294, 420, 294, 0, 48),
+        "Use half-open measured bounds, not the system edge or an unlaid-out dock");
     check(MainPageSwipe.axis(13, 4, 18) == MainPageSwipe.Axis.UNDECIDED, "Small movement");
     check(MainPageSwipe.axis(-42, 5, 18) == MainPageSwipe.Axis.HORIZONTAL, "Clear horizontal");
     check(MainPageSwipe.axis(19, -42, 18) == MainPageSwipe.Axis.VERTICAL, "Clear vertical");

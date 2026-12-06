@@ -26,6 +26,12 @@ final class MainPageSwipe {
     return orderOf(page) >= 0;
   }
 
+  /** The landscape gesture begins on the dock's actual navigation region, not the body. */
+  static boolean containsTabOrigin(float x, float y, int left, int top, int width, int height) {
+    return width > 0 && height > 0 && x >= left && x < (float) left + width
+        && y >= top && y < (float) top + height;
+  }
+
   static Axis axis(float dx, float dy, float slop) {
     float x = Math.abs(dx), y = Math.abs(dy);
     if (x >= slop && x >= 1.4f * y) return Axis.HORIZONTAL;

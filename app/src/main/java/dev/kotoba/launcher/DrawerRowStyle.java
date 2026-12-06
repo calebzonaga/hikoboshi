@@ -16,6 +16,14 @@ final class DrawerRowStyle {
     kana = "kana".equals(language);
   }
 
+  static boolean canPairInLandscape(int configuredWidth, int sideInsets, float fontScale) {
+    if (configuredWidth < 690 || !(fontScale > 0f && fontScale <= 1f)) return false;
+    // Reserve the kana rail, sheet/body gutters and center gutter (91dp), plus a
+    // conservative initial system inset until the latest window insets are available.
+    int width = Math.min(configuredWidth, 860) - Math.max(64, sideInsets) - 91;
+    return width >= 2 * 254;
+  }
+
   String label(String title, String reading) {
     return kana && !reading.isEmpty() ? reading : title;
   }

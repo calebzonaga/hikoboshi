@@ -24,10 +24,14 @@ final class DrawerViewport<T> {
   }
 
   int restoredScrollY(ToIntFunction<T> updatedTop) {
+    return restoredScrollY(updatedTop, scrollY);
+  }
+
+  int restoredScrollY(ToIntFunction<T> updatedTop, int fallback) {
     for (int i = 0; i < visible.size(); i++) {
       int top = updatedTop.applyAsInt(visible.get(i));
       if (top >= 0) return Math.max(0, top - offsets.get(i));
     }
-    return scrollY;
+    return fallback;
   }
 }
