@@ -43,5 +43,6 @@ jobs:
             qa-evidence/*.txt
             qa-evidence/*.log
             qa-evidence/*.png
+            qa-evidence/*.xml
           if-no-files-found: ignore
           retention-days: 5

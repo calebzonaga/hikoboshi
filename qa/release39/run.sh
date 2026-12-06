@@ -21,6 +21,8 @@ emulator -avd HikoboshiLayout39 -port 5554 -no-window -no-audio -no-snapshot -no
 pid=$!
 finish() {
   set +e
+  timeout 8 adb exec-out screencap -p > "$E/final-window.png"
+  timeout 8 adb shell dumpsys window > "$E/final-window.txt"
   timeout 10 adb logcat -d -t 300 > "$E/logcat.txt"
   timeout 10 adb logcat -b crash -d > "$E/crashes.txt"
   kill "$pid" 2>/dev/null

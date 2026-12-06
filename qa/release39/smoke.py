@@ -37,7 +37,9 @@ def wait(fn, description, maximum=30):
 def items():
     sh("rm", "-f", "/data/local/tmp/hiko039.xml")
     sh("uiautomator", "dump", "/data/local/tmp/hiko039.xml")
-    root = ET.fromstring(adb("exec-out", "cat", "/data/local/tmp/hiko039.xml"))
+    xml = adb("exec-out", "cat", "/data/local/tmp/hiko039.xml")
+    (E / "last-window.xml").write_text(xml, encoding="utf-8")
+    root = ET.fromstring(xml)
     rows = list(root.iter("node"))
     for n in rows:
         if "isn't responding" in n.get("text", "") or "keeps stopping" in n.get("text", ""):
@@ -136,7 +138,12 @@ sh("input", "swipe", x, y, x, y, 670)
 sign = lambda n: description(n) == "彦星駅 · Hikoboshi Station"
 board = lambda n: description(n) == "発車案内 · Departures"
 sx = bounds(locate(sign, "station sign"))
-bx = bounds(locate(board, "departures heading"))
+screenshot("station-open-before-selection")
+heading = find(items(), board)
+rows = [n for n in items() if re.search(r"Platform \d+ · ", description(n))]
+assert heading is not None and rows, (
+    "Departures heading or rows missing", [description(n) for n in items() if description(n)])
+bx = bounds(heading)
 assert bx[0] >= sx[2] and abs(sx[1] - bx[1]) < 40, (sx, bx)
 platform = lambda i: lambda n: f"Platform {i} · " in description(n)
 click(locate(platform(2), "platform 2"))
