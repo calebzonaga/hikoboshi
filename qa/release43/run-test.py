@@ -26,6 +26,9 @@ def upload(path, name):
 def put(path, internal):
     upload(path,"incoming")
     sh("cat "+G+"/incoming | run-as "+PKG+" sh -c "+repr("cat > "+internal))
+class Node(ET.Element):
+    def __bool__(self): return True
+
 def wait(tag, predicate):
     last=""
     for i in range(6):
@@ -33,7 +36,7 @@ def wait(tag, predicate):
             print(sh("uiautomator dump "+G+"/window.xml"),flush=True)
             last=a("exec-out","cat",G+"/window.xml")
             (out/(tag+f"-{i}.xml")).write_text(last)
-            nodes=list(ET.fromstring(last).iter("node"))
+            nodes=list(ET.fromstring(last, parser=ET.XMLParser(target=ET.TreeBuilder(element_factory=Node))).iter("node"))
             if predicate(nodes): return nodes
         except (subprocess.SubprocessError,ET.ParseError): pass
         time.sleep(1)
@@ -111,15 +114,15 @@ with tempfile.TemporaryDirectory() as temp:
         else: raise AssertionError("Data settings not found")
         for _ in range(4):
             try:
-                ns=wait(name+"-update",lambda xs:find(xs,r"更新をインストール|Install verified update")
-                        or find(xs,r"更新を確認|Check for updates"))
+                ns=wait(name+"-update",lambda xs:find(xs,r"更新をインストール|Install verified update",clickable=True)
+                        if verified else find(xs,r"更新を確認|Check for updates",clickable=True))
                 break
             except AssertionError:
                 sh("input swipe 360 1050 360 420 330")
         else: raise AssertionError("Update controls not found")
         assert (find(ns,r"更新をインストール|Install verified update",clickable=True) is not None) == verified, name
         assert ("verified_ticket" in run("cat shared_prefs/official_updates.xml")) == expect_kept, name
-        print("PASS",name,flush=True)
+        print("PASS verified-state",name,flush=True)
         if verified:
             focus=sh("dumpsys activity activities")
             assert "mResumedActivity" not in focus or PKG in focus.split("mResumedActivity")[-1].splitlines()[0], "An installer launched automatically"
@@ -134,6 +137,7 @@ with tempfile.TemporaryDirectory() as temp:
                 wait("permission-roundtrip",lambda xs:find(xs,r"更新をインストール|Install verified update",clickable=True))
             # Deliberately do not approve an install over the different QA debug signer.
             sh("am force-stop "+PKG)
+        print("PASS",name,flush=True)
 crashes=a("logcat","-b","crash","-d")
 (out/"crash.log").write_text(crashes)
 assert PKG not in crashes
