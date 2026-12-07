@@ -85,6 +85,7 @@ public final class MainActivity extends Activity {
   private boolean betaQueueArmed, betaOpenWanted, betaClosing;
   private boolean betaSwipeArmed, betaSwipeHiding, betaSwipeConsumed;
   private float betaSwipeX, betaSwipeY;
+  private View betaSwipeOwner;
   private final int[] betaTouchLocation = new int[2];
   private MediaController betaExternal;
   private BetaPlayerView betaPlayerView;
@@ -13922,10 +13923,16 @@ public final class MainActivity extends Activity {
         && !betaPlayerView.blocksLandscapeDismissAt(x, y);
   }
 
+  private void disarmBetaSwipe() {
+    betaSwipeArmed = false;
+    betaSwipeOwner = null;
+  }
+
   private boolean handleBetaSwipe(MotionEvent e) {
     int action = e.getActionMasked();
     if (action == MotionEvent.ACTION_DOWN) {
-      betaSwipeArmed = betaSwipeConsumed = false;
+      disarmBetaSwipe();
+      betaSwipeConsumed = false;
       if (!betaEnabled() || LauncherDialog.isShowing(this)) return false;
       android.view.accessibility.AccessibilityManager access =
           getSystemService(android.view.accessibility.AccessibilityManager.class);
@@ -13942,34 +13949,46 @@ public final class MainActivity extends Activity {
                       betaLayer.getPaddingTop() + dp(24))
                   || betaDismissDisplayGap(dismissSurface, betaSwipeX, betaSwipeY))
           : canStartHomeVerticalSwipe(e, landscape, !landscape);
-    } else if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP) {
-      boolean consumed = betaSwipeConsumed;
-      betaSwipeArmed = betaSwipeConsumed = false;
-      return consumed;
-    } else if (e.getPointerCount() != 1) betaSwipeArmed = false;
-    else if (action == MotionEvent.ACTION_MOVE && betaSwipeArmed) {
-      if (!betaSwipeHiding && (favoriteGripOwner != null || swallowSectionGesture
-          || LauncherDialog.isShowing(this) || !page.equals("home") || editing || expanding)) {
-        betaSwipeArmed = false;
-        return false;
-      }
-      float dx = e.getRawX() - betaSwipeX, dy = e.getRawY() - betaSwipeY;
-      int threshold = dp(MainPageSwipe.playerSwipeTravel(isLandscapePlayerGesture(), betaSwipeHiding));
-      if (MainPageSwipe.qualifiesHomeVertical(dx, dy, threshold,
-          betaSwipeHiding)) {
-        cancelChildTouch(e);
-        clearWorkspaceGesture();
-        betaSwipeArmed = false;
-        betaSwipeConsumed = true;
-        if (betaSwipeHiding) {
-          if (betaLayer != null && !betaClosing) {
-            closeBetaPlayer(true);
-            sound("back");
-          }
-        } else summonBetaPlayer();
-      } else if (Math.abs(dx) > dp(30) && Math.abs(dx) > Math.abs(dy)) betaSwipeArmed = false;
+      if (betaSwipeArmed) betaSwipeOwner = betaSwipeHiding ? betaLayer : workspace;
+      return false;
     }
-    return betaSwipeConsumed;
+    boolean released = action == MotionEvent.ACTION_UP;
+    if (action == MotionEvent.ACTION_CANCEL || (betaSwipeConsumed && released)) {
+      boolean consumed = betaSwipeConsumed;
+      disarmBetaSwipe();
+      betaSwipeConsumed = false;
+      return consumed;
+    }
+    if (betaSwipeConsumed) return true;
+    if (e.getPointerCount() != 1 || action == MotionEvent.ACTION_POINTER_DOWN
+        || action == MotionEvent.ACTION_POINTER_UP) {
+      disarmBetaSwipe();
+      return false;
+    }
+    if (!betaSwipeArmed || (action != MotionEvent.ACTION_MOVE && !released)) return false;
+    boolean sameSurface = betaSwipeHiding ? betaLayer == betaSwipeOwner && !betaClosing
+        : workspace == betaSwipeOwner && betaLayer == null && favoriteGripOwner == null
+            && !swallowSectionGesture && page.equals("home") && !editing && !expanding;
+    if (!sameSurface || !betaEnabled() || LauncherDialog.isShowing(this)) {
+      disarmBetaSwipe();
+      return false;
+    }
+    float dx = e.getRawX() - betaSwipeX, dy = e.getRawY() - betaSwipeY;
+    int threshold = dp(MainPageSwipe.playerSwipeTravel(isLandscapePlayerGesture(), betaSwipeHiding));
+    // A fast swipe can first cross the threshold in the final sample.
+    if (MainPageSwipe.qualifiesHomeVertical(dx, dy, threshold, betaSwipeHiding)) {
+      cancelChildTouch(e);
+      clearWorkspaceGesture();
+      disarmBetaSwipe();
+      betaSwipeConsumed = !released;
+      if (betaSwipeHiding) {
+        closeBetaPlayer(true);
+        sound("back");
+      } else summonBetaPlayer();
+      return true;
+    }
+    if (released || (Math.abs(dx) > dp(30) && Math.abs(dx) > Math.abs(dy))) disarmBetaSwipe();
+    return false;
   }
 
   @Override
