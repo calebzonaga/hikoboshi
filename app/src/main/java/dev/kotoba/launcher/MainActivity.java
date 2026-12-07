@@ -7122,7 +7122,7 @@ public final class MainActivity extends Activity {
     private final int threshold = ViewConfiguration.get(MainActivity.this).getScaledTouchSlop() * 2;
     private int current;
     private float startX, startY;
-    private boolean dragging;
+    private boolean dragging, releaseArmed;
     private View center;
 
     HorizontalAppSelector() {
@@ -7269,13 +7269,51 @@ public final class MainActivity extends Activity {
       cards.addView(card, weight);
     }
 
+    @Override public boolean dispatchTouchEvent(MotionEvent e) {
+      int action = e.getActionMasked();
+      if (action == MotionEvent.ACTION_DOWN) {
+        releaseArmed = true;
+      } else if (e.getPointerCount() != 1 || action == MotionEvent.ACTION_POINTER_DOWN
+          || action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_CANCEL) {
+        releaseArmed = false;
+      } else if (action == MotionEvent.ACTION_UP) {
+        boolean armed = releaseArmed;
+        releaseArmed = false;
+        float dx = e.getX() - startX, dy = e.getY() - startY;
+        if (armed && !dragging && isAttachedToWindow() && horizontalAppSelector == this
+            && page.equals("apps") && !editing && !expanding
+            && !LauncherDialog.isShowing(MainActivity.this)
+            && HorizontalDrawerSelection.horizontalDrag(dx, dy, threshold)) {
+          android.view.accessibility.AccessibilityManager manager =
+              getSystemService(android.view.accessibility.AccessibilityManager.class);
+          if (manager == null || !manager.isTouchExplorationEnabled()) {
+            // The finger can cross slop on release. Cancel the card before it can click.
+            MotionEvent cancel = MotionEvent.obtain(e);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            try { super.dispatchTouchEvent(cancel); } finally { cancel.recycle(); }
+            settleHorizontalDrag(dx);
+            return true;
+          }
+        }
+      }
+      return super.dispatchTouchEvent(e);
+    }
+
+    private void settleHorizontalDrag(float dx) {
+      int direction = dx < 0f ? 1 : -1;
+      if (HorizontalDrawerSelection.step(current, direction, apps.size()) != current) {
+        sound("navigate");
+        move(direction, false);
+      }
+    }
+
     @Override public boolean onInterceptTouchEvent(MotionEvent e) {
       int action = e.getActionMasked();
       if (action == MotionEvent.ACTION_DOWN) {
         startX = e.getX();
         startY = e.getY();
         dragging = false;
-      } else if (action == MotionEvent.ACTION_MOVE && e.getPointerCount() == 1
+      } else if (action == MotionEvent.ACTION_MOVE && releaseArmed && e.getPointerCount() == 1
           && HorizontalDrawerSelection.horizontalDrag(e.getX() - startX, e.getY() - startY, threshold)) {
         android.view.accessibility.AccessibilityManager manager =
             getSystemService(android.view.accessibility.AccessibilityManager.class);
@@ -7293,13 +7331,8 @@ public final class MainActivity extends Activity {
       if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP
           || action == MotionEvent.ACTION_POINTER_DOWN) {
         float dx = e.getX() - startX, dy = e.getY() - startY;
-        if (action == MotionEvent.ACTION_UP && HorizontalDrawerSelection.horizontalDrag(dx, dy, threshold)) {
-          int direction = dx < 0f ? 1 : -1;
-          if (HorizontalDrawerSelection.step(current, direction, apps.size()) != current) {
-            sound("navigate");
-            move(direction, false);
-          }
-        }
+        if (action == MotionEvent.ACTION_UP && HorizontalDrawerSelection.horizontalDrag(dx, dy, threshold))
+          settleHorizontalDrag(dx);
         dragging = false;
         getParent().requestDisallowInterceptTouchEvent(false);
       }
