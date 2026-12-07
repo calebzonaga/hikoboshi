@@ -277,7 +277,7 @@ public final class MainActivity extends Activity {
   private HandheldBatteryDrawable notchBatteryIcon;
   private boolean batteryIndicatorDirty = true, wifiIndicatorDirty = true;
   private int cachedBattery = -1, cachedWifiBars = WifiBadgeSignal.UNKNOWN;
-  private TextView indicatorsRenderedFor;
+  private TextView wifiRenderedFor, batteryRenderedFor;
   private int displayedBattery = -1, displayedWifiBars = WifiBadgeSignal.UNKNOWN;
   private boolean displayedBattery80Mode, cachedCharging, displayedCharging;
   private static final String MEDIA_WAVE = "mediaWave";
@@ -2090,7 +2090,7 @@ public final class MainActivity extends Activity {
     libraryList = null;
     addEpubControl = null;
     clock = null;
-    indicatorsRenderedFor = null;
+    wifiRenderedFor = batteryRenderedFor = null;
     weatherMarker = localWeather = tokyoWeather = null;
     notchWifi = notchBattery = notchHeadphones = null;
     notchBatteryIcon = null;
@@ -5114,38 +5114,37 @@ public final class MainActivity extends Activity {
         cachedWifiBars = readWifiBadge();
         wifiIndicatorDirty = false;
       }
-      int actual = cachedBattery, wifiBars = cachedWifiBars;
-      boolean capMode = flag(BatteryDisplayScale.PREF, false);
-      if (indicatorsRenderedFor == notchWifi && actual == displayedBattery
-          && capMode == displayedBattery80Mode && wifiBars == displayedWifiBars
-          && cachedCharging == displayedCharging) return;
-      indicatorsRenderedFor = notchWifi;
-      displayedBattery = actual;
-      displayedBattery80Mode = capMode;
-      displayedCharging = cachedCharging;
-      displayedWifiBars = wifiBars;
-      int level = BatteryDisplayScale.displayedPercent(actual, capMode);
-      String battery = level == BatteryDisplayScale.UNKNOWN ? "" : level + "%";
-      String batteryDescription = BatteryDisplayScale.description(actual, capMode)
-          + (cachedCharging ? " · 充電中 · Charging" : "");
-      if (notchBatteryIcon != null) {
-        notchBatteryIcon.setBatteryPercent(level);
-        notchBatteryIcon.setCharging(cachedCharging);
-      }
-      String wifiDescription = WifiBadgeSignal.description(wifiBars);
-      String wifiHeading = WifiBadgeSignal.label(wifiBars);
-      String wifiReading = wifiBars == WifiBadgeSignal.DISCONNECTED ? "みせつぞく"
-          : wifiBars == WifiBadgeSignal.UNKNOWN ? "ふめい" : "";
-      if (notchWifi != null) {
+      int wifiBars = cachedWifiBars;
+      if (wifiRenderedFor != notchWifi || wifiBars != displayedWifiBars) {
+        String description = WifiBadgeSignal.description(wifiBars);
+        String reading = wifiBars == WifiBadgeSignal.DISCONNECTED ? "みせつぞく"
+            : wifiBars == WifiBadgeSignal.UNKNOWN ? "ふめい" : "";
         notchWifi.setText(wifiBadge(wifiBars));
-        notchWifi.setContentDescription(wifiDescription);
-        explainLabel(notchWifi, wifiHeading, wifiReading, wifiDescription);
+        notchWifi.setContentDescription(description);
+        explainLabel(notchWifi, WifiBadgeSignal.label(wifiBars), reading, description);
+        wifiRenderedFor = notchWifi;
+        displayedWifiBars = wifiBars;
       }
-      if (notchBattery != null) {
+      int actual = cachedBattery;
+      boolean capMode = flag(BatteryDisplayScale.PREF, false);
+      if (batteryRenderedFor != notchBattery || actual != displayedBattery
+          || capMode != displayedBattery80Mode || cachedCharging != displayedCharging) {
+        int level = BatteryDisplayScale.displayedPercent(actual, capMode);
+        String battery = level == BatteryDisplayScale.UNKNOWN ? "" : level + "%";
+        String description = BatteryDisplayScale.description(actual, capMode)
+            + (cachedCharging ? " · 充電中 · Charging" : "");
+        if (notchBatteryIcon != null) {
+          notchBatteryIcon.setBatteryPercent(level);
+          notchBatteryIcon.setCharging(cachedCharging);
+        }
         notchBattery.setText(battery);
-        notchBattery.setContentDescription(batteryDescription);
+        notchBattery.setContentDescription(description);
         explainLabel(notchBattery, cachedCharging ? "電 · 充電中" : "電池",
-            cachedCharging ? "でん · じゅうでんちゅう" : "でんち", batteryDescription);
+            cachedCharging ? "でん · じゅうでんちゅう" : "でんち", description);
+        batteryRenderedFor = notchBattery;
+        displayedBattery = actual;
+        displayedBattery80Mode = capMode;
+        displayedCharging = cachedCharging;
       }
     });
   }

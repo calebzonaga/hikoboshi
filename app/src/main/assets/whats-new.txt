@@ -1,3 +1,3 @@
-0.2.62
+0.2.63
 
-• Reader dictionary examples now stop at halfwidth Japanese full stops (｡), preserving the original punctuation in shared text.
+• Wi-Fi and battery badges now refresh independently. Changing either no longer redraws the other.
