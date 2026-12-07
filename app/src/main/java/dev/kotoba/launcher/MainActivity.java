@@ -184,6 +184,7 @@ public final class MainActivity extends Activity {
         if (minuteTickNeeded()) handler.post(tick);
         refreshVisibleDaily();
         updateMedia();
+        if (active && mediaProbeDeferred) queueMediaConnectionProbe(mediaProbeDelayMs);
         refreshDeviceIndicatorsNow();
         watchHeadphoneStatus();
         maybeShowBackupPreview();
@@ -195,6 +196,11 @@ public final class MainActivity extends Activity {
         connectionIndicators.cancel();
         stopHeadphoneStatus();
         handler.removeCallbacks(mediaProgress);
+        handler.removeCallbacks(refreshMediaDock);
+        if (handler.hasCallbacks(refreshMediaSession)) {
+          handler.removeCallbacks(refreshMediaSession);
+          mediaProbeDeferred = true;
+        }
       }
     }
   };
@@ -370,6 +376,8 @@ public final class MainActivity extends Activity {
   private boolean listeningToMedia;
   private static final long[] MEDIA_RETRY_DELAYS_MS = {350L, 900L, 1800L};
   private int mediaRetryAttempt;
+  private boolean mediaProbeDeferred;
+  private long mediaProbeDelayMs;
   private final Runnable refreshMediaSession = this::refreshMediaConnection;
   private long updatedMinute = -1;
   private final MediaSessionManager.OnActiveSessionsChangedListener sessionsListener =
@@ -635,7 +643,7 @@ public final class MainActivity extends Activity {
     mediaSessionUnavailable = false;
     updateMedia();
     cancelMediaConnectionRetry();
-    if (root != null) handler.postDelayed(refreshMediaSession, 180L);
+    if (root != null) queueMediaConnectionProbe(180L);
     handler.removeCallbacks(tick);
     if (minuteTickNeeded()) handler.post(tick);
     syncPracticeFlame();
@@ -8362,6 +8370,10 @@ public final class MainActivity extends Activity {
 
   private void refreshMediaConnection() {
     if (!active || isFinishing() || isDestroyed() || degraded) return;
+    if (!screenInteractive) {
+      if (!mediaProbeDeferred) queueMediaConnectionProbe(180L);
+      return;
+    }
     try {
       mediaAccessGranted = null;
       mediaAccessGranted = notificationAccess();
@@ -8381,17 +8393,25 @@ public final class MainActivity extends Activity {
     }
   }
 
+  private void queueMediaConnectionProbe(long delayMs) {
+    // Keep one owed probe and its delay, not a running retry loop while locked.
+    mediaProbeDelayMs = delayMs;
+    mediaProbeDeferred = !screenInteractive;
+    if (screenInteractive) handler.postDelayed(refreshMediaSession, delayMs);
+  }
+
   private void cancelMediaConnectionRetry() {
     handler.removeCallbacks(refreshMediaSession);
+    mediaProbeDeferred = false;
     mediaRetryAttempt = 0;
   }
 
   private void scheduleMediaConnectionRetry() {
     if (!active || isFinishing() || isDestroyed() || degraded
         || !Boolean.TRUE.equals(mediaAccessGranted)
-        || handler.hasCallbacks(refreshMediaSession)
+        || mediaProbeDeferred || handler.hasCallbacks(refreshMediaSession)
         || mediaRetryAttempt >= MEDIA_RETRY_DELAYS_MS.length) return;
-    handler.postDelayed(refreshMediaSession, MEDIA_RETRY_DELAYS_MS[mediaRetryAttempt++]);
+    queueMediaConnectionProbe(MEDIA_RETRY_DELAYS_MS[mediaRetryAttempt++]);
   }
 
   private void mediaConnectionUnavailable(RuntimeException failure) {
