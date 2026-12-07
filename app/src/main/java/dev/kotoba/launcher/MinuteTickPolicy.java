@@ -22,6 +22,11 @@ final class MinuteTickPolicy {
     return 60_000L - Math.floorMod(wallTimeMs, 60_000L) + 75L;
   }
 
+  static long nextDayDelayMs(ZonedDateTime selected) {
+    Instant next = selected.toLocalDate().plusDays(1).atStartOfDay(selected.getZone()).toInstant();
+    return Math.max(1L, next.toEpochMilli() - selected.toInstant().toEpochMilli() + 75L);
+  }
+
   static long nextAppearanceDelayMs(ZonedDateTime selected, boolean displayingLight) {
     Instant now = selected.toInstant();
     long wallTime = now.toEpochMilli();

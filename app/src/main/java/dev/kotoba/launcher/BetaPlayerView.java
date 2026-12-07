@@ -40,11 +40,15 @@ final class BetaPlayerView extends LinearLayout {
     default void onTrackSelected(int index) {}
     default void onSeekBy(long deltaMs) {}
     default void onFeedback(Feedback feedback) {}
+    default boolean onExamine(View anchor, String japanese, String reading, String meaning) { return false; }
   }
 
   private static final double STEP = Math.PI / 7d;
   private static final int QUEUE = 0, IMPORT = 1, EXTERNAL = 2, CLOSE = 3;
   private static final long SEEK_STEP_MS = 10_000;
+  private static final String NO_TRACK = "再生する項目なし · No track";
+  private static final String LOCAL_TRACK = "本体のMP3 · Local MP3";
+  private static final String EXTERNAL_TRACK = "外部プレーヤー · External player";
   private static final int EDGE = BetaPlayerLayout.EDGE, GAP = BetaPlayerLayout.GAP;
   private final Listener listener;
   private final ActionFeedback.Detents detents = new ActionFeedback.Detents();
@@ -61,9 +65,9 @@ final class BetaPlayerView extends LinearLayout {
   private ShinkansenView scenicTrain;
   private final FrameLayout scenicRail;
   private boolean wideScenicRail;
-  private int scenicLaneWidth;
+  private int scenicLaneWidth, scenicGlassWash;
   private final android.graphics.Rect scenicVisible = new android.graphics.Rect();
-  private boolean scenicMotion, portraitAlbum;
+  private boolean scenicMotion, portraitAlbum, wideArtwork, scenicRailFits;
   private final Wheel wheel;
   private final TextView caption, title, artist, time, playPause, previous, next, menu, confirm;
   private final WaveSeekBar progress;
@@ -80,8 +84,13 @@ final class BetaPlayerView extends LinearLayout {
   private static final int LCD_TOP = 0xffcee1c0, LCD_BOTTOM = 0xffb8cda9;
   private static final int LCD_INK = 0xff1f2f24, LCD_MUTED = 0xff384a38, LCD_ACCENT = 0xff214e38;
 
-  private int screenTop() { return dark ? well : LCD_TOP; }
-  private int screenBottom() { return dark ? background : LCD_BOTTOM; }
+  private boolean oledScreen() { return dark && background == Color.BLACK && well == Color.BLACK; }
+  private int screenTop() {
+    return oledScreen() ? blend(0xff0b171e, accent, .06f) : dark ? well : LCD_TOP;
+  }
+  private int screenBottom() {
+    return oledScreen() ? blend(0xff040a10, accent, .025f) : dark ? background : LCD_BOTTOM;
+  }
   private int screenInk() { return dark ? foreground : LCD_INK; }
   private int screenMuted() { return dark ? muted : LCD_MUTED; }
   private int screenAccent() { return dark ? accent : LCD_ACCENT; }
@@ -129,7 +138,7 @@ final class BetaPlayerView extends LinearLayout {
     caption.setSingleLine(true);
     caption.setEllipsize(TextUtils.TruncateAt.END);
     caption.setAccessibilityHeading(true);
-    header.addView(caption, new LayoutParams(-1, -2));
+    header.addView(caption, new LayoutParams(0, -2, 1f));
     readout = new LinearLayout(context);
     readout.setOrientation(VERTICAL);
     readout.setPadding(0, dp(4), 0, dp(4));
@@ -140,6 +149,13 @@ final class BetaPlayerView extends LinearLayout {
     readout.addView(track, new LayoutParams(-1, 0, 1));
     album = new FrameLayout(context) {
       @Override protected void onMeasure(int widthSpec, int heightSpec) {
+        if (wideArtwork) {
+          int height = MeasureSpec.getMode(heightSpec) == MeasureSpec.UNSPECIFIED
+              ? 0 : MeasureSpec.getSize(heightSpec);
+          int size = BetaPlayerLayout.landscapeArtworkSide(MeasureSpec.getSize(widthSpec), height);
+          super.onMeasure(exactAlbumSide(size), exactAlbumSide(size));
+          return;
+        }
         super.onMeasure(widthSpec, heightSpec);
         if (!portraitAlbum) return;
         int availableWidth = getMeasuredWidth(), availableHeight = getMeasuredHeight();
@@ -188,7 +204,11 @@ final class BetaPlayerView extends LinearLayout {
       @Override protected void dispatchDraw(Canvas canvas) {
         if (!(getBackground() instanceof ConsoleShellDrawable)) { super.dispatchDraw(canvas); return; }
         int save = canvas.save();
-        if (((ConsoleShellDrawable) getBackground()).clipInsetFace(canvas)) super.dispatchDraw(canvas);
+        if (((ConsoleShellDrawable) getBackground()).clipInsetFace(canvas)) {
+          super.dispatchDraw(canvas);
+          // One static tint inside the inset, leaving scenery detail and cadence intact.
+          canvas.drawColor(scenicGlassWash);
+        }
         canvas.restoreToCount(save);
       }
     };
@@ -210,6 +230,12 @@ final class BetaPlayerView extends LinearLayout {
     time = text("", 12);
     time.setGravity(Gravity.END);
     readout.addView(time, new LayoutParams(-1, -2));
+    // Examine only the readout and authored menu copy. The hardware controls
+    // keep their current touch and long-press behavior, including transport seek.
+    bindReadoutExamine(caption, this::examineCaption);
+    bindReadoutExamine(title, this::examineTrackTitle);
+    bindReadoutExamine(artist, this::examineTrackArtist);
+    bindReadoutExamine(time, this::examineTime);
 
     choices = new ListView(context);
     choices.setDividerHeight(0);
@@ -233,6 +259,7 @@ final class BetaPlayerView extends LinearLayout {
     adapter = new PlayerAdapter();
     choices.setAdapter(adapter);
     choices.setOnItemClickListener((parent, row, position, id) -> choose(position));
+    choices.setOnItemLongClickListener((parent, row, position, id) -> examineMenuRow(row, position));
     choices.setOnTouchListener((v, event) -> {
       if (event.getActionMasked() == MotionEvent.ACTION_DOWN
           && (choices.canScrollVertically(1) || choices.canScrollVertically(-1)))
@@ -316,6 +343,7 @@ final class BetaPlayerView extends LinearLayout {
 
   void setPixelStyle(boolean enabled) {
     pixelStyle = enabled;
+    wheel.updateRimPaint(enabled);
     wheel.invalidate();
     playPause.invalidate();
     previous.invalidate();
@@ -332,13 +360,14 @@ final class BetaPlayerView extends LinearLayout {
     setBackgroundColor(background);
     ConsoleShellDrawable panel = ConsoleShellDrawable.roundedMenu(dp(13), dp(2), screenTop(), screenBottom(), screenAccent())
         .pixelControl(pixelStyle, getResources().getDisplayMetrics().density);
-    if (dark) panel.neonOutline(accent, .46f);
+    if (dark) panel.neonOutline(accent, oledScreen() ? .64f : .46f);
     glass.setBackground(panel);
     albumShell = ConsoleShellDrawable.roundedMenu(dp(8), dp(1),
         screenBottom(), screenTop(), blend(screenBottom(), screenAccent(), .36f))
         .pixelControl(pixelStyle, getResources().getDisplayMetrics().density);
     applyAlbumFrame();
     int railFace = blend(screenBottom(), screenTop(), .32f);
+    scenicGlassWash = (screenAccent() & 0x00ffffff) | (dark ? 0x13000000 : 0x1b000000);
     scenicRail.setBackground(ConsoleShellDrawable.roundedMenu(dp(4), dp(1), railFace, railFace,
         blend(railFace, screenAccent(), .32f))
         .pixelControl(pixelStyle, getResources().getDisplayMetrics().density));
@@ -375,9 +404,8 @@ final class BetaPlayerView extends LinearLayout {
   void setTrack(CharSequence trackTitle, CharSequence trackArtist, boolean isPlaying,
       long progressMs, long durationMs, boolean isLocal) {
     local = isLocal;
-    updateText(title, TextUtils.isEmpty(trackTitle) ? "再生する項目なし · No track" : trackTitle);
-    updateText(artist, TextUtils.isEmpty(trackArtist) ? (local ? "本体のMP3 · Local MP3" :
-        "外部プレーヤー · External player") : trackArtist);
+    updateText(title, TextUtils.isEmpty(trackTitle) ? NO_TRACK : trackTitle);
+    updateText(artist, TextUtils.isEmpty(trackArtist) ? (local ? LOCAL_TRACK : EXTERNAL_TRACK) : trackArtist);
     updateText(playPause, isPlaying ? "Ⅱ" : "▶");
     String playLabel = isPlaying ? "一時停止 · Pause" : "再生 · Play";
     if (!TextUtils.equals(playPause.getContentDescription(), playLabel)) playPause.setContentDescription(playLabel);
@@ -419,7 +447,11 @@ final class BetaPlayerView extends LinearLayout {
     if (scenicTrain != null) scenicTrain.setMotionEnabled(false);
     scenicRail.removeAllViews();
     scenicTrain = train;
-    if (train == null) { scenicRail.setVisibility(GONE); return; }
+    if (train == null) {
+      scenicRailFits = false;
+      updateScenicRailVisibility();
+      return;
+    }
     train.addOnLayoutChangeListener((v, l, t, r, b, pl, pt, pr, pb) -> refreshScenicMotion());
     FrameLayout.LayoutParams stage = new FrameLayout.LayoutParams(-1, -1);
     stage.setMargins(dp(1), dp(1), dp(1), dp(1));
@@ -446,17 +478,42 @@ final class BetaPlayerView extends LinearLayout {
     int height = BetaAlbumAspect.scenicRailWidth((int) (scenicLaneWidth / density), landscape) == 0
         ? 0 : dp(BetaAlbumAspect.scenicRailHeight(landscape, (int) (paneWidth / density),
             (int) (paneHeight / density), getResources().getConfiguration().fontScale));
+    boolean inHeader = wideArtwork;
+    LinearLayout railHost = inHeader ? header : trackText;
+    if (scenicRail.getParent() != railHost) {
+      ((ViewGroup) scenicRail.getParent()).removeView(scenicRail);
+      railHost.addView(scenicRail, new LayoutParams(-2, 0));
+    }
     LayoutParams strip = (LayoutParams) scenicRail.getLayoutParams();
-    int gravity = track.getOrientation() == HORIZONTAL ? Gravity.START : Gravity.CENTER_HORIZONTAL;
+    int width = inHeader ? dp(BetaPlayerLayout.landscapeSceneryWidth((int) (scenicLaneWidth / density))) : -2;
+    if (inHeader) height = width > 0 ? Math.min(dp(18), height) : 0;
+    int gravity = inHeader ? Gravity.CENTER_VERTICAL : Gravity.CENTER_HORIZONTAL;
     int gap = height > 0 ? dp(4) : 0;
-    if (strip.height != height || strip.gravity != gravity || strip.topMargin != gap) {
+    if (strip.width != width || strip.height != height || strip.gravity != gravity
+        || strip.topMargin != (inHeader ? 0 : gap) || strip.getMarginStart() != (inHeader ? gap : 0)) {
+      strip.width = width;
       strip.height = height;
       strip.gravity = gravity;
-      strip.topMargin = gap;
+      strip.topMargin = inHeader ? 0 : gap;
+      strip.setMarginStart(inHeader ? gap : 0);
       scenicRail.setLayoutParams(strip);
     }
-    scenicRail.setVisibility(height > 0 ? VISIBLE : GONE);
+    scenicRailFits = height > 0;
+    updateScenicRailVisibility();
+  }
+
+  private void updateScenicRailVisibility() {
+    scenicRail.setVisibility(!menuOpen && scenicRailFits ? VISIBLE : GONE);
     refreshScenicMotion();
+  }
+
+  private void moveReadoutTiming(boolean wide) {
+    LinearLayout host = wide ? trackText : readout;
+    if (progress.getParent() == host) return;
+    ((ViewGroup) progress.getParent()).removeView(progress);
+    ((ViewGroup) time.getParent()).removeView(time);
+    host.addView(progress, new LayoutParams(-1, dp(24)));
+    host.addView(time, new LayoutParams(-1, -2));
   }
 
   private static int exactAlbumSide(int pixels) {
@@ -564,12 +621,16 @@ final class BetaPlayerView extends LinearLayout {
         portraitAlbum = !landscape;
         applyAlbumFrame();
       }
+      wideArtwork = wide;
+      moveReadoutTiming(wide);
       track.setOrientation(wide ? HORIZONTAL : VERTICAL);
       track.setGravity(wide ? Gravity.CENTER_VERTICAL : Gravity.CENTER_HORIZONTAL);
       int trackWidth = Math.max(0, glassWidth - glass.getPaddingLeft() - glass.getPaddingRight());
       if (wide) {
-        int albumWidth = BetaAlbumAspect.wideArtworkWidth(trackWidth, dp(242));
-        album.setLayoutParams(new LayoutParams(albumWidth, -1));
+        int laneReserve = BetaPlayerLayout.landscapeMetadataReserve(
+            getResources().getConfiguration().fontScale);
+        int albumWidth = BetaPlayerLayout.landscapeArtworkRoom(trackWidth, dp(laneReserve), dp(320));
+        album.setLayoutParams(new LayoutParams(albumWidth, -2));
         trackText.setLayoutParams(new LayoutParams(0, -2, 1));
         trackText.setPaddingRelative(dp(8), 0, 0, 0);
       } else {
@@ -579,8 +640,7 @@ final class BetaPlayerView extends LinearLayout {
         trackText.setLayoutParams(new LayoutParams(-1, -2));
         trackText.setPaddingRelative(0, dp(4), 0, 0);
       }
-      scenicLaneWidth = BetaAlbumAspect.scenicLaneWidth(trackWidth,
-          wide ? album.getLayoutParams().width : 0,
+      scenicLaneWidth = wide ? trackWidth : BetaAlbumAspect.scenicLaneWidth(trackWidth, 0,
           trackText.getPaddingLeft() + trackText.getPaddingRight());
       mountScenicTrain(landscape, glassWidth, screenHeight);
       title.setGravity(wide ? Gravity.START : Gravity.CENTER);
@@ -654,8 +714,16 @@ final class BetaPlayerView extends LinearLayout {
     menuOpen = true;
     int count = adapter.getCount();
     if (!opening && count <= 1) return;
-    if (!opening) focused = Math.floorMod(focused + direction, count);
-    refreshFocus(announce);
+    if (opening) refreshFocus(announce);
+    else {
+      int old = focused;
+      focused = Math.floorMod(focused + direction, count);
+      if (old != focused) {
+        adapter.rebindVisibleFocus(old);
+        adapter.rebindVisibleFocus(focused);
+      }
+      refreshFocusTarget(announce);
+    }
     if (detents.allows(true, SystemClock.uptimeMillis())) feedback(Feedback.DETENT);
   }
 
@@ -680,6 +748,65 @@ final class BetaPlayerView extends LinearLayout {
       default: break;
     }
     if (!queue) refreshFocus(false);
+  }
+
+  private void bindReadoutExamine(TextView text, View.OnLongClickListener examine) {
+    text.setHapticFeedbackEnabled(false);
+    text.setOnLongClickListener(examine);
+    text.setAccessibilityDelegate(new AccessibilityDelegate() {
+      @Override public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfo(host, info);
+        info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK);
+        info.addAction(new AccessibilityNodeInfo.AccessibilityAction(
+            AccessibilityNodeInfo.ACTION_LONG_CLICK, "意味・詳細 · Examine"));
+      }
+    });
+  }
+
+  private boolean examineCaption(View anchor) {
+    if (queue) return examine(anchor, "曲一覧", "きょくいちらん", "Your imported MP3 tracks.");
+    if (menuOpen) return examine(anchor, "メニュー", "", "The player menu.");
+    return examine(anchor, "再生中", "さいせいちゅう", "Now Playing shows the current track and its playback time.");
+  }
+
+  private boolean examineTrackTitle(View anchor) {
+    if (TextUtils.equals(title.getText(), NO_TRACK))
+      return examine(anchor, "再生する項目なし", "さいせいするこうもくなし", "No track is loaded.");
+    return examine(anchor, "曲名", "きょくめい", "Track title: " + AppNames.safeLabel(title.getText().toString()));
+  }
+
+  private boolean examineTrackArtist(View anchor) {
+    if (TextUtils.equals(artist.getText(), LOCAL_TRACK))
+      return examine(anchor, "本体のMP3", "ほんたいのエムピースリー", "An MP3 file on this device.");
+    if (TextUtils.equals(artist.getText(), EXTERNAL_TRACK))
+      return examine(anchor, "外部プレーヤー", "がいぶプレーヤー", "Playback from another media app.");
+    return examine(anchor, "曲の情報", "きょくのじょうほう",
+        "Track information: " + AppNames.safeLabel(artist.getText().toString()));
+  }
+
+  private boolean examineTime(View anchor) {
+    String elapsed = format(Math.max(0, lastElapsedSecond));
+    String total = lastDurationSecond < 0 ? "unknown" : format(lastDurationSecond);
+    return examine(anchor, "再生時間", "さいせいじかん", "Elapsed: " + elapsed + " · Total: " + total);
+  }
+
+  private boolean examineMenuRow(View anchor, int position) {
+    if (!menuOpen || position < 0 || position >= adapter.getCount()) return false;
+    if (queue) return position == tracks.size()
+        ? examine(anchor, "メニューに戻る", "メニューにもどる", "Return to the player menu.")
+        : examine(anchor, "曲名", "きょくめい", "Local track: " + AppNames.safeLabel(tracks.get(position)));
+    switch (position) {
+      case QUEUE: return examine(anchor, "曲一覧", "きょくいちらん", "Browse your imported MP3 tracks.");
+      case IMPORT: return examine(anchor, "MP3を追加", "エムピースリーをついか", "Choose MP3 files from this device.");
+      case EXTERNAL: return examine(anchor, "外部プレーヤー", "がいぶプレーヤー", "Switch back to playback from another media app.");
+      case CLOSE: return examine(anchor, "閉じる", "とじる", "Close this player screen.");
+      default: return false;
+    }
+  }
+
+  private boolean examine(View anchor, String japanese, String reading, String meaning) {
+    return listener != null && anchor.isAttachedToWindow() && anchor.isShown()
+        && listener.onExamine(anchor, japanese, reading, meaning);
   }
 
   private void emit(Action action) {
@@ -708,17 +835,24 @@ final class BetaPlayerView extends LinearLayout {
   private void refreshFocus(boolean announce) {
     readout.setVisibility(menuOpen ? GONE : VISIBLE);
     choices.setVisibility(menuOpen ? VISIBLE : GONE);
-    refreshScenicMotion();
+    updateScenicRailVisibility();
     caption.setText(queue ? "曲一覧 · LOCAL TRACKS"
         : menuOpen ? "メニュー · PLAYER MENU" : "再生中 · NOW PLAYING β");
     caption.setContentDescription(queue ? "Local tracks" : menuOpen ? "Player menu" : "Now Playing beta");
     menu.setContentDescription(queue ? "メニューに戻る · Back to menu"
         : menuOpen ? "再生画面に戻る · Back to now playing" : "メニュー · Open menu");
-    confirm.setContentDescription(menuOpen ? "選択 · Select: " + option(focused) : "選択 · Open menu");
     adapter.notifyDataSetChanged();
+    refreshFocusTarget(announce);
+  }
+
+  private void refreshFocusTarget(boolean announce) {
+    String optionText = menuOpen || announce ? option(focused) : "";
+    CharSequence description = menuOpen ? "選択 · Select: " + optionText : "選択 · Open menu";
+    if (!TextUtils.equals(confirm.getContentDescription(), description))
+      confirm.setContentDescription(description);
     if (focused < choices.getFirstVisiblePosition() || focused > choices.getLastVisiblePosition())
       choices.setSelection(focused);
-    if (announce) wheel.announceForAccessibility(option(focused));
+    if (announce) wheel.announceForAccessibility(optionText);
   }
 
   private TextView text(CharSequence value, int sp) {
@@ -814,12 +948,42 @@ final class BetaPlayerView extends LinearLayout {
     button.setTooltipText(button.getContentDescription() + " · " + description);
   }
 
+  private final class PlayerRow extends TextView {
+    int boundIndex = -1;
+    int boundRevision = -1;
+
+    PlayerRow() {
+      super(BetaPlayerView.this.getContext());
+      setTextSize(14);
+    }
+  }
+
   private final class PlayerAdapter extends BaseAdapter {
+    private int bindingRevision;
+
     @Override public int getCount() { return queue ? tracks.size() + 1 : CLOSE + 1; }
     @Override public String getItem(int index) { return option(index); }
     @Override public long getItemId(int index) { return index; }
+
+    @Override public void notifyDataSetChanged() {
+      bindingRevision++;
+      super.notifyDataSetChanged();
+    }
+
+    void rebindVisibleFocus(int index) {
+      int child = index - choices.getFirstVisiblePosition();
+      if (child < 0 || child >= choices.getChildCount()) return;
+      View target = choices.getChildAt(child);
+      if (!(target instanceof PlayerRow)) return;
+      PlayerRow row = (PlayerRow) target;
+      // A structural update may have queued a layout, and a recycled child
+      // can still be displaying the previous adapter mode or row position.
+      if (row.boundRevision == bindingRevision && row.boundIndex == index)
+        bindContent(row, index);
+    }
+
     @Override public View getView(int index, View convert, ViewGroup parent) {
-      TextView row = convert instanceof TextView ? (TextView) convert : text("", 14);
+      PlayerRow row = convert instanceof PlayerRow ? (PlayerRow) convert : new PlayerRow();
       row.setTypeface(typeface);
       row.setGravity(Gravity.CENTER_VERTICAL);
       row.setPadding(dp(8), dp(4), dp(8), dp(4));
@@ -827,6 +991,13 @@ final class BetaPlayerView extends LinearLayout {
       row.setSingleLine(true);
       row.setEllipsize(TextUtils.TruncateAt.END);
       row.setAutoSizeTextTypeUniformWithConfiguration(11, 15, 1, TypedValue.COMPLEX_UNIT_SP);
+      row.boundIndex = index;
+      row.boundRevision = bindingRevision;
+      bindContent(row, index);
+      return row;
+    }
+
+    private void bindContent(PlayerRow row, int index) {
       String value = option(index);
       boolean active = queue && index == actualTrack;
       row.setText((index == focused ? "›  " : "") + (active ? "✓  " : "") + value);
@@ -834,7 +1005,6 @@ final class BetaPlayerView extends LinearLayout {
       row.setBackgroundColor(index == focused ? blend(screenTop(), screenAccent(), dark ? .18f : .11f) : Color.TRANSPARENT);
       row.setContentDescription(value + (active ? " · Current track" : "")
           + (index == focused ? " · Highlighted" : ""));
-      return row;
     }
   }
 
@@ -895,6 +1065,10 @@ final class BetaPlayerView extends LinearLayout {
           x + radius, y + radius, step, path::moveTo, path::lineTo);
       path.close();
       return path;
+    }
+
+    void updateRimPaint(boolean pixel) {
+      ink.setAntiAlias(!pixel);
     }
 
     private void drawRim(Canvas canvas, int index, float x, float y, float radius) {

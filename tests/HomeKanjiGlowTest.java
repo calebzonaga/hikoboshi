@@ -14,6 +14,8 @@ final class HomeKanjiGlowTest {
       else if (tint != HomeKanjiGlow.NONE || HomeKanjiGlow.shadow(tint, false) != 0)
         throw new AssertionError("Unavailable weather must stay neutral");
     }
+    for (java.time.DayOfWeek day : java.time.DayOfWeek.values())
+      unique(all, HomeKanjiGlow.weekday(day));
     for (int theme = 0; theme < 4; theme++) {
       for (boolean light : new boolean[] {false, true}) {
         int[] colors = ThemePalette.colors(theme, light);
@@ -23,7 +25,7 @@ final class HomeKanjiGlowTest {
         }
       }
     }
-    System.out.println("13 unique Home glow hues, neutral missing weather, and Light/Dark/OLED contrast passed.");
+    System.out.println("20 unique Home glow hues, neutral missing weather, and Light/Dark/OLED contrast passed.");
   }
 
   private static void unique(Set<Integer> all, int tint) {

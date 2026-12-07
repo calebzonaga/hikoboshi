@@ -8,7 +8,7 @@ final class HomeQuickActions {
       "[\\p{L}_$][\\p{L}\\p{N}_$]*(?:\\.[\\p{L}_$][\\p{L}\\p{N}_$]*)*");
 
   enum BuiltIn {
-    STORY("story", "読む", "よむ", "本", "Book library. Hold to look up words in pasted text."),
+    STORY("story", "読む", "よむ", "本", "Book library. Hold to examine or look up words in pasted text."),
     DICTIONARY("dictionary", "辞書", "じしょ", "字", "Dictionary"),
     STUDY("study", "学ぶ", "まなぶ", "学", "Study apps"),
     NOTES("notes", "メモ", "", "記", "Notes");

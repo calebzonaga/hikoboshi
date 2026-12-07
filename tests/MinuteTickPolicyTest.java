@@ -19,6 +19,12 @@ public final class MinuteTickPolicyTest {
     check(!MinuteTickPolicy.needed(true, true, true, true, AppearanceMode.DAY_NIGHT),
         "Degraded UI must not keep a timer");
     check(MinuteTickPolicy.nextDelayMs(0L) == 60_075L, "Aligned minute delay");
+    check(MinuteTickPolicy.nextDayDelayMs(ZonedDateTime.parse(
+        "2026-12-06T16:00:00+09:00[Asia/Tokyo]")) == 28_800_075L,
+        "Static appearance weekday re-arms for Tokyo midnight, not minute polling");
+    check(MinuteTickPolicy.nextDayDelayMs(ZonedDateTime.parse(
+        "2026-03-08T00:00:00-05:00[America/New_York]")) == 82_800_075L,
+        "Weekday respects the 23-hour Atlanta spring day");
     check(MinuteTickPolicy.nextDelayMs(59_999L) == 76L, "Near-boundary delay");
     check(MinuteTickPolicy.nextDelayMs(-1L) == 76L, "Negative wall clock");
     delay("2026-12-06T16:00:00+09:00[Asia/Tokyo]", true, 7_200_075L,

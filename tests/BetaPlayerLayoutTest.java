@@ -43,6 +43,20 @@ public final class BetaPlayerLayoutTest {
     checkMirrored(stacked, BetaPlayerLayout.measure(252, 470, 360, 780, 0, true));
     checkMirrored(split, BetaPlayerLayout.measure(420, 260, 360, 780, 1, true));
     checkMirrored(shallow, BetaPlayerLayout.measure(560, 220, 360, 780, 1, true));
+    // Room starts below an existing fixed header and consumes no additional band.
+    int standardRoom = BetaPlayerLayout.landscapeArtworkRoom(527, 128, 320);
+    check(BetaPlayerLayout.landscapeArtworkSide(standardRoom, 250) == 250,
+        "wide LCD grows a square to its measured height while preserving metadata width");
+    int tightRoom = BetaPlayerLayout.landscapeArtworkRoom(155, 128, 320);
+    check(BetaPlayerLayout.landscapeArtworkSide(tightRoom, 255) == 78
+        && BetaPlayerLayout.landscapeArtworkSide(standardRoom, 160) == 160,
+        "compact width and short height cap the same square side");
+    check(BetaPlayerLayout.landscapeMetadataReserve(1.3f) > BetaPlayerLayout.landscapeMetadataReserve(1f),
+        "large text reserves additional lane width");
+    check(BetaPlayerLayout.landscapeSceneryWidth(527) == 128
+        && BetaPlayerLayout.landscapeSceneryWidth(230) == 86
+        && BetaPlayerLayout.landscapeSceneryWidth(190) == 0,
+        "header train shrinks or hides before competing with captions");
     System.out.println("MP3 glass, wheel and button sockets remain fixed in phone coordinates across rotation.");
   }
 

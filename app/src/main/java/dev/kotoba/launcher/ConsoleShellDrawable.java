@@ -39,7 +39,7 @@ final class ConsoleShellDrawable extends Drawable {
   private final Paint lip = new Paint(Paint.ANTI_ALIAS_FLAG);
   private Paint neonHalo;
   private int haloColor;
-  private Paint neonRim;
+  private Paint neonRim, pixelNeonCore;
   private Path neonContour;
   private RectF neonBounds;
   private float neonStrength, neonWidth;
@@ -99,9 +99,17 @@ final class ConsoleShellDrawable extends Drawable {
     face.setAntiAlias(!enabled);
     lip.setAntiAlias(!enabled);
     if (neonHalo != null) neonHalo.setAntiAlias(!enabled);
+    if (enabled && neonRim != null) ensurePixelNeonCore();
     if (ready) onBoundsChange(getBounds());
     invalidateSelf();
     return this;
+  }
+
+  private void ensurePixelNeonCore() {
+    if (pixelNeonCore != null) return;
+    pixelNeonCore = new Paint(neonRim);
+    pixelNeonCore.setAntiAlias(false);
+    pixelNeonCore.setStrokeJoin(Paint.Join.MITER);
   }
 
   /** Layer translucent strokes like the playback wave, with no blur or animation layer. */
@@ -111,6 +119,7 @@ final class ConsoleShellDrawable extends Drawable {
     neonRim = new Paint(Paint.ANTI_ALIAS_FLAG);
     neonRim.setStyle(Paint.Style.STROKE);
     neonRim.setStrokeJoin(Paint.Join.ROUND);
+    if (pixelEdges) ensurePixelNeonCore();
     neonContour = new Path();
     neonBounds = new RectF();
     if (ready) updateNeonContour();
@@ -354,12 +363,15 @@ final class ConsoleShellDrawable extends Drawable {
     if (hasBevel && !recessed) canvas.drawPath(inner, lip);
     if (neonRim != null) {
       neonRim.setColor(neonColor);
-      // The widest stroke fits inside the shell, leaving the center (and OLED black) alone.
+      // Keep both soft glow passes; only the finest visible edge is fully pixel-crisp.
       for (int pass = 0; pass < 3; pass++) {
-        neonRim.setStrokeWidth(neonWidth * (pass == 0 ? 2.6f : pass == 1 ? 1.6f : .60f));
-        neonRim.setAlpha(Math.round(Color.alpha(neonColor) * neonStrength
+        Paint stroke = pass == 2 && pixelEdges ? pixelNeonCore : neonRim;
+        if (stroke != neonRim) stroke.setColor(neonColor);
+        float width = neonWidth * (pass == 0 ? 2.6f : pass == 1 ? 1.6f : .60f);
+        stroke.setStrokeWidth(stroke == pixelNeonCore ? Math.max(1f, width) : width);
+        stroke.setAlpha(Math.round(Color.alpha(neonColor) * neonStrength
             * (pass == 0 ? .15f : pass == 1 ? .30f : 1f)));
-        canvas.drawPath(neonContour, neonRim);
+        canvas.drawPath(neonContour, stroke);
       }
     }
     if (saved != -1) canvas.restoreToCount(saved);
@@ -410,6 +422,7 @@ final class ConsoleShellDrawable extends Drawable {
     lip.setColorFilter(filter);
     if (neonHalo != null) neonHalo.setColorFilter(filter);
     if (neonRim != null) neonRim.setColorFilter(filter);
+    if (pixelNeonCore != null) pixelNeonCore.setColorFilter(filter);
     invalidateSelf();
   }
 

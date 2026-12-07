@@ -4,9 +4,9 @@ package dev.kotoba.launcher;
 final class MainPageSwipe {
   enum Axis { UNDECIDED, HORIZONTAL, VERTICAL }
 
-  static final long RETURN_MS = 92L;
-  private static final long SWIPE_ENTRY_MS = 145L;
-  private static final long TAB_ENTRY_MS = 225L;
+  static final long RETURN_MS = 58L;
+  private static final long SWIPE_ENTRY_MS = 80L;
+  private static final long TAB_ENTRY_MS = 112L;
   private static final String[] TABS = {"vocab", "home", "apps"};
 
   private MainPageSwipe() {}

@@ -45,12 +45,11 @@ final class HandheldBatteryDrawable extends Drawable {
     chargeInk.setTextAlign(Paint.Align.CENTER);
   }
 
-  boolean setCharging(boolean enabled) {
-    if (charging == enabled) return false;
+  void setCharging(boolean enabled) {
+    if (charging == enabled) return;
     charging = enabled;
     if (!enabled) cancelPulse();
     invalidateSelf();
-    return true;
   }
 
   void syncChargePulse() {
@@ -87,7 +86,8 @@ final class HandheldBatteryDrawable extends Drawable {
 
   @Override
   public int getIntrinsicWidth() {
-    return width + (charging ? chargeWidth : 0);
+    // Hold the space even when unplugged so neither the gauge nor the percent jumps.
+    return width + chargeWidth;
   }
 
   @Override

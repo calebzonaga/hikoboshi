@@ -15,6 +15,9 @@ enum HapticPattern {
   PREVIEW(5, 240, new int[] {140, 205}, 0, 19, 31, 28);
 
   static final long GLOBAL_GAP_MS = 38;
+  private static final long MAX_FALLBACK_PULSE_MS = 42;
+  private static final double STRONG_FALLBACK_MULTIPLIER = 1.40;
+  private static final double STRONG_PEAK_MULTIPLIER = 1.40;
   final int rank;
   final long minGap;
   private final long[] timings;
@@ -38,7 +41,8 @@ enum HapticPattern {
     // Duration is the only available strength control on motors without amplitude support.
     for (int i = 1; i < adjusted.length; i += 2) {
       long pulse = adjusted[i];
-      adjusted[i] = Math.max(16, Math.min(42, Math.round(pulse * (strength == 0 ? .80 : 1.20))));
+      adjusted[i] = Math.max(16, Math.min(MAX_FALLBACK_PULSE_MS,
+          Math.round(pulse * (strength == 0 ? .80 : STRONG_FALLBACK_MULTIPLIER))));
     }
     return adjusted;
   }
@@ -62,7 +66,7 @@ enum HapticPattern {
       long attack = Math.min(5, length / 3), release = Math.min(4, length / 3);
       int strength = strength(intensity);
       int peak = Math.min(255,
-          (int) Math.round(peaks[i] * (strength == 0 ? .72 : strength == 2 ? 1.14 : 1.0)));
+          (int) Math.round(peaks[i] * (strength == 0 ? .72 : strength == 2 ? STRONG_PEAK_MULTIPLIER : 1.0)));
       shape.timings[output] = timings[i * 2];
       shape.timings[output + 1] = attack;
       shape.timings[output + 2] = length - attack - release;

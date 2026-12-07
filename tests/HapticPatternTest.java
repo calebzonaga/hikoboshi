@@ -18,16 +18,21 @@ public final class HapticPatternTest {
       check(rhythms.add(Arrays.toString(times)), "Distinct timing rhythm");
       long[] soft = pattern.timings(0), strong = pattern.timings(2);
       check(Arrays.equals(times, pattern.timings(1)), "Balanced fallback unchanged");
-      long strongTotal = 0;
+      long strongTotal = 0, oldStrongTotal = 0;
       for (int i = 0; i < times.length; i++) {
-        if (i % 2 == 0)
+        if (i % 2 == 0) {
           check(soft[i] == times[i] && strong[i] == times[i], "Strength preserves rhythm gaps");
-        else
-          check(16 <= soft[i] && soft[i] <= times[i] && times[i] < strong[i] && strong[i] <= 42,
-              "Fallback changes pulses within perceptible bounds");
+          oldStrongTotal += times[i];
+        } else {
+          check(soft[i] == Math.max(16, Math.round(times[i] * .80)), "Soft fallback unchanged");
+          long oldStrong = Math.min(42, Math.round(times[i] * 1.20));
+          oldStrongTotal += oldStrong;
+          check(oldStrong <= strong[i] && strong[i] <= 42,
+              "Strong basic-motor pulse is no weaker and stays capped");
+        }
         strongTotal += strong[i];
       }
-      check(strongTotal <= 100, "Strong timing-only cue stays short");
+      check(oldStrongTotal < strongTotal && strongTotal <= 100, "Strong timing-only cue increases but stays short");
       HapticPattern.Envelope standard = pattern.envelope(1);
       HapticPattern.Envelope quiet = pattern.envelope(0), loud = pattern.envelope(2);
       check(Arrays.equals(quiet.timings, standard.timings)
@@ -41,8 +46,12 @@ public final class HapticPatternTest {
         int peak = standard.amplitudes[j + 2];
         check(0 < standard.amplitudes[j + 3] && standard.amplitudes[j + 3] < standard.amplitudes[j + 1]
             && standard.amplitudes[j + 1] < peak, "Attack, accent, release");
-        check(quiet.amplitudes[j + 2] < peak && peak < loud.amplitudes[j + 2]
-            && loud.amplitudes[j + 2] <= 255, "Ordered and bounded intensity");
+        check(quiet.amplitudes[j + 2] == Math.round(peak * .72), "Soft peak unchanged");
+        int oldStrong = (int) Math.min(255, Math.round(peak * 1.14));
+        check(peak < loud.amplitudes[j + 2] && oldStrong <= loud.amplitudes[j + 2]
+            && loud.amplitudes[j + 2] <= 255, "Higher strong peak unless it was already capped");
+        if (oldStrong < 255)
+          check(oldStrong < loud.amplitudes[j + 2], "Uncapped strong peak increases");
       }
       times[0] = 100;
       check(pattern.timings()[0] == 0, "Timing cannot be mutated by a caller");

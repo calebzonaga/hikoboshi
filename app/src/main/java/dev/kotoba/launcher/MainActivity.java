@@ -68,7 +68,7 @@ public final class MainActivity extends Activity {
   private static final String LOG_TAG = "KotobaStartup";
   private static final android.view.animation.Interpolator PAGE_SLIDE =
       new android.view.animation.PathInterpolator(.20f, .84f, .24f, 1f);
-  private static final long SEARCH_ENTRY_MS = 230L;
+  private static final long SEARCH_ENTRY_MS = 120L;
   private static final android.view.animation.Interpolator SEARCH_DROP =
       new android.view.animation.PathInterpolator(.18f, .75f, .30f, 1f);
   private static final String PLAYER_BETA = "now_playing_beta";
@@ -186,6 +186,7 @@ public final class MainActivity extends Activity {
         refreshVisibleDaily();
         updateMedia();
         refreshDeviceIndicatorsNow();
+        watchHeadphoneStatus();
         maybeShowBackupPreview();
       } else {
         discardWaveConsent();
@@ -193,6 +194,7 @@ public final class MainActivity extends Activity {
         clearLocalWaveform();
         cancelDailyLookup();
         connectionIndicators.cancel();
+        stopHeadphoneStatus();
         handler.removeCallbacks(mediaProgress);
       }
     }
@@ -227,7 +229,16 @@ public final class MainActivity extends Activity {
   private TextView date, weekday, season, dayPart, mediaTitle, mediaSub, practiceFlame;
   private GreetingTickerView greet;
   private SegmentClockView clock;
-  private TextView notchWifi, notchBattery;
+  private TextView notchWifi, notchBattery, notchHeadphones;
+  private AudioManager statusAudioManager;
+  private AudioDeviceCallback statusAudioCallback;
+  private final android.util.SparseIntArray headphoneOutputs = new android.util.SparseIntArray();
+  private int headphoneConnection; // 0 none, 1 headset, 2 Bluetooth audio without device subtype.
+  private long displayedWeekday = Long.MIN_VALUE;
+  private boolean compactStatusWeekday;
+  private static final String[] WEEKDAY_READINGS = {
+      "げつようび", "かようび", "すいようび", "もくようび", "きんようび", "どようび", "にちようび"
+  };
   private TextView weatherMarker, localWeather, tokyoWeather;
   private final java.util.concurrent.ThreadPoolExecutor weatherIo = IdleWorker.serial("Hikoboshi-weather");
   private boolean weatherInFlight;
@@ -422,8 +433,8 @@ public final class MainActivity extends Activity {
       };
 
   private boolean minuteTickNeeded() {
-    return MinuteTickPolicy.needed(active, screenInteractive, degraded, date != null,
-        active && screenInteractive && !degraded && date == null
+    return MinuteTickPolicy.needed(active, screenInteractive, degraded, date != null || weekday != null,
+        active && screenInteractive && !degraded && date == null && weekday == null
             ? get("mode", AppearanceMode.DEFAULT) : null);
   }
 
@@ -431,9 +442,17 @@ public final class MainActivity extends Activity {
     if (!minuteTickNeeded()) handler.removeCallbacks(tick);
     else if (!handler.hasCallbacks(tick)) {
       long delay = date != null ? MinuteTickPolicy.nextDelayMs(System.currentTimeMillis())
-          : MinuteTickPolicy.nextAppearanceDelayMs(now(), lightNavigation);
+          : statusClockDelay();
       handler.postDelayed(tick, delay);
     }
+  }
+
+  private long statusClockDelay() {
+    ZonedDateTime selected = now();
+    long delay = weekday != null ? MinuteTickPolicy.nextDayDelayMs(selected) : Long.MAX_VALUE;
+    if (AppearanceMode.DAY_NIGHT.equals(get("mode", AppearanceMode.DEFAULT)))
+      delay = Math.min(delay, MinuteTickPolicy.nextAppearanceDelayMs(selected, lightNavigation));
+    return delay;
   }
 
   private void recheckVisibleClock() {
@@ -598,6 +617,7 @@ public final class MainActivity extends Activity {
       }
     });
     refreshDeviceIndicatorsNow();
+    watchHeadphoneStatus();
     updateHomeWeather();
     renderAppCatalogIfNeeded();
     // The receiver covers package changes. A periodic reconciliation still catches
@@ -634,6 +654,7 @@ public final class MainActivity extends Activity {
   @Override
   protected void onPause() {
     active = false;
+    stopHeadphoneStatus();
     if (betaEnabled()) BetaMp3PlaybackService.setListener(null);
     betaExternal = null;
     // A pending OS consent flow may return on resume; an already-granted token
@@ -1342,13 +1363,50 @@ public final class MainActivity extends Activity {
     DisplayCutout camera = physical != null ? physical : cutout;
     boolean reserveFlame = StatusIndicatorPlacement.reserveCompanion(landscape,
         flag(PracticeFlame.SHOW_PREF, false), practiceFlame != null);
-    int flameGap = reserveFlame ? dp(2) : 0;
-    int preferredFlameWidth = reserveFlame ? dp(40) : 0;
+    int weekdayGap = dp(6), preferredWeekdayWidth = dp(40);
+    int flameGap = reserveFlame ? dp(5) : 0;
+    int preferredFlameWidth = reserveFlame ? dp(37) : 0;
     StatusIndicatorPlacement.Placement placement = StatusIndicatorPlacement.place(width, left, top, right,
         landscape, camera == null ? 0 : camera.getSafeInsetLeft(),
         camera == null ? 0 : camera.getSafeInsetRight(), openings,
-        dp(56), dp(66) + flameGap + preferredFlameWidth, dp(18), dp(10), dp(8), dp(78), dp(17));
-    placeNotchIndicator(notchWifi, placement.wifiWidth, placement.height, placement.wifiX, placement.y);
+        dp(56) + weekdayGap + preferredWeekdayWidth, dp(66) + flameGap + preferredFlameWidth,
+        dp(18), dp(10), dp(12), dp(78), dp(17));
+    int headphoneWidth = 0;
+    if (headphoneConnection != 0 && notchHeadphones != null) {
+      int desired = dp(18); // Keep a little separation around the 14dp icon.
+      StatusIndicatorPlacement.Placement withHeadphones = StatusIndicatorPlacement.place(
+          width, left, top, right, landscape, camera == null ? 0 : camera.getSafeInsetLeft(),
+          camera == null ? 0 : camera.getSafeInsetRight(), openings,
+          dp(56) + weekdayGap + preferredWeekdayWidth + desired, dp(66) + flameGap + preferredFlameWidth,
+          dp(18), dp(10), dp(12), dp(78), dp(17));
+      if (withHeadphones.reserveTop == placement.reserveTop && withHeadphones.wifiX >= left + dp(6)
+          && withHeadphones.wifiWidth >= placement.wifiWidth + desired
+          && withHeadphones.batteryWidth >= placement.batteryWidth) {
+        headphoneWidth = desired;
+        placement = withHeadphones;
+      } else if (placement.wifiWidth >= desired + dp(56) + weekdayGap + dp(13)) {
+        // A wide top camera can leave no room to expand its flank. Use a
+        // single weekday kanji before ever shrinking the Wi-Fi badge or moving the row.
+        headphoneWidth = desired;
+      }
+    }
+    if (notchHeadphones != null)
+      placeNotchIndicator(notchHeadphones, headphoneWidth, placement.height, placement.wifiX, placement.y);
+    int wifiGroupWidth = placement.wifiWidth - headphoneWidth;
+    int weekdayWidth = headphoneWidth > 0
+        ? Math.min(preferredWeekdayWidth, Math.max(0, wifiGroupWidth - dp(56) - weekdayGap))
+        : StatusIndicatorPlacement.companionWidth(wifiGroupWidth, preferredWeekdayWidth, weekdayGap);
+    boolean compactWeekday = weekdayWidth < dp(35);
+    if (compactStatusWeekday != compactWeekday) {
+      compactStatusWeekday = compactWeekday;
+      displayedWeekday = Long.MIN_VALUE;
+      updateStatusWeekday(now());
+    }
+    int weekdaySlot = weekdayWidth > 0 ? weekdayWidth + weekdayGap : 0;
+    int weekdayX = placement.wifiX + headphoneWidth;
+    placeNotchIndicator(weekday, weekdayWidth, placement.height, weekdayX, placement.y);
+    placeNotchIndicator(notchWifi, wifiGroupWidth - weekdaySlot, placement.height,
+        weekdayX + weekdaySlot, placement.y);
     int flameWidth = StatusIndicatorPlacement.companionWidth(
         placement.batteryWidth, preferredFlameWidth, flameGap);
     int separator = flameWidth > 0 ? flameGap : 0;
@@ -1362,8 +1420,11 @@ public final class MainActivity extends Activity {
         // Enlarge only the tap area, not the reserved status strip or clock layout.
         int bottom = Math.min(surface.getHeight(), placement.y + dp(48));
         if (flameWidth > 0 && bottom > placement.y) {
+          int extraHit = Math.max(0, dp(44) - flameWidth);
+          int hitLeft = flameX - Math.min(separator, extraHit / 2);
+          int hitRight = Math.min(width - right, flameX + flameWidth + (extraHit + 1) / 2);
           surface.setTouchDelegate(new android.view.TouchDelegate(
-              new Rect(flameX, placement.y, flameX + flameWidth, bottom), practiceFlame));
+              new Rect(hitLeft, placement.y, hitRight, bottom), practiceFlame));
         } else surface.setTouchDelegate(null);
       }
     }
@@ -1476,7 +1537,7 @@ public final class MainActivity extends Activity {
     if (!motion()) return;
     int before = MainPageSwipe.orderOf(oldPage), after = MainPageSwipe.orderOf(newPage);
     if (before < 0 || after < 0 || before == after) {
-      enter(view, 6, 190);
+      enter(view, 6, 120);
       return;
     }
     noteInteractiveInput();
@@ -1517,7 +1578,7 @@ public final class MainActivity extends Activity {
 
   private Drawable quickActionPlate(boolean compact, int color) {
     // Match the Favorites curve and keep color in the edge, not behind the caption.
-    int rim = blend(edge, color, lightNavigation ? .32f : .42f);
+    int rim = blend(edge, color, lightNavigation ? .42f : .50f);
     return controlSurface(bowedShell(dp(compact ? 8 : 9), dp(1.35f), hi, lo, rim));
   }
 
@@ -2013,10 +2074,10 @@ public final class MainActivity extends Activity {
         && dock != null && navigation != null && dock.getParent() instanceof ViewGroup
         && priorBackground == bg && priorAccent == accent && priorTypeface == uiTypeface;
     date = weekday = season = dayPart = dailyLabel = practiceFlame = null;
+    displayedWeekday = Long.MIN_VALUE;
     if (greet != null) greet.setAmbientActive(false);
     greet = null;
     dailySavedMark = null;
-    dailyMeaning = null;
     dailyCard = null;
     dailyWordContent = null;
     if (!page.equals("home") || expanding) cancelDailyLookup();
@@ -2029,7 +2090,7 @@ public final class MainActivity extends Activity {
     clock = null;
     indicatorsRenderedFor = null;
     weatherMarker = localWeather = tokyoWeather = null;
-    notchWifi = notchBattery = null;
+    notchWifi = notchBattery = notchHeadphones = null;
     notchBatteryIcon = null;
     expandedTitle = expandedArtist = expandedGlyph = null;
     expandedArt = null;
@@ -2042,7 +2103,7 @@ public final class MainActivity extends Activity {
       seek = null;
       seeking = false;
     }
-    root = col();
+    root = mainRoot();
     waveStatusLine = null;
     if (oledBlack) root.setBackgroundColor(bg);
     else root.setBackground(new ConsoleTextureDrawable(bg, accent,
@@ -2253,15 +2314,37 @@ public final class MainActivity extends Activity {
       FrameLayout surface = new FrameLayout(this);
       if (fixedHome) surface.setBackgroundColor(bg);
       surface.addView(root, new FrameLayout.LayoutParams(-1, -1));
+      notchHeadphones = newNotchIndicator(Gravity.CENTER_HORIZONTAL);
+      Drawable headphones = getDrawable(R.drawable.ic_ui_headphones);
+      if (headphones != null) {
+        headphones = headphones.mutate();
+        headphones.setTint(readableSecondary(accent, well, bg));
+        headphones.setBounds(0, 0, dp(14), dp(14));
+        SpannableString glyph = new SpannableString("\ufffc");
+        glyph.setSpan(new ImageSpan(headphones, DynamicDrawableSpan.ALIGN_CENTER), 0, 1,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        notchHeadphones.setText(glyph);
+      }
+      updateHeadphoneLabel();
+      surface.addView(notchHeadphones, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
+      weekday = newNotchIndicator(Gravity.CENTER_HORIZONTAL);
+      weekday.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 12);
       notchWifi = newNotchIndicator(Gravity.END);
       notchBattery = newNotchIndicator(Gravity.START);
       notchBatteryIcon = batteryIcon(notchBattery);
       notchBattery.setCompoundDrawablePadding(dp(4));
-      notchBattery.setCompoundDrawablesRelativeWithIntrinsicBounds(notchBatteryIcon, null, null, null);
+      notchBattery.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, notchBatteryIcon, null);
+      surface.addView(weekday, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
       surface.addView(notchWifi, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
       surface.addView(notchBattery, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
       if (PracticeFlame.showOnPage(flag(PracticeFlame.SHOW_PREF, false), page, expanding)) {
-        TextView flame = practiceFlame = fitText("火", 14, 11, 1, muted);
+        TextView flame = practiceFlame = text("火", 14, muted);
+        // Align the compact glyph with the two gauges; the plate has its own larger hit area.
+        flame.setSingleLine();
+        flame.setEllipsize(TextUtils.TruncateAt.END);
+        flame.setAutoSizeTextTypeUniformWithConfiguration(11, 14, 1,
+            android.util.TypedValue.COMPLEX_UNIT_DIP);
+        flame.setIncludeFontPadding(false);
         flame.setGravity(Gravity.CENTER);
         press(flame, () -> togglePracticeToday(flame), "", null, null, null);
         inspectSetting(flame, "火", "ひ",
@@ -2302,6 +2385,7 @@ public final class MainActivity extends Activity {
       if (current == scroll) current.scrollTo(0, y);
     });
     updateDeviceIndicators();
+    watchHeadphoneStatus();
     updateClock();
     syncPracticeFlame();
     // Render may enter/leave Home, switch city or change the appearance mode.
@@ -2370,9 +2454,9 @@ public final class MainActivity extends Activity {
     if (left == right) gap(right, rhythm);
 
     attachHomeFavorites(right, tight, false);
-    gap(right, rhythm);
+    gap(right, tight ? 3 : 5);
     addQuickActions(right, tight);
-    gap(right, rhythm);
+    gap(right, tight ? 5 : 9);
     addHomeUtilities(right);
   }
 
@@ -2405,9 +2489,9 @@ public final class MainActivity extends Activity {
     addDailyCard(scene, true, 1f);
 
     attachHomeFavorites(controls, true, true);
-    gap(controls, 6);
+    gap(controls, 4);
     addQuickActions(controls, true, 48);
-    gap(controls, 6);
+    gap(controls, 8);
     View utilityGap = controls.getChildAt(controls.getChildCount() - 1);
     LinearLayout bottomUtilities = col();
     controls.addView(bottomUtilities, lp(-1, -2));
@@ -2497,7 +2581,10 @@ public final class MainActivity extends Activity {
     // Give unrelated actions separate targets without the visual weight of three cards.
     for (TextView control : new TextView[] {edit, zone, settings}) {
       if (actions.getChildCount() > 0) gap(actions, rail ? 6 : 12);
-      control.setBackground(controlSurface(utilityPlate(false)));
+      // Keep the full touch target, but drop the framed-card look for secondary tools.
+      control.setBackground(new android.graphics.drawable.InsetDrawable(
+          controlSurface(recessShell(dp(9), dp(1), well, well, well)), 0, dp(5), 0, dp(5)));
+      control.setPadding(dp(3), 0, dp(3), 0);
       actions.addView(control, rail ? lp(-1, 48) : new LinearLayout.LayoutParams(0, -1, 1));
     }
     parent.addView(actions, lp(-1, rail ? -2 : 48));
@@ -2700,10 +2787,6 @@ public final class MainActivity extends Activity {
     dateGroup.addView(date, lp(-1, (compact ? 37 : 43) + dateRoom));
     LinearLayout dateDetails = row();
     dateDetails.setGravity(Gravity.CENTER_VERTICAL);
-    weekday = fitText("", 13, 9, 1, readableSecondary(muted, well, bg));
-    weekday.setGravity(Gravity.CENTER_VERTICAL);
-    dateDetails.addView(weekday, new LinearLayout.LayoutParams(0, -1, 2.45f));
-    gap(dateDetails, 3);
     season = fitText("", 15, 11, 1, accent);
     season.setGravity(Gravity.CENTER_VERTICAL);
     season.setPaddingRelative(dp(2), 0, 0, 0);
@@ -3280,7 +3363,7 @@ public final class MainActivity extends Activity {
     }
     if (direction != 0 && motion()) {
       favoriteTiles.setTranslationX(dp(7) * direction);
-      favoriteTiles.animate().translationX(0f).setDuration(155).setInterpolator(PAGE_SLIDE).start();
+      favoriteTiles.animate().translationX(0f).setDuration(105).setInterpolator(PAGE_SLIDE).start();
     }
   }
 
@@ -3716,7 +3799,6 @@ public final class MainActivity extends Activity {
   }
 
   private int dailyOffset, greetingOffset = -1;
-  private TextView dailyMeaning;
 
   private void showGreetingHelp(int wordOffset) {
     String greeting = lastGreeting;
@@ -3803,16 +3885,23 @@ public final class MainActivity extends Activity {
       press(block, () -> runQuickAction(slot, block), "open", title, reading, meaning);
       if (builtIn == HomeQuickActions.BuiltIn.STORY) {
         setExamine(block, v -> {
-          readerFromHome = true;
-          go("reader", "open");
+          sound("open");
+          String definition = "To read. Tap the Home shortcut to open your book library.";
+          Lexicon.Word word = Lexicon.get(title);
+          if (word == null) word = new Lexicon.Word(title, reading, "To read", "");
+          definition(v, title, reading, definition, word, null, false, false, () -> {
+            LauncherDialog.dismissTop(this);
+            readerFromHome = true;
+            go("reader", "open");
+          });
           return true;
         });
-        block.setAccessibilityDelegate(examineAction("単語を調べる · Open word lookup"));
+        block.setAccessibilityDelegate(examineAction("読むを調べる · Examine Read"));
       } else if (app != null) {
         setExamine(block, v -> { appTitleHelp(block, app); return true; });
         block.setAccessibilityDelegate(ENGLISH_APP_NAME_ACTION);
       }
-      if (i > 0) gap(quick, 5);
+      if (i > 0) gap(quick, tight ? 5 : 7);
       quick.addView(block, new LinearLayout.LayoutParams(0, -1, 1));
     }
     parent.addView(quick, lp(-1, touchHeight));
@@ -4106,12 +4195,9 @@ public final class MainActivity extends Activity {
     dailySavedMark.setVisibility(View.INVISIBLE);
     captionRow.addView(dailySavedMark, new FrameLayout.LayoutParams(dp(13), -1, Gravity.END));
     words.addView(captionRow, lp(-1, 13));
-    dailyLabel = fitText("", 18, 11, 1, fg);
+    dailyLabel = fitText("", tight ? 25 : 29, 11, 1, fg);
     dailyLabel.setGravity(Gravity.CENTER);
     words.addView(dailyLabel, new LinearLayout.LayoutParams(-1, 0, 1));
-    dailyMeaning = fitText("", 12, 9, 1, readableSecondary(muted, well, bg));
-    dailyMeaning.setGravity(Gravity.CENTER);
-    words.addView(dailyMeaning, lp(-1, 15));
     shell.addView(words, new LinearLayout.LayoutParams(0, -1, 1));
     press(shell, () -> showDailyDefinition(shell), "open", null, null, null);
     shell.setContentDescription("今日の言葉 · Word of the day");
@@ -4546,7 +4632,6 @@ public final class MainActivity extends Activity {
             Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         dailyLabel.setText(rubyWord);
       } else dailyLabel.setText(show(dailyWord.kanji, dailyWord.kana));
-      dailyMeaning.setText(dailyWord.meaning);
     }
     if (changed || dailySavedMark.getTag() == null) updateDailySavedMark();
   }
@@ -4693,9 +4778,11 @@ public final class MainActivity extends Activity {
   }
 
   private void updateClock() {
-    if (date == null) return;
+    if (date == null && weekday == null) return;
     boolean tokyo = flag("tokyo", false);
     ZonedDateTime t = now(tokyo);
+    updateStatusWeekday(t);
+    if (date == null) return;
     long minute = t.toEpochSecond() / 60;
     if (renderedMinute == minute && !lastGreeting.isEmpty() && lastTime != null
         && lastTime.getZone().equals(t.getZone())) return;
@@ -4724,18 +4811,6 @@ public final class MainActivity extends Activity {
       } else if (englishGuides()) date.setText(englishGuideText(ds, t.format(HOME_ENGLISH_DATE), muted));
       else date.setText(show(ds, dr));
       explainLabel(date, ds, dr, t.format(HOME_ENGLISH_DATE));
-      String wd = CalendarText.weekday(t.toLocalDate());
-      String wr =
-          new String[] {"げつようび", "かようび", "すいようび", "もくようび", "きんようび", "どようび", "にちようび"}
-              [t.getDayOfWeek().getValue() - 1];
-      if (ruby()) {
-        SpannableString reading = new SpannableString(wd);
-        reading.setSpan(new RubySpan(wr, weekday.getCurrentTextColor()), 0, wd.length(),
-            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        weekday.setText(reading);
-      } else if (englishGuides()) weekday.setText(englishGuideText(wd, t.format(HOME_ENGLISH_WEEKDAY), muted));
-      else weekday.setText(show(wd, wr));
-      explainLabel(weekday, wd, wr, t.format(HOME_ENGLISH_WEEKDAY));
       String s = homeSeason(t);
       Lexicon.Word w = Lexicon.get(s);
       season.setText(show(s, w.kana));
@@ -4769,6 +4844,20 @@ public final class MainActivity extends Activity {
           : annotate(greeting));
     }
     updateHomeWeather();
+  }
+
+  private void updateStatusWeekday(ZonedDateTime selected) {
+    if (weekday == null) return;
+    long day = selected.toLocalDate().toEpochDay();
+    if (displayedWeekday == day) return;
+    displayedWeekday = day;
+    String title = CalendarText.weekday(selected.toLocalDate());
+    String reading = WEEKDAY_READINGS[selected.getDayOfWeek().getValue() - 1];
+    String english = selected.format(HOME_ENGLISH_WEEKDAY);
+    weekday.setText(compactStatusWeekday && title.length() > 1 ? title.substring(0, 1) : title);
+    applyHomeKanjiGlow(weekday, HomeKanjiGlow.weekday(selected.getDayOfWeek()), fg);
+    weekday.setContentDescription(title + " · " + reading + " · " + english);
+    explainLabel(weekday, title, reading, english);
   }
 
   private void applyHomeKanjiGlow(TextView view, int tint, int foreground) {
@@ -4915,6 +5004,86 @@ public final class MainActivity extends Activity {
     }
   }
 
+  // Audio-route events only: don't query Wi-Fi or battery, and never poll audio.
+  private void watchHeadphoneStatus() {
+    if (!active || !screenInteractive || degraded || notchHeadphones == null) {
+      stopHeadphoneStatus();
+      return;
+    }
+    if (statusAudioCallback != null) return;
+    optionalStartup("Watch headphone status", () -> {
+      AudioManager manager = getSystemService(AudioManager.class);
+      if (manager == null) return;
+      headphoneOutputs.clear();
+      AudioDeviceCallback callback = new AudioDeviceCallback() {
+        @Override public void onAudioDevicesAdded(AudioDeviceInfo[] devices) {
+          if (statusAudioCallback == this) applyHeadphoneOutputs(devices, true);
+        }
+
+        @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] devices) {
+          if (statusAudioCallback == this) applyHeadphoneOutputs(devices, false);
+        }
+      };
+      manager.registerAudioDeviceCallback(callback, handler);
+      statusAudioManager = manager;
+      statusAudioCallback = callback;
+      applyHeadphoneOutputs(manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS), true);
+    });
+  }
+
+  private void stopHeadphoneStatus() {
+    AudioManager manager = statusAudioManager;
+    AudioDeviceCallback callback = statusAudioCallback;
+    statusAudioManager = null;
+    statusAudioCallback = null;
+    headphoneOutputs.clear();
+    if (manager != null && callback != null)
+      optionalStartup("Stop watching headphone status", () -> manager.unregisterAudioDeviceCallback(callback));
+  }
+
+  private static int headphoneType(int type) {
+    switch (type) {
+      case AudioDeviceInfo.TYPE_WIRED_HEADSET:
+      case AudioDeviceInfo.TYPE_WIRED_HEADPHONES:
+      case AudioDeviceInfo.TYPE_USB_HEADSET:
+      case AudioDeviceInfo.TYPE_BLE_HEADSET: return 1;
+      case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
+      case AudioDeviceInfo.TYPE_BLUETOOTH_SCO: return 2;
+      default: return 0;
+    }
+  }
+
+  private void applyHeadphoneOutputs(AudioDeviceInfo[] devices, boolean connected) {
+    if (!active || !screenInteractive || degraded) return;
+    for (AudioDeviceInfo device : devices) {
+      if (device == null || !device.isSink()) continue;
+      int kind = headphoneType(device.getType());
+      if (kind == 0) continue;
+      if (connected) headphoneOutputs.put(device.getId(), kind);
+      else headphoneOutputs.delete(device.getId());
+    }
+    int state = 0;
+    for (int i = 0; i < headphoneOutputs.size(); i++) {
+      int kind = headphoneOutputs.valueAt(i);
+      if (kind == 1) { state = 1; break; }
+      state = kind;
+    }
+    if (state == headphoneConnection) return;
+    headphoneConnection = state;
+    updateHeadphoneLabel();
+    if (root != null && notchHeadphones != null) root.requestApplyInsets();
+  }
+
+  private void updateHeadphoneLabel() {
+    if (notchHeadphones == null) return;
+    boolean bluetooth = headphoneConnection == 2;
+    String japanese = bluetooth ? "Bluetooth音声" : "ヘッドホン";
+    String reading = bluetooth ? "ブルートゥースおんせい" : "へっどほん";
+    String english = bluetooth ? "Bluetooth audio connected" : "Headphones connected";
+    notchHeadphones.setContentDescription(japanese + " · " + english);
+    explainLabel(notchHeadphones, japanese, reading, english);
+  }
+
   private boolean deviceIndicatorsCanRefresh() {
     return active && screenInteractive && !degraded && notchWifi != null && notchBattery != null;
   }
@@ -4957,8 +5126,7 @@ public final class MainActivity extends Activity {
           + (cachedCharging ? " · 充電中 · Charging" : "");
       if (notchBatteryIcon != null) {
         notchBatteryIcon.setBatteryPercent(level);
-        if (notchBatteryIcon.setCharging(cachedCharging))
-          notchBattery.setCompoundDrawablesRelativeWithIntrinsicBounds(notchBatteryIcon, null, null, null);
+        notchBatteryIcon.setCharging(cachedCharging);
       }
       String wifiDescription = WifiBadgeSignal.description(wifiBars);
       String wifiHeading = WifiBadgeSignal.label(wifiBars);
@@ -6771,15 +6939,12 @@ public final class MainActivity extends Activity {
       render();
     });
     button.setSelected(editing);
-    // Both headers use one treatment for the same Edit/Done control.
-    boolean cream = lightNavigation && !oledBlack && !editing;
-    int ink = cream ? 0xff421d17 : 0xfffff0d9;
-    int fill = oledBlack ? Color.BLACK : editing ? 0xff004b56 : cream ? 0xfffff4dd : 0xff4a3026;
-    int rim = editing ? DRAWER_GOLD : cream ? DRAWER_TEAL : 0xffc78c6d;
+    // Match Kotoba's tinted edge treatment without spending the 60dp label on a bead.
+    int ink = readableSecondary(fg, well, bg);
     button.setTextColor(ink);
     String guide = englishGuides() ? EnglishGuide.caption(title, description) : "";
     button.setText(guide.isEmpty() ? show(title, reading) : englishGuideText(title, guide, ink));
-    button.setBackground(new ControlSurfaceDrawable(festivalDrawerPlate(fill, rim, 6), ink, cream));
+    styleKotobaChoiceAccent(button, editing ? KOTOBA_READER : KOTOBA_SORT, 0, 0);
     return button;
   }
 
@@ -6803,26 +6968,21 @@ public final class MainActivity extends Activity {
   }
 
   private Drawable festivalDrawerBannerFace() {
-    int fill = oledBlack ? Color.BLACK : lightNavigation ? 0xffffecd1 : 0xff36251e;
-    return festivalDrawerPlate(fill, DRAWER_VERMILION, 8);
+    return menuSurface(8);
   }
 
   private TextView festivalDrawerSeal() {
     TextView seal = text("選", 18, Color.WHITE);
     seal.setGravity(Gravity.CENTER);
     seal.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-    GradientDrawable stamp = new GradientDrawable();
-    stamp.setShape(GradientDrawable.OVAL);
-    stamp.setColor(DRAWER_TEAL);
-    stamp.setStroke(dp(2), DRAWER_GOLD);
-    seal.setBackground(stamp);
+    seal.setBackground(kotobaDrumFace(0xffb4432c));
     return seal;
   }
 
   private void addFestivalDrawerBanner() {
-    // An original festival selection banner: a drum-colored seal, warm border, and generous track list.
-    int ink = lightNavigation ? 0xff421d17 : 0xfffff0d9;
-    int soft = lightNavigation ? 0xff603c2b : 0xfff3cfa7;
+    // The same quiet, theme-aware shelf and warm drum used by the Words tools.
+    int ink = readableSecondary(fg, well, bg);
+    int soft = readableSecondary(muted, well, bg);
     LinearLayout bar = row();
     bar.setPaddingRelative(dp(8), dp(3), dp(8), dp(3));
     bar.setBackground(festivalDrawerBannerFace());
@@ -6913,9 +7073,9 @@ public final class MainActivity extends Activity {
     }
 
     private TextView selectorArrow(boolean next) {
-      TextView arrow = fitText(next ? "›" : "‹", 24, 18, 1, accent);
+      TextView arrow = fitText(next ? "›" : "‹", 24, 18, 1, readableSecondary(fg, well, bg));
       arrow.setGravity(Gravity.CENTER);
-      arrow.setBackground(controlSurface(utilityPlate(true)));
+      styleKotobaChoiceAccent(arrow, KOTOBA_SORT, 0, 0);
       arrow.setContentDescription(next ? "次のアプリ · Next app" : "前のアプリ · Previous app");
       pressDrawerRow(arrow, () -> move(next ? 1 : -1, false), "navigate", false);
       return arrow;
@@ -7080,8 +7240,8 @@ public final class MainActivity extends Activity {
         gap(top, 8);
       }
     }
-    int ink = !portrait ? fg : lightNavigation ? 0xff421d17 : 0xfffff0d9;
-    int soft = !portrait ? muted : lightNavigation ? 0xff603c2b : 0xfff3cfa7;
+    int ink = portrait ? readableSecondary(fg, well, bg) : fg;
+    int soft = portrait ? readableSecondary(muted, well, bg) : muted;
     LinearLayout title = explainLabel(label("アプリ", "", 25, ink, soft, "Apps"), "アプリ", "", "Apps");
     title.setAccessibilityHeading(true);
     top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
@@ -7518,10 +7678,13 @@ public final class MainActivity extends Activity {
     float startX, startY;
     final int touchSlop = ViewConfiguration.get(MainActivity.this).getScaledTouchSlop();
     final Runnable hold;
+    final boolean shapedPortraitDrawer;
 
     KanaRail(boolean words) {
       super(MainActivity.this);
       this.words = words;
+      shapedPortraitDrawer = !words && page.equals("apps")
+          && getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
       appSelection = words ? null : new AppRailSelection<>(this::paintAppSelection);
       hold = () -> {
         TextView anchor = letters.get(holdKey);
@@ -7532,8 +7695,11 @@ public final class MainActivity extends Activity {
       };
       setOrientation(LinearLayout.VERTICAL);
       setPadding(dp(3), dp(5), dp(3), dp(5));
-      // A straight guide track, not the convex shell used on controller buttons.
-      setBackground(menuOutline(menuShell(dp(5), dp(1), well, bg, insetRim()), false));
+      // Only the portrait Apps index gets the softly shaped Niagara-style track.
+      // Its hit box and row centers remain the same for kana scrubbing.
+      setBackground(menuOutline(shapedPortraitDrawer
+          ? recessShell(dp(15), dp(1), well, bg, insetRim())
+          : menuShell(dp(5), dp(1), well, bg, insetRim()), false));
     }
 
     void populate() {
@@ -7578,12 +7744,15 @@ public final class MainActivity extends Activity {
     }
 
     private ConsoleShellDrawable kanaCellPlate() {
-      // Keep the active palette; use the same straight-sided profile as the track.
-      if (oledBlack) return menuShell(dp(4), dp(1.65f), bg, bg, accent);
+      if (oledBlack) return kanaCellFace(dp(1.65f), bg, bg, accent);
       if (!lightNavigation)
-        return menuShell(dp(4), dp(1.25f), blend(hi, accent, .12f), lo,
-            blend(edge, accent, .65f));
-      return menuShell(dp(4), dp(1), well, bg, blend(edge, accent, .2f));
+        return kanaCellFace(dp(1.25f), blend(hi, accent, .12f), lo, blend(edge, accent, .65f));
+      return kanaCellFace(dp(1), well, bg, blend(edge, accent, .2f));
+    }
+
+    private ConsoleShellDrawable kanaCellFace(float bevel, int top, int bottom, int rim) {
+      return shapedPortraitDrawer ? bowedShell(dp(7), bevel, top, bottom, rim)
+          : menuShell(dp(4), bevel, top, bottom, rim);
     }
 
     private void paintAppSelection(TextView label, boolean current) {
@@ -7913,22 +8082,52 @@ public final class MainActivity extends Activity {
     form.addView(controls, lp(-1, -2));
   }
 
-  private void buildDock() {
-    dock = col();
+  private boolean drawsFullWidthDock() {
+    return !expanding && MainPageSwipe.isMainPage(page) && landscapeSectionNavigation();
+  }
+
+  private LinearLayout mainRoot() {
+    if (!drawsFullWidthDock()) return col();
+    LinearLayout full = new LinearLayout(this) {
+      final Drawable dockSkin = dockSkin();
+
+      @Override protected void dispatchDraw(android.graphics.Canvas canvas) {
+        LinearLayout panel = dock;
+        if (panel != null && panel.getParent() == this && panel.getVisibility() == View.VISIBLE
+            && panel.getHeight() > 0) {
+          // Paint through the side notch strip; only the children obey the safe insets.
+          dockSkin.setBounds(0, panel.getTop(), getWidth(), getHeight());
+          dockSkin.draw(canvas);
+        }
+        super.dispatchDraw(canvas);
+      }
+    };
+    full.setOrientation(LinearLayout.VERTICAL);
+    return full;
+  }
+
+  private Drawable dockSkin() {
     if (oledBlack) {
       android.graphics.drawable.LayerDrawable divider = new android.graphics.drawable.LayerDrawable(
           new Drawable[] {new android.graphics.drawable.ColorDrawable(Color.BLACK),
               new android.graphics.drawable.ColorDrawable(NightPalette.oledDivider(edge))});
       divider.setLayerGravity(1, Gravity.TOP | Gravity.FILL_HORIZONTAL);
       divider.setLayerHeight(1, dp(1));
-      dock.setBackground(divider);
-    } else dock.setBackground(surface(true, 0));
+      return divider;
+    }
+    return surface(true, 0);
+  }
+
+  private void buildDock() {
+    dock = col();
+    if (!drawsFullWidthDock()) dock.setBackground(dockSkin());
     final boolean centeredLandscapeMedia = !expanding && landscapeSectionNavigation()
         && getResources().getConfiguration().screenWidthDp >= 560;
     final boolean wideDock = shortWideWindow() || centeredLandscapeMedia;
     // Preserve 48dp controls while giving short landscape viewports more rows.
-    dock.setPadding(dp(12), dp(centeredLandscapeMedia ? 2 : 6),
-        dp(12), dp(centeredLandscapeMedia ? 2 : 8));
+    boolean portraitDock = !landscapeSectionNavigation();
+    dock.setPadding(dp(12), dp(centeredLandscapeMedia ? 2 : portraitDock ? 4 : 6),
+        dp(12), dp(centeredLandscapeMedia ? 2 : portraitDock ? 5 : 8));
     root.addView(dock, lp(-1, -2));
     LinearLayout playbackStack = dock;
     LinearLayout dockColumns = null;
@@ -8040,22 +8239,25 @@ public final class MainActivity extends Activity {
     else playbackStack.addView(seek, lp(-1, compact ? 24 : 32));
     navigation = row();
     navigation.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+    Drawable tabTrack = recessShell(dp(10), dp(1), well, well, insetRim());
+    navigation.setBackground(portraitDock ? new android.graphics.drawable.InsetDrawable(
+        tabTrack, 0, dp(3), 0, dp(3)) : tabTrack);
+    navigation.setPadding(0, 0, 0, 0);
     String[] pages = MainPageSwipe.orderedPages(),
-        glyphs = {"語", "家", "覧"},
         names = {"ことば", "ホーム", "アプリ"},
+        readings = {"ことば", "ほーむ", "あぷり"},
         meanings = {"Saved words", "Home", "Apps"};
     for (int i = 0; i < pages.length; i++) {
       final String p = pages[i];
-      String name = glyphs[i] + "  " + names[i];
+      String name = names[i];
       String guide = englishGuides() ? meanings[i] : "";
       TextView n = text(guide.isEmpty() ? name : englishGuideText(name, guide, muted), 14, fg);
       n.setContentDescription(names[i] + " · " + meanings[i]);
       n.setSingleLine();
-      n.setSelected(page.equals(p) && !expanding);
       n.setAutoSizeTextTypeUniformWithConfiguration(
           10, 15, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
       n.setGravity(Gravity.CENTER);
-      n.setBackground(controlSurface(page.equals(p) && !expanding ? selectedPlate() : utilityPlate(true)));
+      styleSectionTab(n, page.equals(p) && !expanding);
       press(
           n,
           () -> {
@@ -8064,8 +8266,8 @@ public final class MainActivity extends Activity {
             }
           },
           "",
-          glyphs[i],
-          new String[] {"ご", "いえ", "らん"}[i],
+          name,
+          readings[i],
           meanings[i]);
       LinearLayout.LayoutParams a = new LinearLayout.LayoutParams(0, dp(48), 1);
       a.setMargins(dp(2), 0, dp(2), 0);
@@ -8076,15 +8278,24 @@ public final class MainActivity extends Activity {
     else dock.addView(navigation, lp(-1, -2));
   }
 
+  private void styleSectionTab(TextView label, boolean selected) {
+    label.setSelected(selected);
+    label.setTextColor(selected ? fg : readableSecondary(muted, well, well));
+    Drawable face = selected
+        ? bowedShell(dp(8), dp(1), hi, lo, blend(edge, accent, .70f))
+        : recessShell(dp(8), dp(1), well, well, well);
+    int inset = dp(landscapeSectionNavigation() ? 4 : 7);
+    label.setBackground(new android.graphics.drawable.InsetDrawable(
+        controlSurface(face), 0, inset, 0, inset));
+    label.setPadding(0, 0, 0, 0);
+  }
+
   private void updateDockSelection() {
-    int selected = MainPageSwipe.orderOf(page);
+    int selected = expanding ? -1 : MainPageSwipe.orderOf(page);
     for (int i = 0; i < navigation.getChildCount(); i++) {
-      View label = navigation.getChildAt(i);
+      TextView label = (TextView) navigation.getChildAt(i);
       boolean current = i == selected;
-      if (label.isSelected() != current) {
-        label.setSelected(current);
-        label.setBackground(controlSurface(current ? selectedPlate() : utilityPlate(true)));
-      }
+      if (label.isSelected() != current) styleSectionTab(label, current);
     }
   }
 
@@ -9233,6 +9444,13 @@ public final class MainActivity extends Activity {
       @Override public void onSeekBy(long deltaMs) {
         seekBetaPlayerBy(deltaMs);
       }
+      @Override public boolean onExamine(View anchor, String japanese, String reading, String meaning) {
+        if (betaLayer != overlay || !active || !screenInteractive || betaSheetInFlight()
+            || !anchor.isAttachedToWindow()) return false;
+        sound("open");
+        definition(anchor, japanese, reading, meaning, null);
+        return true;
+      }
       @Override public void onTrackSelected(int index) {
         if (!active || !screenInteractive || betaClosing || index < 0 || index >= betaTracks.size()) return;
         betaSelected = index;
@@ -9291,7 +9509,7 @@ public final class MainActivity extends Activity {
     layer.setAlpha(1f);
     android.animation.ValueAnimator animator = android.animation.ValueAnimator.ofFloat(0f, 1f);
     betaTransition = animator;
-    animator.setDuration(280L);
+    animator.setDuration(175L);
     animator.setInterpolator(PAGE_SLIDE);
     animator.addUpdateListener(a -> layer.setTranslationY(BetaPlayerSheetMotion.translationY(
         travel, (float) a.getAnimatedValue())));
@@ -9982,6 +10200,11 @@ public final class MainActivity extends Activity {
 
   private void definition(View anchor, String k, String r, String m, Lexicon.Word word,
       Runnable savedStateChanged, boolean copyWord, boolean quickReview) {
+    definition(anchor, k, r, m, word, savedStateChanged, copyWord, quickReview, null);
+  }
+
+  private void definition(View anchor, String k, String r, String m, Lexicon.Word word,
+      Runnable savedStateChanged, boolean copyWord, boolean quickReview, Runnable openPastedReader) {
     if (anchor == null || !anchor.isAttachedToWindow() || k == null) return;
     if (r == null) r = "";
     LinearLayout panel = col();
@@ -10009,6 +10232,11 @@ public final class MainActivity extends Activity {
     if (word != null && !word.example.isEmpty()) {
       gap(panel, 9);
       panel.addView(text(annotate(word.example), 16, muted));
+    }
+    if (openPastedReader != null) {
+      gap(panel, 10);
+      panel.addView(inspectableMenuButton("文章を調べる", "ぶんしょうをしらべる",
+          "Look up words in pasted text", openPastedReader), lp(-1, 48));
     }
     if (copyWord) addWordCopyActions(panel, k, r);
     if (copyWord && !quickReview && word != null && !word.kana.isEmpty()) {

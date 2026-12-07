@@ -81,6 +81,26 @@ final class BetaPlayerLayout {
     return new BetaPlayerLayout(orientation, shortGlass, longGlass, wheel, true, wheelOnRight);
   }
 
+  static int landscapeMetadataReserve(float fontScale) {
+    return 128 + Math.min(64, Math.round(Math.max(0f, fontScale - 1f) * 76f));
+  }
+
+  static int landscapeArtworkRoom(int width, int textReserve, int portraitCap) {
+    // Never take more than 72%: on very narrow split screens share what remains.
+    return Math.max(0, Math.min(portraitCap, Math.min(width * 72 / 100,
+        width - Math.min(textReserve, width / 2))));
+  }
+
+  static int landscapeArtworkSide(int width, int height) {
+    return Math.max(0, Math.min(width, height));
+  }
+
+  static int landscapeSceneryWidth(int headerWidth) {
+    // Reserve enough of the existing header for the Now Playing / menu caption.
+    int room = headerWidth - 144;
+    return room >= 68 ? Math.min(128, room) : 0;
+  }
+
   int hubSize() { return Math.min(HUB_TARGET, Math.max(0, wheel - 20)); }
 
   /** Touches captured by the OK view must never also seed a ring gesture. */

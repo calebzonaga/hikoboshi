@@ -1,5 +1,7 @@
 package dev.kotoba.launcher;
 
+import java.time.DayOfWeek;
+
 /** Semantic pigments for the three Home date markers, independent of the active theme accent. */
 final class HomeKanjiGlow {
   static final int NONE = 0;
@@ -12,6 +14,19 @@ final class HomeKanjiGlow {
       case "夏": return 0xff55e392; // Summer green.
       case "秋": return 0xffff9858; // Maple orange.
       case "冬": return 0xffa4d9ff; // Winter ice.
+      default: return NONE;
+    }
+  }
+
+  static int weekday(DayOfWeek day) {
+    switch (day) {
+      case MONDAY: return 0xffacd4ff;
+      case TUESDAY: return 0xffff8170;
+      case WEDNESDAY: return 0xff62def2;
+      case THURSDAY: return 0xff71e397;
+      case FRIDAY: return 0xffffd47a;
+      case SATURDAY: return 0xffd3a8ff;
+      case SUNDAY: return 0xffff8eae;
       default: return NONE;
     }
   }

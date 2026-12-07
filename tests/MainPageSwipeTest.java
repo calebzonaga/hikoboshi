@@ -72,9 +72,9 @@ public class MainPageSwipeTest {
         "A reversal settling near the start cancels instead of switching");
     check(MainPageSwipe.releaseTarget("apps", -55, 0, 48, true) == null,
         "A claimed drag beyond the outer page does not wrap");
-    check(MainPageSwipe.entryDurationMs(true) == 145L, "Swipe settles faster");
-    check(MainPageSwipe.entryDurationMs(false) == 225L, "Button-driven transition is unchanged");
-    check(MainPageSwipe.RETURN_MS == 92L, "Short drag returns promptly");
+    check(MainPageSwipe.entryDurationMs(true) == 80L, "Swipe settles faster");
+    check(MainPageSwipe.entryDurationMs(false) == 112L, "Tap settles in nearly half the previous time");
+    check(MainPageSwipe.RETURN_MS == 58L, "Short drag returns promptly");
     if (!MainPageSwipe.containsLowerPlayerOrigin(180, 548, 0, 360, 21, 580, 28, 28, 58, 593)
         || MainPageSwipe.containsLowerPlayerOrigin(180, 541, 0, 360, 21, 580, 28, 28, 58, 593)
         || MainPageSwipe.containsLowerPlayerOrigin(180, 593, 0, 360, 21, 580, 28, 28, 58, 593)
