@@ -1,3 +1,4 @@
-0.2.59
+0.2.60
 
-• Word of the Day now names Open definition and Next word separately for screen readers. The usual tap, hold, and double-tap gestures are unchanged.
+• Home, Words, and Apps switch with much shorter animations. A clear horizontal swipe needs less travel, while short drags still snap back.
+• Search and Now Playing open and close faster in portrait and landscape.

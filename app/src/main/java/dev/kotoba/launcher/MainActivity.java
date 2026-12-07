@@ -68,7 +68,6 @@ public final class MainActivity extends Activity {
   private static final String LOG_TAG = "KotobaStartup";
   private static final android.view.animation.Interpolator PAGE_SLIDE =
       new android.view.animation.PathInterpolator(.20f, .84f, .24f, 1f);
-  private static final long SEARCH_ENTRY_MS = 120L;
   private static final android.view.animation.Interpolator SEARCH_DROP =
       new android.view.animation.PathInterpolator(.18f, .75f, .30f, 1f);
   private static final String PLAYER_BETA = "now_playing_beta";
@@ -1537,7 +1536,10 @@ public final class MainActivity extends Activity {
     if (!motion()) return;
     int before = MainPageSwipe.orderOf(oldPage), after = MainPageSwipe.orderOf(newPage);
     if (before < 0 || after < 0 || before == after) {
-      enter(view, 6, 120);
+      int duration = oldPage.equals("search")
+          ? (int) MainPageSwipe.searchTransitionMs(phoneLandscape(getResources().getConfiguration()), false)
+          : 120;
+      enter(view, 6, duration);
       return;
     }
     noteInteractiveInput();
@@ -2407,7 +2409,7 @@ public final class MainActivity extends Activity {
       }
     }
     if (searchArriving) {
-      ViewPropertyAnimator animation = searchEntry.animate().translationY(0f).setDuration(SEARCH_ENTRY_MS)
+      ViewPropertyAnimator animation = searchEntry.animate().translationY(0f).setDuration(MainPageSwipe.searchTransitionMs(phoneLandscape(getResources().getConfiguration()), true))
           .setInterpolator(SEARCH_DROP);
       if (openSearchKeyboard != null) animation.withEndAction(openSearchKeyboard);
       animation.start();
@@ -9511,7 +9513,7 @@ public final class MainActivity extends Activity {
     layer.setAlpha(1f);
     android.animation.ValueAnimator animator = android.animation.ValueAnimator.ofFloat(0f, 1f);
     betaTransition = animator;
-    animator.setDuration(175L);
+    animator.setDuration(BetaPlayerSheetMotion.durationMs(phoneLandscape(getResources().getConfiguration())));
     animator.setInterpolator(PAGE_SLIDE);
     animator.addUpdateListener(a -> layer.setTranslationY(BetaPlayerSheetMotion.translationY(
         travel, (float) a.getAnimatedValue())));
@@ -14010,7 +14012,7 @@ public final class MainActivity extends Activity {
           swipeAxis = MainPageSwipe.axis(dx, dy, dp(14));
         // Brief, clearly horizontal drag feedback; keep vertical scrolling and system edges.
         if (swipeAxis == MainPageSwipe.Axis.HORIZONTAL
-            && (swallowSectionGesture || MainPageSwipe.qualifies(dx, dy, dp(22)))) {
+            && (swallowSectionGesture || MainPageSwipe.qualifies(dx, dy, dp(MainPageSwipe.CLAIM_DP)))) {
           boolean horizontalDragClaimed = swallowSectionGesture;
           if (!swallowSectionGesture) {
             cancelChildTouch(e);
@@ -14018,7 +14020,7 @@ public final class MainActivity extends Activity {
             canPull = false;
           }
           if (action == MotionEvent.ACTION_UP) {
-            String target = MainPageSwipe.releaseTarget(swipeStartPage, dx, dy, dp(48),
+            String target = MainPageSwipe.releaseTarget(swipeStartPage, dx, dy, dp(MainPageSwipe.COMMIT_DP),
                 horizontalDragClaimed);
             finishSwipePreview(target == null);
             clearWorkspaceGesture();

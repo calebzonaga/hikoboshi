@@ -2,6 +2,8 @@ package dev.kotoba.launcher;
 
 public final class BetaPlayerSheetMotionTest {
   public static void main(String[] args) {
+    eq(116, BetaPlayerSheetMotion.durationMs(false));
+    eq(96, BetaPlayerSheetMotion.durationMs(true));
     eq(780, BetaPlayerSheetMotion.translationY(780, 0f));
     eq(390, BetaPlayerSheetMotion.translationY(780, .5f));
     eq(0, BetaPlayerSheetMotion.translationY(780, 1f));

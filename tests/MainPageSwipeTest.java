@@ -72,9 +72,19 @@ public class MainPageSwipeTest {
         "A reversal settling near the start cancels instead of switching");
     check(MainPageSwipe.releaseTarget("apps", -55, 0, 48, true) == null,
         "A claimed drag beyond the outer page does not wrap");
-    check(MainPageSwipe.entryDurationMs(true) == 80L, "Swipe settles faster");
-    check(MainPageSwipe.entryDurationMs(false) == 112L, "Tap settles in nearly half the previous time");
-    check(MainPageSwipe.RETURN_MS == 58L, "Short drag returns promptly");
+    check(MainPageSwipe.entryDurationMs(true) == 46L, "Swipe settles faster");
+    check(MainPageSwipe.entryDurationMs(false) == 64L, "Tap settles in nearly half the previous time");
+    check(MainPageSwipe.RETURN_MS == 36L, "Short drag returns promptly");
+    check(MainPageSwipe.qualifies(-18, 10, MainPageSwipe.CLAIM_DP)
+        && !MainPageSwipe.qualifies(-18, 14, MainPageSwipe.CLAIM_DP),
+        "Prompt feedback still requires a clean horizontal drag");
+    check("apps".equals(MainPageSwipe.releaseTarget("home", -38, 0, MainPageSwipe.COMMIT_DP, true))
+        && MainPageSwipe.releaseTarget("home", -37, 0, MainPageSwipe.COMMIT_DP, true) == null,
+        "A compact swipe commits, but a shorter drag still snaps back");
+    check(MainPageSwipe.searchTransitionMs(false, true) == 78L
+        && MainPageSwipe.searchTransitionMs(true, true) == 64L
+        && MainPageSwipe.searchTransitionMs(false, false) == 68L
+        && MainPageSwipe.searchTransitionMs(true, false) == 56L, "Search transitions stay quick");
     if (!MainPageSwipe.containsLowerPlayerOrigin(180, 548, 0, 360, 21, 580, 28, 28, 58, 593)
         || MainPageSwipe.containsLowerPlayerOrigin(180, 541, 0, 360, 21, 580, 28, 28, 58, 593)
         || MainPageSwipe.containsLowerPlayerOrigin(180, 593, 0, 360, 21, 580, 28, 28, 58, 593)

@@ -4,15 +4,20 @@ package dev.kotoba.launcher;
 final class MainPageSwipe {
   enum Axis { UNDECIDED, HORIZONTAL, VERTICAL }
 
-  static final long RETURN_MS = 58L;
-  private static final long SWIPE_ENTRY_MS = 80L;
-  private static final long TAB_ENTRY_MS = 112L;
+  static final long RETURN_MS = 36L;
+  private static final long SWIPE_ENTRY_MS = 46L;
+  private static final long TAB_ENTRY_MS = 64L;
+  static final int CLAIM_DP = 18, COMMIT_DP = 38;
   private static final String[] TABS = {"vocab", "home", "apps"};
 
   private MainPageSwipe() {}
 
   static long entryDurationMs(boolean fromSwipe) {
     return fromSwipe ? SWIPE_ENTRY_MS : TAB_ENTRY_MS;
+  }
+
+  static long searchTransitionMs(boolean landscape, boolean entering) {
+    return entering ? (landscape ? 64L : 78L) : (landscape ? 56L : 68L);
   }
 
   static String[] orderedPages() { return TABS.clone(); }
