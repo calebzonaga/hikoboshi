@@ -183,6 +183,10 @@ public final class MainActivity extends Activity {
       syncPracticeFlame();
       if (next) {
         if (minuteTickNeeded()) handler.post(tick);
+        if (weatherRetryOnWake) {
+          weatherRetryOnWake = false;
+          if (active) updateHomeWeather();
+        }
         refreshVisibleDaily();
         updateMedia();
         if (active && mediaProbeDeferred) queueMediaConnectionProbe(mediaProbeDelayMs);
@@ -247,7 +251,9 @@ public final class MainActivity extends Activity {
   };
   private TextView weatherMarker, localWeather, tokyoWeather;
   private final java.util.concurrent.ThreadPoolExecutor weatherIo = IdleWorker.serial("Hikoboshi-weather");
-  private boolean weatherInFlight;
+  private boolean weatherInFlight, weatherRetryOnWake;
+  // Only this eligibility bit and screenInteractive are read by the worker.
+  private volatile boolean weatherForeground;
   private final EnumMap<HomeWeather.City, Long> weatherAttempts = new EnumMap<>(HomeWeather.City.class);
   private ConnectivityManager statusNetworkManager;
   private ConnectivityManager.NetworkCallback statusNetworkCallback;
@@ -626,6 +632,8 @@ public final class MainActivity extends Activity {
     });
     refreshDeviceIndicatorsNow();
     watchHeadphoneStatus();
+    weatherForeground = true;
+    if (screenInteractive) weatherRetryOnWake = false;
     updateHomeWeather();
     renderAppCatalogIfNeeded();
     // The receiver covers package changes. A periodic reconciliation still catches
@@ -661,6 +669,7 @@ public final class MainActivity extends Activity {
 
   @Override
   protected void onPause() {
+    weatherForeground = false;
     active = false;
     stopHeadphoneStatus();
     if (betaEnabled()) BetaMp3PlaybackService.setListener(null);
@@ -4959,6 +4968,21 @@ public final class MainActivity extends Activity {
     weatherAttempts.put(home, elapsed);
     weatherInFlight = true;
     weatherIo.execute(() -> {
+      if (!weatherForeground || !screenInteractive) {
+        handler.post(() -> {
+          weatherInFlight = false;
+          if (isDestroyed()) return;
+          // This dispatch never opened a connection: preserve the previous retry budget.
+          if (java.util.Objects.equals(weatherAttempts.get(home), elapsed)) {
+            if (lastAttempt == null) weatherAttempts.remove(home);
+            else weatherAttempts.put(home, lastAttempt);
+          }
+          weatherRetryOnWake = !screenInteractive;
+          // If the screen woke while this completion was queued, try the current Home now.
+          if (active && screenInteractive) updateHomeWeather();
+        });
+        return;
+      }
       EnumMap<HomeWeather.City, HomeWeather.Reading> fetched = new EnumMap<>(HomeWeather.City.class);
       try {
         fetched = HomeWeatherFetch.fetch(home, System.currentTimeMillis());
