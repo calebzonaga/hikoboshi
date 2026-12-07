@@ -4213,6 +4213,9 @@ public final class MainActivity extends Activity {
       @Override public void onInitializeAccessibilityNodeInfo(
           View host, android.view.accessibility.AccessibilityNodeInfo info) {
         super.onInitializeAccessibilityNodeInfo(host, info);
+        info.removeAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
+        info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+            android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK, "意味を見る · Open definition"));
         info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
             R.id.daily_next_word_action, "次の言葉 · Next word"));
       }
@@ -4642,8 +4645,7 @@ public final class MainActivity extends Activity {
     dailySavedMark.setTag(saved);
     dailySavedMark.setVisibility(saved ? View.VISIBLE : View.INVISIBLE);
     dailyCard.setContentDescription("今日の言葉 · " + dailyWord.kanji + " · " + dailyWord.meaning
-        + (saved ? " · 保存済み · Saved word" : "")
-        + " · Tap or hold for its definition. Double tap for another word.");
+        + (saved ? " · 保存済み · Saved word" : ""));
   }
 
   private final class HorizonView extends View {

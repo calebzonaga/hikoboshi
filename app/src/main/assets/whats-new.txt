@@ -1,3 +1,3 @@
-0.2.58
+0.2.59
 
-• Examine in the MP3 player now explains when no track is loaded instead of calling the playback status a song title. Queued tracks still show their titles before you press Play.
+• Word of the Day now names Open definition and Next word separately for screen readers. The usual tap, hold, and double-tap gestures are unchanged.
