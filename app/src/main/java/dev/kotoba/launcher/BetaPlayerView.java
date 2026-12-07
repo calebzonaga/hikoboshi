@@ -1142,23 +1142,10 @@ final class BetaPlayerView extends LinearLayout {
           start(event);
           return ring;
         case MotionEvent.ACTION_MOVE:
-          int index = event.findPointerIndex(pointer);
-          if (!ring || index < 0) return false;
-          float x = event.getX(index), y = event.getY(index);
-          if (!dragging && !moved(x, y)) return true;
-          dragging = true;
-          if (!onRing(x, y)) { haveAngle = false; return true; }
-          double angle = angle(x, y);
-          if (haveAngle) turn += wrappedDelta(angle - lastAngle);
-          haveAngle = true;
-          lastAngle = angle;
-          int ticks = (int) (turn / STEP);
-          if (ticks != 0) {
-            turn -= ticks * STEP;
-            step(ticks, false);
-          }
-          return true;
+          return sampleRotation(event, false);
         case MotionEvent.ACTION_UP:
+          // The final position can cross a detent after the last MOVE.
+          sampleRotation(event, true);
           boolean consumed = ring || dragging;
           if (dragging) announceForAccessibility(option(focused));
           end();
@@ -1170,6 +1157,31 @@ final class BetaPlayerView extends LinearLayout {
         default:
           return ring;
       }
+    }
+
+    private boolean sampleRotation(MotionEvent event, boolean released) {
+      int index = event.findPointerIndex(pointer);
+      if (!ring || index < 0) return false;
+      float x = event.getX(index), y = event.getY(index);
+      if (!dragging && !moved(x, y)) return true;
+      if (!onRing(x, y)) {
+        if (!released) {
+          dragging = true;
+          haveAngle = false;
+        }
+        return true;
+      }
+      dragging = true;
+      double angle = angle(x, y);
+      if (haveAngle) turn += wrappedDelta(angle - lastAngle);
+      haveAngle = true;
+      lastAngle = angle;
+      int ticks = (int) (turn / STEP);
+      if (ticks != 0) {
+        turn -= ticks * STEP;
+        step(ticks, false);
+      }
+      return true;
     }
 
     @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
