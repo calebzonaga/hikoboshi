@@ -46,7 +46,9 @@ public final class MainActivity extends Activity {
   private boolean renshuuBusy;
 
   private final java.util.concurrent.ThreadPoolExecutor appIo = IdleWorker.serial("Hikoboshi-apps");
+  private static final long SEARCH_DEBOUNCE_MS = 220L;
   private Runnable pendingSearch;
+  private long pendingSearchDueAt;
   private volatile int searchGeneration;
   private CancellationSignal dictionarySearch;
   private boolean dictionaryWarm;
@@ -188,12 +190,14 @@ public final class MainActivity extends Activity {
           if (active) updateHomeWeather();
         }
         refreshVisibleDaily();
+        resumePendingSearch();
         updateMedia();
         if (active && mediaProbeDeferred) queueMediaConnectionProbe(mediaProbeDelayMs);
         refreshDeviceIndicatorsNow();
         watchHeadphoneStatus();
         maybeShowBackupPreview();
       } else {
+        suspendPendingSearch();
         discardWaveConsent();
         stopLiveWave();
         clearLocalWaveform();
@@ -671,6 +675,7 @@ public final class MainActivity extends Activity {
     if (minuteTickNeeded()) handler.post(tick);
     syncPracticeFlame();
     refreshVisibleDaily();
+    resumePendingSearch();
     scheduleReleaseNotes();
     updateForeground = true;
     updateForegroundLease++;
@@ -685,6 +690,7 @@ public final class MainActivity extends Activity {
   protected void onPause() {
     weatherForeground = false;
     active = false;
+    suspendPendingSearch();
     stopHeadphoneStatus();
     if (betaEnabled()) BetaMp3PlaybackService.setListener(null);
     betaExternal = null;
@@ -11825,8 +11831,20 @@ public final class MainActivity extends Activity {
     parent.addView(rule, new LinearLayout.LayoutParams(-1, Math.max(1, dp(1))));
   }
 
-  private int cancelPendingSearch() {
+  // Only the debounce is suspended. An already started query keeps its
+  // existing cancellation/publication rules and does not run a second time.
+  private void suspendPendingSearch() {
     if (pendingSearch != null) handler.removeCallbacks(pendingSearch);
+  }
+
+  private void resumePendingSearch() {
+    if (active && screenInteractive && !degraded && pendingSearch != null
+        && !handler.hasCallbacks(pendingSearch))
+      handler.postAtTime(pendingSearch, pendingSearchDueAt);
+  }
+
+  private int cancelPendingSearch() {
+    suspendPendingSearch();
     pendingSearch = null;
     if (dictionarySearch != null) dictionarySearch.cancel();
     dictionarySearch = null;
@@ -12076,7 +12094,9 @@ public final class MainActivity extends Activity {
           }
           addSearchStatus(wordResults, "辞書を検索中…", "じしょをけんさくちゅう",
               "Searching the dictionary…", desk);
+          pendingSearchDueAt = SystemClock.uptimeMillis() + SEARCH_DEBOUNCE_MS;
           pendingSearch = () -> {
+            if (generation != searchGeneration || !active || !screenInteractive || degraded) return;
             pendingSearch = null;
             if (io.isShutdown()) return;
             CancellationSignal signal = new CancellationSignal();
@@ -12142,7 +12162,7 @@ public final class MainActivity extends Activity {
                     });
               });
           };
-          handler.postDelayed(pendingSearch, 220);
+          resumePendingSearch();
         };
     e.addTextChangedListener(
         new TextWatcher() {
