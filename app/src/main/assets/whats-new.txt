@@ -1,3 +1,3 @@
-0.2.76
+0.2.77
 
-• Quick drags from a favorite app’s grip now register the release position, even when the last movement arrives as you lift your finger.
+• Saved Words and Review wait to refresh search results while Hikoboshi is hidden, then show the latest query when you return.

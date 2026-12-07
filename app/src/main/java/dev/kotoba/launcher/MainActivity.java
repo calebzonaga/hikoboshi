@@ -191,6 +191,7 @@ public final class MainActivity extends Activity {
         }
         refreshVisibleDaily();
         resumePendingSearch();
+        resumeSavedWordsFilter();
         updateMedia();
         if (active && mediaProbeDeferred) queueMediaConnectionProbe(mediaProbeDelayMs);
         refreshDeviceIndicatorsNow();
@@ -198,6 +199,7 @@ public final class MainActivity extends Activity {
         maybeShowBackupPreview();
       } else {
         suspendPendingSearch();
+        suspendSavedWordsFilter();
         discardWaveConsent();
         stopLiveWave();
         clearLocalWaveform();
@@ -676,6 +678,7 @@ public final class MainActivity extends Activity {
     syncPracticeFlame();
     refreshVisibleDaily();
     resumePendingSearch();
+    resumeSavedWordsFilter();
     scheduleReleaseNotes();
     updateForeground = true;
     updateForegroundLease++;
@@ -691,6 +694,7 @@ public final class MainActivity extends Activity {
     weatherForeground = false;
     active = false;
     suspendPendingSearch();
+    suspendSavedWordsFilter();
     stopHeadphoneStatus();
     if (betaEnabled()) BetaMp3PlaybackService.setListener(null);
     betaExternal = null;
@@ -777,6 +781,7 @@ public final class MainActivity extends Activity {
     discardWaveConsent();
     stopLiveWave();
     cancelPendingSearch();
+    clearSavedWordsFilter(pendingSavedWordsFilter);
     cancelDailyLookup();
     cancelMediaConnectionRetry();
     releaseMediaArtwork();
@@ -2118,6 +2123,7 @@ public final class MainActivity extends Activity {
     renderedPage = page;
     renderedPlayer = expanding;
     cancelPendingSearch();
+    clearSavedWordsFilter(pendingSavedWordsFilter);
     renderedMinute = Long.MIN_VALUE;
     palette();
     uiTypeface = flag(PIXEL_TYPEFACE, DEFAULT_PIXEL_TYPEFACE) ? pixelTypeface() : null;
@@ -10731,6 +10737,9 @@ public final class MainActivity extends Activity {
 
   private boolean reviewStarredOnly;
   private String savedWordsQuery = "";
+  private static final long SAVED_WORDS_FILTER_DEBOUNCE_MS = 150L;
+  private Runnable pendingSavedWordsFilter;
+  private long savedWordsFilterDueAt;
   private static final String SAVED_WORD_SEARCH_FIELD = "savedWordsSearch";
   private final Set<String> revealedReviewWords = new HashSet<>();
   private String pendingSavedWordJump;
@@ -11208,6 +11217,22 @@ public final class MainActivity extends Activity {
 
   private boolean savedWordsNewestFirst;
 
+  private void suspendSavedWordsFilter() {
+    if (pendingSavedWordsFilter != null) handler.removeCallbacks(pendingSavedWordsFilter);
+  }
+
+  private void resumeSavedWordsFilter() {
+    if (active && screenInteractive && !degraded && pendingSavedWordsFilter != null
+        && !handler.hasCallbacks(pendingSavedWordsFilter))
+      handler.postAtTime(pendingSavedWordsFilter, savedWordsFilterDueAt);
+  }
+
+  private void clearSavedWordsFilter(Runnable expected) {
+    if (expected == null || expected != pendingSavedWordsFilter) return;
+    suspendSavedWordsFilter();
+    pendingSavedWordsFilter = null;
+  }
+
   private void bindSavedWordSearch(EditText field, TextView clear, TextView count, TextView order,
       List<Lexicon.Word> words, Set<String> stars, java.util.function.Consumer<Boolean> onStarChanged,
       String jump) {
@@ -11273,6 +11298,13 @@ public final class MainActivity extends Activity {
         if (jumpTarget != null) revealSavedWordLocation(jumpTarget);
       }
     };
+    Runnable deferred = new Runnable() {
+      @Override public void run() {
+        if (pendingSavedWordsFilter != this || !active || !screenInteractive || degraded) return;
+        clearSavedWordsFilter(this);
+        if (field.isAttachedToWindow() && body == owner && page.equals("vocab")) update.run();
+      }
+    };
     Runnable updateOrder = () -> {
       String title = savedWordsNewestFirst ? "新しい順" : "かな順";
       String reading = savedWordsNewestFirst ? "あたらしいじゅん" : "かなじゅん";
@@ -11286,12 +11318,12 @@ public final class MainActivity extends Activity {
       savedWordsNewestFirst = !savedWordsNewestFirst;
       sound("select");
       updateOrder.run();
-      handler.removeCallbacks(update);
+      clearSavedWordsFilter(deferred);
       update.run();
     });
     field.setOnEditorActionListener((view, action, event) -> {
       if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return false;
-      handler.removeCallbacks(update);
+      clearSavedWordsFilter(deferred);
       update.run();
       android.view.inputmethod.InputMethodManager keyboard =
           getSystemService(android.view.inputmethod.InputMethodManager.class);
@@ -11300,15 +11332,18 @@ public final class MainActivity extends Activity {
     });
     field.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
       @Override public void onViewAttachedToWindow(View view) {}
-      @Override public void onViewDetachedFromWindow(View view) { handler.removeCallbacks(update); }
+      @Override public void onViewDetachedFromWindow(View view) { clearSavedWordsFilter(deferred); }
     });
     field.addTextChangedListener(new TextWatcher() {
       @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
       @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+        if (!field.isAttachedToWindow() || body != owner || !page.equals("vocab")) return;
         savedWordsQuery = text.toString();
         updateSavedWordClear(clear, text.length());
-        handler.removeCallbacks(update);
-        handler.postDelayed(update, 150L);
+        clearSavedWordsFilter(pendingSavedWordsFilter);
+        pendingSavedWordsFilter = deferred;
+        savedWordsFilterDueAt = SystemClock.uptimeMillis() + SAVED_WORDS_FILTER_DEBOUNCE_MS;
+        resumeSavedWordsFilter();
       }
       @Override public void afterTextChanged(Editable editable) {}
     });
