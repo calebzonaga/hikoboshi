@@ -30,7 +30,7 @@ final class LauncherDialog implements DialogInterface {
     CharSequence title, message;
     boolean nested, neonOutline, pinnedActions, recycleChoiceRows;
     int fittedWidthDp, fittedHeightDp;
-    View body, opener;
+    View body, opener, keyboardOpener;
     Runnable userDismiss;
     CharSequence[] items;
     OnClickListener itemClick;
@@ -56,6 +56,7 @@ final class LauncherDialog implements DialogInterface {
     /** For long notices: scroll the heading/body while keeping dismiss actions reachable. */
     Builder pinActions() { pinnedActions = true; return this; }
     Builder returnFocusTo(View value) { opener = value; return this; }
+    Builder returnKeyboardFocusTo(View value) { keyboardOpener = value; return this; }
     Builder setTypeface(Typeface value) { typeface = value; return this; }
     Builder setNeonOutline(boolean value) { neonOutline = value; return this; }
     Builder setActionFeedback(java.util.function.Consumer<String> value) {
@@ -144,6 +145,7 @@ final class LauncherDialog implements DialogInterface {
     if (focus instanceof EditText) hideKeyboard(focus);
     previous = host.getChildCount() == 0 ? null : host.getChildAt(host.getChildCount() - 1);
     if (previous != null) priorAccessibility = previous.getImportantForAccessibility();
+    if (within(spec.keyboardOpener, previous)) focus = spec.keyboardOpener;
     if (previous != null && touchExploration(activity)) {
       accessibilityFocus = focusedAccessibilityChild(previous, new Rect());
       if (accessibilityFocus == null && within(spec.opener, previous)) accessibilityFocus = spec.opener;

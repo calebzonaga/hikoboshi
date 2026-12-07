@@ -13,8 +13,8 @@ android {
         applicationId kotobaPackage
         minSdk 29
         targetSdk 34
-        versionCode 56
-        versionName "0.2.54"
+        versionCode 57
+        versionName "0.2.55"
         manifestPlaceholders = [kotobaAppLabel: kotobaLabel, kotobaMediaLabel: "${kotobaLabel} — 再生"]
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }

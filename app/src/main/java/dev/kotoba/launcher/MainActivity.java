@@ -9668,7 +9668,9 @@ public final class MainActivity extends Activity {
         .inspectListItems((row, index) ->
             explainLabel(row, titles[index], readings[index], guides[index]))
         .setItems(choices, (dialog, index) -> {
-          if (index == 0) showHomeCityPicker(opener, savedHomeCity(), false, null);
+          if (index == 0) showHomeCityPicker(opener, savedHomeCity(), false, null,
+              openerKeyboardFocus, () -> renderAfterSetupReplayChange(opener, openerViewportTop,
+                  openerKeyboardFocus, openerSpokenFocus));
           else if (index == 1) showReplayReadingPreset(opener, openerViewportTop,
               openerKeyboardFocus, openerSpokenFocus);
           else if (index == 2) openSettingsTopic(4);
@@ -9696,18 +9698,24 @@ public final class MainActivity extends Activity {
           if (preset.language.equals(language) && preset.simpleGreeting == simpleGreeting) return;
           prefs.edit().putString("language", preset.language)
               .putBoolean("simpleGreeting", preset.simpleGreeting).apply();
-          if (opener == null) {
-            render();
-            return;
-          }
-          // The old absolute offset is not meaningful when labels change height.
-          // Let the opener anchor be this render's only viewport restoration.
-          renderingSetupReplayReturn = true;
-          try { render(); }
-          finally { renderingSetupReplayReturn = false; }
-          restoreSetupReplayOpener(openerViewportTop, openerKeyboardFocus, openerSpokenFocus);
+          renderAfterSetupReplayChange(opener, openerViewportTop,
+              openerKeyboardFocus, openerSpokenFocus);
         })
         .setNegativeButton("閉じる · Close", null), "日本語のレベル · Japanese reading level");
+  }
+
+  private void renderAfterSetupReplayChange(View opener, int top,
+      boolean keyboardFocus, boolean spokenFocus) {
+    if (opener == null) {
+      render();
+      return;
+    }
+    // The old absolute offset is not meaningful when labels change height.
+    // Let the opener anchor be this render's only viewport restoration.
+    renderingSetupReplayReturn = true;
+    try { render(); }
+    finally { renderingSetupReplayReturn = false; }
+    restoreSetupReplayOpener(top, keyboardFocus, spokenFocus);
   }
 
   private boolean renderingSetupReplayReturn;
@@ -9775,6 +9783,12 @@ public final class MainActivity extends Activity {
 
   private void showHomeCityPicker(View opener, HomeWeather.City selected, boolean firstRun,
       java.util.function.Consumer<HomeWeather.City> preview) {
+    showHomeCityPicker(opener, selected, firstRun, preview, false, null);
+  }
+
+  private void showHomeCityPicker(View opener, HomeWeather.City selected, boolean firstRun,
+      java.util.function.Consumer<HomeWeather.City> preview, boolean replayKeyboardFocus,
+      Runnable replayRender) {
     List<HomeWeather.City> cities = new ArrayList<>(HomeWeather.City.homeChoices());
     cities.sort(java.util.Comparator.comparing(city -> city.english));
     String[] names = new String[cities.size()];
@@ -9796,11 +9810,19 @@ public final class MainActivity extends Activity {
             preview.accept(cities.get(index));
             return;
           }
-          put(HomeWeather.City.HOME_PREF, cities.get(index).id);
-          render();
+          HomeWeather.City city = cities.get(index);
+          // Only replay treats an already explicit selection as a no-op. An unset
+          // city is distinct from the default Atlanta display and still saves.
+          if (replayRender != null && city == savedHomeCity()) return;
+          put(HomeWeather.City.HOME_PREF, city.id);
+          if (replayRender == null) render();
+          else replayRender.run();
           scheduleReleaseNotes();
         });
     if (!firstRun) dialog.returnFocusTo(opener).setNegativeButton("Cancel", null);
+    // The first replay sheet already closed before showing this picker, so the
+    // current keyboard focus may have moved away from its original Settings row.
+    if (replayKeyboardFocus) dialog.returnKeyboardFocusTo(opener);
     if (preview == null) showConsole(dialog, "都市を選ぶ · Choose your city");
     else showWorldClockChoices(dialog, "都市を選ぶ · Choose your city");
   }
