@@ -1,3 +1,3 @@
-0.2.65
+0.2.66
 
-• Fast pull-down swipes now open Search when your finger crosses the threshold just as you lift it.
+• First-run setup now loads city rows as needed instead of building the whole list at once. All cities and their readings are still available.

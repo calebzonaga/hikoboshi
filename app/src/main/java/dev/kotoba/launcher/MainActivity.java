@@ -10062,7 +10062,8 @@ public final class MainActivity extends Activity {
           else replayRender.run();
           scheduleReleaseNotes();
         });
-    if (!firstRun) dialog.returnFocusTo(opener).setNegativeButton("Cancel", null);
+    if (firstRun) dialog.recycleChoiceRows();
+    else dialog.returnFocusTo(opener).setNegativeButton("Cancel", null);
     // The first replay sheet already closed before showing this picker, so the
     // current keyboard focus may have moved away from its original Settings row.
     if (replayKeyboardFocus) dialog.returnKeyboardFocusTo(opener);
