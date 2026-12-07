@@ -14046,11 +14046,11 @@ public final class MainActivity extends Activity {
           return true;
         }
       }
-      if (action == MotionEvent.ACTION_MOVE && canPull
-          && MainPageSwipe.qualifiesHomeVertical(dx, dy, dp(86), true)) {
+      // Fast swipes can cross the threshold on the last sample, at release.
+      if (canPull && MainPageSwipe.qualifiesHomeVertical(dx, dy, dp(86), true)) {
         cancelChildTouch(e);
         clearWorkspaceGesture();
-        swallowSectionGesture = true;
+        swallowSectionGesture = action != MotionEvent.ACTION_UP;
         markSearchGestureTipHandled();
         go("search", "open");
         return true;
