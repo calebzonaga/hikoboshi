@@ -512,7 +512,7 @@ public final class MainActivity extends Activity {
     if (entry != null && Intent.ACTION_SEND.equals(entry.getAction())) {
       setIntent(new Intent(Intent.ACTION_MAIN));
       if (b == null) {
-        sharedReaderText = incomingReaderText(entry);
+        acceptSharedReaderInput(incomingReaderText(entry));
         if (!sharedReaderText.isEmpty()) page = "reader";
       }
     }
@@ -789,9 +789,7 @@ public final class MainActivity extends Activity {
     super.onNewIntent(i);
     if (i != null && Intent.ACTION_SEND.equals(i.getAction())) {
       if (!degraded) {
-        String selectedText = incomingReaderText(i);
-        if (!selectedText.isEmpty()) {
-          sharedReaderText = selectedText;
+        if (acceptSharedReaderInput(incomingReaderText(i))) {
           readerFromHome = false;
           wordToolReturn = null; // External shares are not a return to a specific Words viewport.
           go("reader", "");
@@ -800,7 +798,7 @@ public final class MainActivity extends Activity {
       return;
     }
     if (!degraded && Intent.ACTION_MAIN.equals(i.getAction())) {
-      sharedReaderText = "";
+      clearSharedReaderInput();
       readerFromHome = false;
       wordToolReturn = null;
       settingsSearchReturn = null;
@@ -816,22 +814,36 @@ public final class MainActivity extends Activity {
 
   private String sharedReaderText = "";
 
-  private static String incomingReaderText(Intent intent) {
+  private boolean sharedReaderClipped;
+
+  private boolean acceptSharedReaderInput(SharedReaderInput.Result input) {
+    if (input.text.isEmpty()) return false;
+    sharedReaderText = input.text;
+    sharedReaderClipped = input.clipped;
+    return true;
+  }
+
+  private void clearSharedReaderInput() {
+    sharedReaderText = "";
+    sharedReaderClipped = false;
+  }
+
+  private static SharedReaderInput.Result incomingReaderText(Intent intent) {
     // The exported Home activity handles only the text the user shares. Do not open streams,
     // load URIs, run nested intents, or log/persist the input.
     try {
       if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())
           || !"text/plain".equals(intent.getType()) || intent.getData() != null
-          || intent.hasExtra(Intent.EXTRA_STREAM)) return "";
+          || intent.hasExtra(Intent.EXTRA_STREAM)) return SharedReaderInput.EMPTY;
       ClipData clip = intent.getClipData();
       if (clip != null) {
-        if (clip.getItemCount() != 1) return "";
+        if (clip.getItemCount() != 1) return SharedReaderInput.EMPTY;
         ClipData.Item item = clip.getItemAt(0);
-        if (item.getUri() != null || item.getIntent() != null) return "";
+        if (item.getUri() != null || item.getIntent() != null) return SharedReaderInput.EMPTY;
       }
-      return SharedReaderInput.copy(intent.getCharSequenceExtra(Intent.EXTRA_TEXT));
+      return SharedReaderInput.copyWithStatus(intent.getCharSequenceExtra(Intent.EXTRA_TEXT));
     } catch (RuntimeException malformed) {
-      return "";
+      return SharedReaderInput.EMPTY;
     }
   }
 
@@ -1931,7 +1943,7 @@ public final class MainActivity extends Activity {
       MainSectionScrollMemory.WordToolReturn enteredFromWords) {
     sound(snd);
     if (page.equals("reader") && !p.equals("reader")) {
-      sharedReaderText = "";
+      clearSharedReaderInput();
       readerFromHome = false;
     }
     if ((page.equals("book") || page.equals("story")) && !p.equals("book") && !p.equals("story"))
@@ -5258,6 +5270,7 @@ public final class MainActivity extends Activity {
         return;
       }
       sharedReaderText = plain;
+      sharedReaderClipped = false;
       InputMethodManager keyboard = getSystemService(InputMethodManager.class);
       if (keyboard != null) keyboard.hideSoftInputFromWindow(draft.getWindowToken(), 0);
       if (scroll != null) scroll.scrollTo(0, 0);
@@ -5658,7 +5671,7 @@ public final class MainActivity extends Activity {
       controls.addView(text((yomuPart + 1) + " / " + (yomuOffsets.size() - 1), 13, muted));
       gap(controls, 5);
     }
-    addLookupPassage(yomuText.substring(yomuOffsets.get(yomuPart), yomuOffsets.get(yomuPart + 1)), false);
+    addLookupPassage(yomuText.substring(yomuOffsets.get(yomuPart), yomuOffsets.get(yomuPart + 1)), false, false);
     gap(controls, 10);
     LinearLayout pages = row();
     TextView previous = settingsButton("前へ", "まえへ", "Read the previous page or chapter",
@@ -5711,10 +5724,15 @@ public final class MainActivity extends Activity {
     gap(controls, 12);
     shortcutHeading(controls, "文章を読む", "ぶんしょうをよむ", "Read pasted or shared text");
     if (sharedReaderText.isEmpty()) addReaderTextInput();
-    else addLookupPassage(sharedReaderText, true);
+    else addLookupPassage(sharedReaderText, true, sharedReaderClipped);
   }
 
-  private void addLookupPassage(String source, boolean showEnd) {
+  private void addLookupPassage(String source, boolean showEnd, boolean clipped) {
+    if (clipped) {
+      shortcutControlsOrBody().addView(glossText("文章の先頭部分のみを表示しています。",
+          "ぶんしょうのせんとうぶぶんのみをひょうじしています。",
+          "This shared passage is too long to show in full. Only the beginning is shown.", 13, muted));
+    }
     LinearLayout controls = shortcutControlsOrBody();
     controls.addView(glossText("単語をタップ。範囲を選んで辞書でも調べられます。",
         "たんごをタップ。はんいをえらんでじしょでもしらべられます。",
@@ -5743,7 +5761,7 @@ public final class MainActivity extends Activity {
     plate.addView(passage, lp(-1, -2));
     plate.addView(status, lp(-1, -2));
     body.addView(plate, lp(-1, -2));
-    if (showEnd) {
+    if (showEnd && !clipped) {
       gap(body, 10);
       body.addView(glossText("文章の終わり", "ぶんしょうのおわり", "End of passage.", 13, muted));
     }
