@@ -1,3 +1,3 @@
-0.2.72
+0.2.73
 
-• Rapid playback position changes now share one refresh, so new positions can appear without waiting behind repeated updates.
+• The portrait app drawer’s kana rail now lands on the last letter you touch, even if you reach it just as you lift your finger.

@@ -7940,7 +7940,9 @@ public final class MainActivity extends Activity {
       } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
         removeCallbacks(hold);
         hidePreview();
-        if (action == MotionEvent.ACTION_UP && !held && !moved) selectRail(event.getY());
+        // A drag can reach a different group in its final touch sample.
+        if (action == MotionEvent.ACTION_UP && dragging && !held && !previewBlocked
+            && event.getPointerCount() == 1) selectRail(event.getY());
         dragging = false;
         if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
       }
