@@ -1,14 +1,3 @@
-0.2.57
+0.2.58
 
-• Wi-Fi, battery, and the practice flame have more room to breathe without making the top bar taller. The weekday joins them with its own color, and the green charging mark sits beside the battery gauge without shifting it.
-• 16-bit buttons and the MP3 wheel have crisper edges while keeping their original shapes and glow.
-• Home gives the four shortcuts more emphasis, keeps editing tools quieter, and groups Words, Home, and Apps into one tab strip that takes less room in portrait. In landscape, the dock reaches the screen edge while controls stay clear of the notch.
-• Word of the Day gives the Japanese word more space. Tap it to see the English meaning.
-• The App Drawer shares Kotoba’s quieter header and button colors. Its portrait kana rail has a gently bowed shape again.
-• Holding 読む shows its reading and meaning again. The pasted-text reader is still available from that panel.
-• Examine on the MP3 display explains its labels, time, and menu entries without changing the wheel or transport controls.
-• Landscape MP3 gives square album art more space, with the train tucked into the header. The player gives the scene a subtle screen tint in both orientations.
-• The top bar shows a headphone icon when compatible wired, USB, or Bluetooth audio is connected.
-• In true OLED mode, the MP3 body stays black while its display has a separate, lightly tinted glass surface.
-• Screen switches and player gestures settle faster. Strong haptics have a higher peak; Soft and Balanced are unchanged.
-• The MP3 wheel updates only the old and new highlighted menu rows instead of redrawing the full list at every tick.
+• Examine in the MP3 player now explains when no track is loaded instead of calling the playback status a song title. Queued tracks still show their titles before you press Play.

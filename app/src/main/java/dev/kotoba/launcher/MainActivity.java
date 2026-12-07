@@ -9588,9 +9588,20 @@ public final class MainActivity extends Activity {
     CharSequence title = mediaTitle == null ? "再生 · Playback" : mediaTitle.getText();
     CharSequence artist = mediaSub == null ? "" : mediaSub.getText();
     boolean ready = playing(playbackState);
+    MediaMetadata metadata = controller == null ? null : mediaMetadata;
+    String actualTitle = metadata == null ? "" : MediaTimeline.firstLabel(
+        metadata.getString(MediaMetadata.METADATA_KEY_TITLE),
+        metadata.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE));
+    String actualArtist = metadata == null ? "" : MediaTimeline.firstLabel(
+        metadata.getString(MediaMetadata.METADATA_KEY_ARTIST),
+        metadata.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE));
+    boolean trackPresent = controller != null
+        && (mediaState(playbackState) || !actualTitle.isEmpty() || !actualArtist.isEmpty());
     int current = local ? betaPlayingIndex : betaSelected;
     if (betaQueueArmed && selected != null) {
-      title = selected.name;
+      title = actualTitle = selected.name;
+      actualArtist = "";
+      trackPresent = true;
       artist = "ローカル MP3 · Press Play";
       local = true;
       ready = false;
@@ -9598,11 +9609,14 @@ public final class MainActivity extends Activity {
       progress = 0;
       current = betaSelected;
     } else if (local && selected != null && mediaMetadata == null) {
-      title = selected.name;
+      title = actualTitle = selected.name;
+      actualArtist = "";
+      trackPresent = true;
       artist = "ローカル MP3 · Local MP3";
     }
     betaPlayerView.setTrack(title, artist, ready,
-        MediaTimeline.target(len, progress), len, local);
+        MediaTimeline.target(len, progress), len, local,
+        trackPresent ? actualTitle : null, trackPresent ? actualArtist : null);
     updateBetaWaveform();
     updatePlayerCover(originalMediaCover());
     if (betaTracksViewRevision != betaQueueRevision || betaTracksViewIndex != current) {

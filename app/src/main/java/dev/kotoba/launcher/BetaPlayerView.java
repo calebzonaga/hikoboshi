@@ -77,6 +77,8 @@ final class BetaPlayerView extends LinearLayout {
   private int actualTrack = -1, focused = QUEUE, menuFocus = QUEUE;
   private long lastElapsedSecond = -1, lastDurationSecond = -2;
   private boolean menuOpen, queue, local;
+  // null = no loaded or queued track; empty = present without that metadata.
+  private String examinedTitle, examinedArtist;
   private boolean canSeek, pixelStyle;
   private int measuredWidth = -1, measuredHeight = -1, measuredTurn = -1;
   private final android.graphics.Point physicalDisplay = new android.graphics.Point();
@@ -308,7 +310,7 @@ final class BetaPlayerView extends LinearLayout {
     setPalette(dark ? 0xff151c26 : 0xffe2eaf0, dark ? 0xff0b1019 : 0xfff0f4f7,
         dark ? 0xffeef6ff : 0xff243540, dark ? 0xffb0c1cc : 0xff445c69,
         dark ? 0xff5dc6ed : 0xff256a89);
-    setTrack("", "", false, 0, 0, false);
+    setTrack("", "", false, 0, 0, false, null, null);
     refreshFocus(false);
   }
 
@@ -402,8 +404,10 @@ final class BetaPlayerView extends LinearLayout {
   }
 
   void setTrack(CharSequence trackTitle, CharSequence trackArtist, boolean isPlaying,
-      long progressMs, long durationMs, boolean isLocal) {
+      long progressMs, long durationMs, boolean isLocal, String actualTitle, String actualArtist) {
     local = isLocal;
+    examinedTitle = actualTitle;
+    examinedArtist = actualArtist;
     updateText(title, TextUtils.isEmpty(trackTitle) ? NO_TRACK : trackTitle);
     updateText(artist, TextUtils.isEmpty(trackArtist) ? (local ? LOCAL_TRACK : EXTERNAL_TRACK) : trackArtist);
     updateText(playPause, isPlaying ? "Ⅱ" : "▶");
@@ -770,18 +774,21 @@ final class BetaPlayerView extends LinearLayout {
   }
 
   private boolean examineTrackTitle(View anchor) {
-    if (TextUtils.equals(title.getText(), NO_TRACK))
+    if (examinedTitle == null)
       return examine(anchor, "再生する項目なし", "さいせいするこうもくなし", "No track is loaded.");
-    return examine(anchor, "曲名", "きょくめい", "Track title: " + AppNames.safeLabel(title.getText().toString()));
+    return examine(anchor, "曲名", "きょくめい", examinedTitle.isEmpty()
+        ? "Track title unavailable." : "Track title: " + AppNames.safeLabel(examinedTitle));
   }
 
   private boolean examineTrackArtist(View anchor) {
-    if (TextUtils.equals(artist.getText(), LOCAL_TRACK))
-      return examine(anchor, "本体のMP3", "ほんたいのエムピースリー", "An MP3 file on this device.");
-    if (TextUtils.equals(artist.getText(), EXTERNAL_TRACK))
+    if (examinedArtist == null)
+      return examine(anchor, "再生する項目なし", "さいせいするこうもくなし", "No track is loaded.");
+    if (examinedArtist.isEmpty()) {
+      if (local) return examine(anchor, "本体のMP3", "ほんたいのエムピースリー", "An MP3 file on this device.");
       return examine(anchor, "外部プレーヤー", "がいぶプレーヤー", "Playback from another media app.");
+    }
     return examine(anchor, "曲の情報", "きょくのじょうほう",
-        "Track information: " + AppNames.safeLabel(artist.getText().toString()));
+        "Artist: " + AppNames.safeLabel(examinedArtist));
   }
 
   private boolean examineTime(View anchor) {
