@@ -1,3 +1,3 @@
-0.2.55
+0.2.56
 
-• Changing your Home city through Review first-time setup now returns you to the same place in Settings. Choosing your current city closes the picker without rebuilding the screen.
+• Battery and Wi-Fi indicators no longer recheck each other when only one changes. Both still refresh when the launcher wakes.

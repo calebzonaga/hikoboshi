@@ -161,7 +161,10 @@ public final class MainActivity extends Activity {
             BatteryManager.BATTERY_STATUS_CHARGING);
         boolean changed = charging != cachedCharging;
         cachedCharging = charging;
-        if (percent != cachedBattery || changed) dirtyDeviceIndicators();
+        if (percent != cachedBattery || changed) {
+          batteryIndicatorDirty = true;
+          connectionIndicators.schedule();
+        }
         return;
       }
       boolean next = Intent.ACTION_SCREEN_ON.equals(intent.getAction());
@@ -182,7 +185,7 @@ public final class MainActivity extends Activity {
         if (minuteTickNeeded()) handler.post(tick);
         refreshVisibleDaily();
         updateMedia();
-        connectionIndicators.refreshNow();
+        refreshDeviceIndicatorsNow();
         maybeShowBackupPreview();
       } else {
         discardWaveConsent();
@@ -233,7 +236,7 @@ public final class MainActivity extends Activity {
   private ConnectivityManager.NetworkCallback statusNetworkCallback;
   private final DefaultNetworkState<Network> weatherNetwork = new DefaultNetworkState<>();
   private final ConnectionIndicatorRefresh connectionIndicators = new ConnectionIndicatorRefresh(
-      this::deviceIndicatorsCanRefresh, this::refreshDeviceIndicatorsNow,
+      this::deviceIndicatorsCanRefresh, this::updateDeviceIndicators,
       new ConnectionIndicatorRefresh.Queue() {
         @Override public boolean postDelayed(Runnable action, long millis) {
           return handler.postDelayed(action, millis);
@@ -251,18 +254,18 @@ public final class MainActivity extends Activity {
       }
 
       @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
-        if (statusNetworkCallback == this) dirtyDeviceIndicators();
+        if (statusNetworkCallback == this) dirtyWifiIndicator();
       }
 
       @Override public void onLost(Network network) {
         if (statusNetworkCallback != this) return;
         weatherNetwork.lost(network);
-        dirtyDeviceIndicators();
+        dirtyWifiIndicator();
       }
     };
   }
   private HandheldBatteryDrawable notchBatteryIcon;
-  private boolean deviceIndicatorsDirty = true;
+  private boolean batteryIndicatorDirty = true, wifiIndicatorDirty = true;
   private int cachedBattery = -1, cachedWifiBars = WifiBadgeSignal.UNKNOWN;
   private TextView indicatorsRenderedFor;
   private int displayedBattery = -1, displayedWifiBars = WifiBadgeSignal.UNKNOWN;
@@ -594,8 +597,7 @@ public final class MainActivity extends Activity {
         }
       }
     });
-    deviceIndicatorsDirty = true;
-    connectionIndicators.refreshNow();
+    refreshDeviceIndicatorsNow();
     updateHomeWeather();
     renderAppCatalogIfNeeded();
     // The receiver covers package changes. A periodic reconciliation still catches
@@ -4917,24 +4919,27 @@ public final class MainActivity extends Activity {
     return active && screenInteractive && !degraded && notchWifi != null && notchBattery != null;
   }
 
-  private void dirtyDeviceIndicators() {
-    deviceIndicatorsDirty = true;
+  private void dirtyWifiIndicator() {
+    wifiIndicatorDirty = true;
     connectionIndicators.schedule();
   }
 
   private void refreshDeviceIndicatorsNow() {
-    deviceIndicatorsDirty = true;
-    updateDeviceIndicators();
+    batteryIndicatorDirty = wifiIndicatorDirty = true;
+    connectionIndicators.refreshNow();
   }
 
   private void updateDeviceIndicators() {
     if (!deviceIndicatorsCanRefresh()) return;
     optionalStartup("Device indicators", () -> {
-      if (deviceIndicatorsDirty) {
+      if (batteryIndicatorDirty) {
         BatteryManager bm = getSystemService(BatteryManager.class);
         cachedBattery = bm == null ? -1 : bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        batteryIndicatorDirty = false;
+      }
+      if (wifiIndicatorDirty) {
         cachedWifiBars = readWifiBadge();
-        deviceIndicatorsDirty = false;
+        wifiIndicatorDirty = false;
       }
       int actual = cachedBattery, wifiBars = cachedWifiBars;
       boolean capMode = flag(BatteryDisplayScale.PREF, false);
