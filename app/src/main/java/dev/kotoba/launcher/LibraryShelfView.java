@@ -11,7 +11,9 @@ final class LibraryShelfView extends View {
   private static final long OPEN_MS = 720;
   private final Paint ink = new Paint();
   private final int face, shadow, page, accent;
-  private long started = -1;
+  private static final long NO_DEADLINE = -1L;
+  private long started = -1, nextDeadline = NO_DEADLINE;
+  private final Runnable nextFrame = this::redrawFrame;
   private boolean motion, visible, played;
 
   LibraryShelfView(Context context, int face, int shadow, int page, int accent) {
@@ -27,7 +29,7 @@ final class LibraryShelfView extends View {
   void setMotionEnabled(boolean enabled) {
     if (motion == enabled) return;
     motion = enabled;
-    if (!motion) started = -1;
+    if (!motion) finishEntrance();
     else startIfVisible();
     if (visible) invalidate();
   }
@@ -35,12 +37,12 @@ final class LibraryShelfView extends View {
   @Override public void onVisibilityAggregated(boolean visible) {
     super.onVisibilityAggregated(visible);
     this.visible = visible;
-    if (!visible) started = -1;
+    if (!visible) finishEntrance();
     else startIfVisible();
   }
 
   @Override protected void onDetachedFromWindow() {
-    started = -1;
+    finishEntrance();
     visible = false;
     super.onDetachedFromWindow();
   }
@@ -55,8 +57,9 @@ final class LibraryShelfView extends View {
   @Override protected void onDraw(Canvas canvas) {
     super.onDraw(canvas);
     if (getWidth() == 0 || getHeight() == 0) return;
-    long elapsed = started < 0 ? OPEN_MS : SystemClock.uptimeMillis() - started;
-    if (elapsed >= OPEN_MS) started = -1;
+    long now = started < 0 ? 0L : SystemClock.uptimeMillis();
+    long elapsed = started < 0 ? OPEN_MS : now - started;
+    if (elapsed >= OPEN_MS) finishEntrance();
     // Hold each pixel frame briefly instead of running an idle animator.
     int frame = Math.min(9, (int) (elapsed * 10 / OPEN_MS));
     float scale = Math.min(getWidth() / 104f, getHeight() / 31f);
@@ -86,9 +89,31 @@ final class LibraryShelfView extends View {
     }
     canvas.restoreToCount(save);
     if (started >= 0 && motion && visible) {
-      long deadline = ((frame + 1L) * OPEN_MS + 9) / 10;
-      postInvalidateDelayed(Math.max(1, deadline - elapsed));
+      long deadline = started + ((frame + 1L) * OPEN_MS + 9) / 10;
+      scheduleRedraw(deadline, now);
     }
+  }
+
+  private void finishEntrance() {
+    started = -1;
+    cancelRedraw();
+  }
+
+  private void cancelRedraw() {
+    if (nextDeadline == NO_DEADLINE) return;
+    removeCallbacks(nextFrame);
+    nextDeadline = NO_DEADLINE;
+  }
+
+  private void redrawFrame() {
+    nextDeadline = NO_DEADLINE;
+    if (started >= 0 && motion && visible && isAttachedToWindow()) invalidate();
+  }
+
+  private void scheduleRedraw(long deadline, long now) {
+    if (deadline == nextDeadline || !isAttachedToWindow()) return;
+    cancelRedraw();
+    if (postDelayed(nextFrame, Math.max(1L, deadline - now))) nextDeadline = deadline;
   }
 
   private void rect(Canvas canvas, int left, int top, int right, int bottom, int color) {

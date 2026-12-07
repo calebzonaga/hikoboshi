@@ -1,4 +1,3 @@
-0.2.60
+0.2.61
 
-• Home, Words, and Apps switch with much shorter animations. A clear horizontal swipe needs less travel, while short drags still snap back.
-• Search and Now Playing open and close faster in portrait and landscape.
+• The Library bookshelf queues only one redraw at a time during its opening animation. Its pixel art and timing are unchanged.
