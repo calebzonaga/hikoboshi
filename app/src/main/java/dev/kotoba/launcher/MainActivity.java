@@ -3120,7 +3120,8 @@ public final class MainActivity extends Activity {
           move(event.getRawX(), event.getRawY());
           break;
         case MotionEvent.ACTION_UP:
-          if (dragging) move(event.getRawX(), event.getRawY());
+          // A quick release can cross grip slop before another MOVE arrives.
+          move(event.getRawX(), event.getRawY());
           FavoriteDragTile dragged = source, drop = target;
           clear();
           // The Activity still owns this pointer stream; rebuild the tray after it ends.
