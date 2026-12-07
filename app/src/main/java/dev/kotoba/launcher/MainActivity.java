@@ -1766,6 +1766,8 @@ public final class MainActivity extends Activity {
     };
   }
 
+  private static final View.AccessibilityDelegate WEEKDAY_EXAMINE_ACTION =
+      examineAction("曜日の読み方と意味 · Weekday reading and meaning");
   private static final View.AccessibilityDelegate ENGLISH_MEANING_ACTION =
       examineAction("英語の意味 · English meaning");
   private static final View.AccessibilityDelegate ENGLISH_APP_NAME_ACTION =
@@ -2330,6 +2332,7 @@ public final class MainActivity extends Activity {
       updateHeadphoneLabel();
       surface.addView(notchHeadphones, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
       weekday = newNotchIndicator(Gravity.CENTER_HORIZONTAL);
+      weekday.setAccessibilityDelegate(WEEKDAY_EXAMINE_ACTION);
       weekday.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 12);
       notchWifi = newNotchIndicator(Gravity.END);
       notchBattery = newNotchIndicator(Gravity.START);
