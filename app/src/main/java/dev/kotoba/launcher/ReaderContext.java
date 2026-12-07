@@ -241,7 +241,7 @@ final class ReaderContext {
   }
 
   private static boolean boundary(char c) {
-    return c == '。' || c == '！' || c == '？' || c == '!' || c == '?'
+    return c == '。' || c == '\uFF61' || c == '！' || c == '？' || c == '!' || c == '?'
         || c == '\r' || c == '\n';
   }
 }

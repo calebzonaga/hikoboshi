@@ -15,6 +15,12 @@ final class ReaderContextTest {
         "copy exact containing sentence, not the preceding or next one");
     check("文章には桜。".equals(ReaderContext.sentence("題名\r\n文章には桜。", 8, 9)),
         "line breaks delimit sentences");
+    check("犬｡".equals(ReaderContext.sentence("猫｡犬｡鳥｡", 2, 3)),
+        "halfwidth Japanese stops delimit the original context");
+    check("犬｡".equals(ReaderContext.sentence("🐈｡犬｡鳥｡", 3, 4)),
+        "halfwidth stops preserve UTF-16 offsets after a supplementary glyph");
+    check("価格は3.14円です｡".equals(ReaderContext.sentence("価格は3.14円です｡犬｡", 0, 2)),
+        "ASCII decimal dots do not split the example");
     String longText = "🍵".repeat(800) + "読書" + "猫".repeat(1000) + "。";
     int longWord = longText.indexOf("読書");
     String snippet = ReaderContext.sentence(longText, longWord, longWord + 2);
