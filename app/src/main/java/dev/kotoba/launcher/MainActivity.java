@@ -6400,7 +6400,7 @@ public final class MainActivity extends Activity {
           // or language setting. Do normalization once on the catalog worker.
           app.drawerGlyph = app.gameGlyph.isEmpty()
               ? AppNames.drawerIcon(app.pkg, app.label, app.katakanaGlyph) : app.gameGlyph;
-          app.drawerEnglishGuide = EnglishGuide.caption(app.label, app.originalName);
+          app.drawerEnglishGuide = EnglishGuide.caption(app.label, app.kana);
         }
         projection = (changed || firstLoad) ? DrawerCatalogProjection.build(found,
             app -> AppDrawerIndex.sectionFor(app.pkg, app.customReading, app.displayReading,
