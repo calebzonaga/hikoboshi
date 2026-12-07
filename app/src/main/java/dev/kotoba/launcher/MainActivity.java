@@ -200,7 +200,7 @@ public final class MainActivity extends Activity {
         cancelDailyLookup();
         connectionIndicators.cancel();
         stopHeadphoneStatus();
-        handler.removeCallbacks(mediaProgress);
+        cancelMediaProgressWork();
         handler.removeCallbacks(refreshMediaDock);
         if (handler.hasCallbacks(refreshMediaSession)) {
           handler.removeCallbacks(refreshMediaSession);
@@ -392,16 +392,30 @@ public final class MainActivity extends Activity {
   private final Runnable refreshMediaDock = this::updateMedia;
 
   private void queueMediaDockUpdate() {
-    if (!screenInteractive) return;
-    handler.removeCallbacks(mediaProgress);
-    if (!handler.hasCallbacks(refreshMediaDock)) handler.post(refreshMediaDock);
+    if (!screenInteractive || handler.hasCallbacks(refreshMediaDock)) return;
+    cancelMediaProgressWork();
+    handler.post(refreshMediaDock);
   }
 
+  private boolean mediaPositionRefreshPending;
+  private final Runnable mediaPositionRefresh = () -> {
+    mediaPositionRefreshPending = false;
+    updateProgress();
+  };
+
   private void queueMediaPositionUpdate() {
-    // A pending metadata/control refresh already reads the latest position.
-    if (!screenInteractive || handler.hasCallbacks(refreshMediaDock)) return;
+    // A pending position or metadata/control refresh reads the latest supplied snapshot.
+    if (!screenInteractive || mediaPositionRefreshPending
+        || handler.hasCallbacks(refreshMediaDock)) return;
     handler.removeCallbacks(mediaProgress);
-    handler.post(mediaProgress);
+    mediaPositionRefreshPending = handler.post(mediaPositionRefresh);
+  }
+
+  private void cancelMediaProgressWork() {
+    handler.removeCallbacks(mediaProgress);
+    if (!mediaPositionRefreshPending) return;
+    handler.removeCallbacks(mediaPositionRefresh);
+    mediaPositionRefreshPending = false;
   }
 
   private final Runnable mediaProgress = this::updateProgress;
@@ -711,7 +725,7 @@ public final class MainActivity extends Activity {
         () -> manager.unregisterNetworkCallback(callback));
     handler.removeCallbacks(tick);
     handler.removeCallbacks(practiceRollover);
-    handler.removeCallbacks(mediaProgress);
+    cancelMediaProgressWork();
     handler.removeCallbacks(refreshMediaDock);
     cancelMediaConnectionRetry();
     stopMediaListening();
@@ -8990,7 +9004,7 @@ public final class MainActivity extends Activity {
   }
 
   private void updateProgress() {
-    handler.removeCallbacks(mediaProgress);
+    cancelMediaProgressWork();
     if (seek == null) return;
     PlaybackState state = playbackState;
     long len = duration();
