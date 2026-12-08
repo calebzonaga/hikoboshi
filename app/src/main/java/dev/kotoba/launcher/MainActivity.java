@@ -197,7 +197,9 @@ public final class MainActivity extends Activity {
         refreshDeviceIndicatorsNow();
         watchHeadphoneStatus();
         maybeShowBackupPreview();
+        scheduleSearchGestureTip();
       } else {
+        handler.removeCallbacks(searchGestureTipCheck);
         suspendPendingSearch();
         suspendSavedWordsFilter();
         discardWaveConsent();
@@ -9931,8 +9933,8 @@ public final class MainActivity extends Activity {
 
   private void scheduleSearchGestureTip() {
     handler.removeCallbacks(searchGestureTipCheck);
-    if (active && !degraded && !firstOpenPending && page.equals("home") && !expanding
-        && !flag(SearchGestureTip.HANDLED, false))
+    if (screenInteractive && active && !degraded && !firstOpenPending
+        && page.equals("home") && !expanding && !flag(SearchGestureTip.HANDLED, false))
       handler.postDelayed(searchGestureTipCheck, SearchGestureTip.QUIET_MS);
   }
 
@@ -9942,6 +9944,7 @@ public final class MainActivity extends Activity {
   }
 
   private void showSearchGestureTip() {
+    if (!screenInteractive) return;
     // Wait until patch notes and other prompts are finished, and never take over mid-interaction.
     boolean homeReady = active && !degraded && releaseNotesChecked && page.equals("home")
         && !editing && !expanding && !touchInProgress && !isFinishing() && !isDestroyed()
