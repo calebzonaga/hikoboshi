@@ -4405,7 +4405,8 @@ public final class MainActivity extends Activity {
     station.setGravity(Gravity.TOP);
     station.addView(platformPane, wide
         ? new LinearLayout.LayoutParams(0, -1, 5f) : lp(-1, -2));
-    station.setAccessibilityPaneTitle("彦星駅 · Hikoboshi Station");
+    String spokenTitle = show("彦星駅", "ひこぼしえき") + " · Hikoboshi Station";
+    station.setAccessibilityPaneTitle(spokenTitle);
     int signFace = lightNavigation ? 0xff23505a : 0xff172a35;
     int boardFace = lightNavigation ? 0xff203441 : 0xff111b25;
     int signInk = 0xfff5f7ed;
@@ -4418,7 +4419,7 @@ public final class MainActivity extends Activity {
     sign.setPaddingRelative(dp(12), dp(5), dp(12), dp(6));
     LinearLayout name = label("彦星駅", "ひこぼしえき", 17, signInk, boardSoft, "Hikoboshi Station");
     name.setAccessibilityHeading(true);
-    name.setContentDescription("彦星駅 · Hikoboshi Station");
+    name.setContentDescription(spokenTitle);
     explainLabel(name, "彦星駅", "ひこぼしえき", "Hikoboshi Station. Choose a train for the Home scenery card.");
     sign.addView(name, lp(-1, -2));
     platformPane.addView(sign, lp(-1, -2));
