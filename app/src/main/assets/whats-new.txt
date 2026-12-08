@@ -1,3 +1,3 @@
-0.2.86
+0.2.87
 
-• The first-use Search hint waits while the screen is off and gets another chance to appear after you return to Home.
+• Returning to Words reuses your saved-word list when it has not changed, instead of decoding it again. New saves, imports, and stars still update normally.

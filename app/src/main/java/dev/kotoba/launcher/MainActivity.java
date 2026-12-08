@@ -2205,7 +2205,7 @@ public final class MainActivity extends Activity {
     boolean fixedHome = page.equals("home") && !expanding;
     boolean showSavedWords = !expanding && page.equals("vocab");
     List<Lexicon.Word> wordSnapshot = showSavedWords
-        ? SavedWordIndex.uniqueWords(savedWords.get().values()) : Collections.emptyList();
+        ? savedWords.wordsForDisplay() : Collections.emptyList();
     Set<String> starredWords = showSavedWords ? savedWords.stars() : Collections.emptySet();
     if (showSavedWords && wordSnapshot.isEmpty()) reviewStarredOnly = false;
     renderedReviewStarredOnly = showSavedWords && reviewStarredOnly;

@@ -12,6 +12,9 @@ final class SavedWords {
   // This projection is read and retired only on the Activity thread.
   private final SavedWordIndex.IdentityCache identityCache = new SavedWordIndex.IdentityCache();
   private boolean keepIdentities = true;
+  private String displayRows;
+  private Set<?> displayLegacy;
+  private List<Lexicon.Word> displayWords;
 
   SavedWords(SharedPreferences prefs) {
     this.prefs = prefs;
@@ -22,6 +25,28 @@ final class SavedWords {
     addRows(out, rawRows());
     addLegacy(out, legacyWords());
     return out;
+  }
+
+  // Activity-thread render projection only. Mutations and export keep their existing paths.
+  List<Lexicon.Word> wordsForDisplay() {
+    Map<String, ?> snapshot = prefs.getAll();
+    Object rows = snapshot.get(ROWS_PREF);
+    Object words = snapshot.get(LEGACY_PREF);
+    String raw = rows instanceof String ? (String) rows : "[]";
+    Set<?> legacy = words instanceof Set ? (Set<?>) words : Collections.emptySet();
+    if (keepIdentities && displayWords != null
+        && Objects.equals(displayRows, raw) && displayLegacy.equals(legacy)) return displayWords;
+    LinkedHashMap<String, Lexicon.Word> decoded = new LinkedHashMap<>();
+    addRows(decoded, raw);
+    addLegacy(decoded, legacy);
+    List<Lexicon.Word> projection =
+        Collections.unmodifiableList(SavedWordIndex.uniqueWords(decoded.values()));
+    if (keepIdentities) {
+      displayRows = raw;
+      displayLegacy = new HashSet<>(legacy);
+      displayWords = projection;
+    }
+    return projection;
   }
 
   private String rawRows() {
@@ -96,6 +121,9 @@ final class SavedWords {
 
   void clearIdentityCache() {
     identityCache.clear();
+    displayRows = null;
+    displayLegacy = null;
+    displayWords = null;
   }
 
   Set<String> stars() {
