@@ -1,3 +1,3 @@
-0.2.78
+0.2.79
 
-• Quick swipes in the landscape app carousel now switch cards without opening the app under your finger.
+• Memo skips a queued load if you have already left that screen. Your posts and editing features are unchanged.

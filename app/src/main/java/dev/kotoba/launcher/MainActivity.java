@@ -774,6 +774,7 @@ public final class MainActivity extends Activity {
 
   @Override
   protected void onDestroy() {
+    ++memoFeedGeneration;
     betaOpenWanted = false;
     cancelBetaPicker();
     betaPickerIo.shutdownNow();
@@ -2176,6 +2177,7 @@ public final class MainActivity extends Activity {
     reviewStarUndoHost = null;
     reviewStarUndoNotice = null;
     memoScreen = null;
+    ++memoFeedGeneration;
     memoUndoHost = null;
     landscapeHomeInsets = null;
     shortcutControls = landscapeSearchControls = null;
@@ -12274,6 +12276,8 @@ public final class MainActivity extends Activity {
   private static final long MEMO_UNDO_MS = 6_000;
   private static final DateTimeFormatter MEMO_STAMP = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm", Locale.ROOT);
   private MemoScreen memoScreen;
+  // Changed on the Activity thread; the serial I/O worker only reads it.
+  private volatile long memoFeedGeneration;
   private LinearLayout memoUndoHost;
   private View memoUndoNotice;
   private MemoTimeline.Post memoDeleted;
@@ -12470,14 +12474,18 @@ public final class MainActivity extends Activity {
 
   private void loadMemoFeed(MemoScreen view) {
     if (io.isShutdown()) return;
+    final long generation = ++memoFeedGeneration;
     view.loadFailed = false;
     view.refresh();
     io.execute(() -> {
+      if (generation != memoFeedGeneration) return;
       List<MemoTimeline.Post> posts = null;
       try { posts = new MemoTimeline(prefs).posts(); }
       catch (IllegalStateException invalid) { /* Preserve original data for retry. */ }
+      if (generation != memoFeedGeneration) return;
       List<MemoTimeline.Post> loaded = posts;
       handler.post(() -> {
+        if (generation != memoFeedGeneration) return;
         if (isFinishing() || isDestroyed() || memoScreen != view || !page.equals("notes")) return;
         view.posts = loaded;
         view.loadFailed = loaded == null;
