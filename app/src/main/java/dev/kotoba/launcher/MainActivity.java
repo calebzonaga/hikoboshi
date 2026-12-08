@@ -11171,7 +11171,7 @@ public final class MainActivity extends Activity {
     gap(band, 6);
     TextView heading = fitText(show("ことば道場", "ことばどうじょう"), 16, 12, 1,
         readableSecondary(fg, well, bg));
-    heading.setContentDescription("ことば道場 · Words practice");
+    heading.setContentDescription(show("ことば道場", "ことばどうじょう") + " · Words practice");
     heading.setAccessibilityHeading(true);
     explainLabel(heading, "ことば道場", "ことばどうじょう", "Words practice");
     band.addView(heading, new LinearLayout.LayoutParams(0, -2, 1f));
