@@ -61,16 +61,23 @@ final class SavedWordIndex {
   /** Immutable search keys and kana ordering for one All or Review view snapshot. */
   static final class Search {
     private final List<Lexicon.Word> words;
+    private final java.util.function.Supplier<Map<String, List<Lexicon.Word>>> kanaGroups;
     private Map<String, List<Lexicon.Word>> sections;
     private final Map<Lexicon.Word, SearchKey> keys = new IdentityHashMap<>();
 
     Search(List<Lexicon.Word> words) {
+      this(words, null);
+    }
+
+    Search(List<Lexicon.Word> words,
+        java.util.function.Supplier<Map<String, List<Lexicon.Word>>> kanaGroups) {
       this.words = new ArrayList<>(words);
+      this.kanaGroups = kanaGroups;
     }
 
     Map<String, List<Lexicon.Word>> filter(String foldedQuery) {
       // Newest view and its filter never need to pay for kana collation.
-      if (sections == null) sections = group(words);
+      if (sections == null) sections = kanaGroups == null ? group(words) : kanaGroups.get();
       if (foldedQuery.isEmpty()) return sections;
       Map<String, List<Lexicon.Word>> matching = new LinkedHashMap<>();
       for (Map.Entry<String, List<Lexicon.Word>> section : sections.entrySet()) {

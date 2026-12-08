@@ -15,6 +15,7 @@ final class SavedWords {
   private String displayRows;
   private Set<?> displayLegacy;
   private List<Lexicon.Word> displayWords;
+  private Map<String, List<Lexicon.Word>> displayKanaGroups;
 
   SavedWords(SharedPreferences prefs) {
     this.prefs = prefs;
@@ -44,9 +45,21 @@ final class SavedWords {
     if (keepIdentities) {
       displayRows = raw;
       displayLegacy = new HashSet<>(legacy);
+      displayKanaGroups = null;
       displayWords = projection;
     }
     return projection;
+  }
+
+  // Only the current All snapshot can share groups with another view.
+  Map<String, List<Lexicon.Word>> kanaGroupsForDisplay(List<Lexicon.Word> words) {
+    if (!keepIdentities || words != displayWords) return SavedWordIndex.group(words);
+    if (displayKanaGroups == null) {
+      Map<String, List<Lexicon.Word>> groups = SavedWordIndex.group(words);
+      groups.replaceAll((section, entries) -> Collections.unmodifiableList(entries));
+      displayKanaGroups = Collections.unmodifiableMap(groups);
+    }
+    return displayKanaGroups;
   }
 
   private String rawRows() {
@@ -124,6 +137,7 @@ final class SavedWords {
     displayRows = null;
     displayLegacy = null;
     displayWords = null;
+    displayKanaGroups = null;
   }
 
   Set<String> stars() {

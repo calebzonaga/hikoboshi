@@ -11319,7 +11319,8 @@ public final class MainActivity extends Activity {
     final LinearLayout owner = body;
     final int start = owner.getChildCount();
     final boolean review = reviewStarredOnly;
-    final SavedWordIndex.Search index = new SavedWordIndex.Search(words);
+    final SavedWordIndex.Search index = new SavedWordIndex.Search(words,
+        review ? null : () -> savedWords.kanaGroupsForDisplay(words));
     Runnable update = new Runnable() {
       private String previous;
       private boolean previousNewest;

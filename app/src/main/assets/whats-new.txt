@@ -1,3 +1,3 @@
-0.2.88
+0.2.89
 
-• The Words practice heading now uses the displayed Japanese title in its screen-reader label, while keeping the English guide and Examine.
+• Returning to Words reuses the kana groups for unchanged saved words. Review and Newest keep their own ordering.
