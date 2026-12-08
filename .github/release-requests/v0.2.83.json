@@ -1,0 +1,12 @@
+{
+  "commit": "b722c379dc96da1dd221fa1fb6a7e39881a11993",
+  "apk_sha256": "ac450cc400d7496b6a7ba125d8a9321e5e0beb2c81cb55791b2388d15c59c873",
+  "apk_size": 24771761,
+  "version_code": 85,
+  "chunks": [
+    "5d13cd56b320512af5ea950f03995bc0e1caccbc",
+    "dbac265f08f65423f447080f923ad5683c55a2cc",
+    "6c33ab7fbb2b83681cd9c76ae2e7275dec9cf394",
+    "6610266ad6f3a9b2162cc952840456ac280fb8e3"
+  ]
+}
