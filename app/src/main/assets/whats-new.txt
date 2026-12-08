@@ -1,3 +1,2 @@
-0.2.79
-
-• Memo skips a queued load if you have already left that screen. Your posts and editing features are unchanged.
+0.2.80
+Reader now tells you when a long paste was shortened and keeps that warning when you edit the passage or rotate the screen.

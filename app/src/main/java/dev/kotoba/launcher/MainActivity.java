@@ -923,7 +923,8 @@ public final class MainActivity extends Activity {
     DrawerViewport<ComponentName> drawerAnchor = previousPage.equals("apps") && !expanding
         ? captureDrawerViewport() : null;
     super.onConfigurationChanged(c);
-    editorRotation = draft == null ? null : new EditorRotation(previousPage, draft, start, end);
+    editorRotation = draft == null ? null : new EditorRotation(previousPage, draft, start, end,
+        previous != null && previous.readerPasteClipped);
     try {
       // updateAmbientMotion() synchronizes the display preference for the new views.
       render(false, drawerAnchor);
@@ -970,7 +971,10 @@ public final class MainActivity extends Activity {
     final String page, draft;
     final int start, end;
 
-    EditorRotation(String page, String draft, int start, int end) {
+    final boolean readerPasteClipped;
+
+    EditorRotation(String page, String draft, int start, int end, boolean readerPasteClipped) {
+      this.readerPasteClipped = readerPasteClipped;
       this.page = page;
       this.draft = draft;
       this.start = start;
@@ -982,6 +986,7 @@ public final class MainActivity extends Activity {
     EditorRotation seed = editorRotation;
     if (seed == null || !seed.page.equals(page)) return;
     if (!seed.draft.contentEquals(editor.getText())) editor.setText(seed.draft);
+    editor.readerPasteClipped = seed.readerPasteClipped;
     editor.beginRotation(seed.start, seed.end);
   }
 
@@ -999,6 +1004,7 @@ public final class MainActivity extends Activity {
     private int lastStart = -1, lastEnd = -1, lastLength = -1;
     private int restoreStart = -1, restoreEnd = -1;
     private boolean trackingSelection, restoringRotation;
+    private boolean readerPasteClipped;
 
     RotationEditText() {
       super(MainActivity.this);
@@ -5297,23 +5303,30 @@ public final class MainActivity extends Activity {
     };
     showLength.run();
     draft.addTextChangedListener(new TextWatcher() {
-      @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+      @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {
+        if (count > 0 && start == 0 && count == text.length()) draft.readerPasteClipped = false;
+      }
       @Override public void onTextChanged(CharSequence text, int start, int before, int count) { showLength.run(); }
-      @Override public void afterTextChanged(Editable text) {}
+      @Override public void afterTextChanged(Editable text) {
+        if (text.length() == 0) draft.readerPasteClipped = false;
+      }
     });
     editor.addView(length, lp(-1, -2));
     gap(editor, 9);
     LinearLayout actions = row();
     actions.addView(button("貼り付け", "はりつけ", "Paste text from your clipboard", () -> {
-      String plain = clipboardReaderText();
-      if (plain.isEmpty()) {
+      SharedReaderInput.Result paste = clipboardReaderText();
+      if (paste.text.isEmpty()) {
         toast("貼り付けられる文章がありません。No text to paste.");
         sound("unavailable");
         return;
       }
-      draft.setText(plain);
+      draft.setText(paste.text);
+      draft.readerPasteClipped = paste.clipped;
       draft.setSelection(draft.length());
-      draft.announceForAccessibility("Text pasted");
+      if (paste.clipped)
+        toast("文章の先頭部分のみを貼り付けました。 · Only the beginning was pasted.");
+      else draft.announceForAccessibility("Text pasted");
     }), new LinearLayout.LayoutParams(0, -2, 1));
     gap(actions, 6);
     actions.addView(button("読み始める", "よみはじめる", "Read the text you entered", () -> {
@@ -5324,7 +5337,7 @@ public final class MainActivity extends Activity {
         return;
       }
       sharedReaderText = plain;
-      sharedReaderClipped = false;
+      sharedReaderClipped = draft.readerPasteClipped;
       InputMethodManager keyboard = getSystemService(InputMethodManager.class);
       if (keyboard != null) keyboard.hideSoftInputFromWindow(draft.getWindowToken(), 0);
       if (scroll != null) scroll.scrollTo(0, 0);
@@ -5337,15 +5350,15 @@ public final class MainActivity extends Activity {
         "Pasted and shared passages aren’t saved.", 13, muted), lp(-1, -2));
   }
 
-  private String clipboardReaderText() {
+  private SharedReaderInput.Result clipboardReaderText() {
     // Invoked only by the Paste button. Never inspect clipboard contents in the background.
     try {
       android.content.ClipboardManager clipboard = getSystemService(android.content.ClipboardManager.class);
       ClipData clip = clipboard == null ? null : clipboard.getPrimaryClip();
-      return clip == null || clip.getItemCount() == 0 ? ""
-          : SharedReaderInput.copy(clip.getItemAt(0).getText());
+      return clip == null || clip.getItemCount() == 0 ? SharedReaderInput.EMPTY
+          : SharedReaderInput.copyWithStatus(clip.getItemAt(0).getText());
     } catch (RuntimeException inaccessible) {
-      return "";
+      return SharedReaderInput.EMPTY;
     }
   }
 
@@ -5785,7 +5798,7 @@ public final class MainActivity extends Activity {
     if (clipped) {
       shortcutControlsOrBody().addView(glossText("文章の先頭部分のみを表示しています。",
           "ぶんしょうのせんとうぶぶんのみをひょうじしています。",
-          "This shared passage is too long to show in full. Only the beginning is shown.", 13, muted));
+          "This passage is too long to show in full. Only the beginning is shown.", 13, muted));
     }
     LinearLayout controls = shortcutControlsOrBody();
     controls.addView(glossText("単語をタップ。範囲を選んで辞書でも調べられます。",
