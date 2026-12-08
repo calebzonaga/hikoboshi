@@ -7294,6 +7294,16 @@ public final class MainActivity extends Activity {
 
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
       int action = e.getActionMasked();
+      if (action != MotionEvent.ACTION_DOWN && (releaseArmed || dragging)
+          && LauncherDialog.isShowing(MainActivity.this)) {
+        // Examine opens above the card without starting a new touch stream.
+        // Discard the old card's stream rather than moving the drawer behind it.
+        releaseArmed = false;
+        MotionEvent cancel = MotionEvent.obtain(e);
+        cancel.setAction(MotionEvent.ACTION_CANCEL);
+        try { super.dispatchTouchEvent(cancel); } finally { cancel.recycle(); }
+        return true;
+      }
       if (action == MotionEvent.ACTION_DOWN) {
         releaseArmed = true;
       } else if (e.getPointerCount() != 1 || action == MotionEvent.ACTION_POINTER_DOWN
