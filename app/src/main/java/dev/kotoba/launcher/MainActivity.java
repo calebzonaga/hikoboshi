@@ -774,6 +774,7 @@ public final class MainActivity extends Activity {
 
   @Override
   protected void onDestroy() {
+    ++yomuShelfGeneration;
     ++memoFeedGeneration;
     betaOpenWanted = false;
     cancelBetaPicker();
@@ -2153,6 +2154,7 @@ public final class MainActivity extends Activity {
     dailyTrainCard = null;
     libraryShelf = null;
     libraryList = null;
+    ++yomuShelfGeneration;
     addEpubControl = null;
     clock = null;
     wifiRenderedFor = batteryRenderedFor = null;
@@ -5366,6 +5368,8 @@ public final class MainActivity extends Activity {
   private static final String YOMU_STORY_ENGLISH = "The Acorns and the Wildcat";
   private LibraryShelfView libraryShelf;
   private LinearLayout libraryList;
+  // Changed on the Activity thread; the serial I/O worker only reads it.
+  private volatile long yomuShelfGeneration;
   private TextView addEpubControl;
   private boolean importingEpub;
   private String removingEpubId;
@@ -5428,15 +5432,19 @@ public final class MainActivity extends Activity {
 
   private void refreshYomuShelf(LinearLayout local) {
     if (!ownsYomuShelf(local) || io.isShutdown()) return;
+    final long generation = ++yomuShelfGeneration;
     local.removeAllViews();
     local.addView(glossText(importingEpub ? "EPUBを読み込み中…" : "本を確認中…", "",
         importingEpub ? "Importing EPUB…" : "Checking your local books…", 14, muted), lp(-1, -2));
     io.execute(() -> {
+      if (generation != yomuShelfGeneration) return;
       List<EpubLibrary.Book> loaded = null;
       try { loaded = new EpubLibrary(this).books(); }
       catch (java.io.IOException | RuntimeException ignored) { /* Report without paths or book text. */ }
+      if (generation != yomuShelfGeneration) return;
       List<EpubLibrary.Book> books = loaded;
       handler.post(() -> {
+        if (generation != yomuShelfGeneration) return;
         if (!ownsYomuShelf(local)) return;
         local.removeAllViews();
         boolean empty = books == null || books.isEmpty();

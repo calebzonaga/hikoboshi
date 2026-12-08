@@ -1,2 +1,3 @@
-0.2.80
-Reader now tells you when a long paste was shortened and keeps that warning when you edit the passage or rotate the screen.
+0.2.81
+
+• The EPUB shelf skips queued book checks after you leave it. Your books and reading progress stay as they were.
