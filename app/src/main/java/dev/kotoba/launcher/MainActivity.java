@@ -774,6 +774,7 @@ public final class MainActivity extends Activity {
 
   @Override
   protected void onDestroy() {
+    ++yomuEpoch;
     ++yomuShelfGeneration;
     ++memoFeedGeneration;
     betaOpenWanted = false;
@@ -5379,7 +5380,9 @@ public final class MainActivity extends Activity {
   private boolean yomuShelfFull;
   private EpubLibrary.Book yomuBook;
   private boolean bundledYomu, loadingYomu;
-  private int yomuChapter, yomuPart, yomuEpoch;
+  private int yomuChapter, yomuPart;
+  // Mutated only by the Activity thread; read by the serial I/O worker.
+  private volatile int yomuEpoch;
   private String yomuText, yomuCredits;
   private List<Integer> yomuOffsets = Collections.emptyList();
 
@@ -5668,6 +5671,7 @@ public final class MainActivity extends Activity {
     resetYomuViewport();
     if (!alreadyLoading) render();
     io.execute(() -> {
+      if (request != yomuEpoch) return;
       String text = null, credits = null;
       try {
         if (story) {
@@ -5676,8 +5680,10 @@ public final class MainActivity extends Activity {
           catch (java.io.IOException unavailable) { /* Keep the story readable. */ }
         } else text = new EpubLibrary(this).readChapter(book, chapter);
       } catch (java.io.IOException | RuntimeException unavailable) { /* Use the inline retry. */ }
+      if (request != yomuEpoch) return;
       String passage = text, source = credits;
       List<Integer> offsets = passage == null ? Collections.emptyList() : LibraryTextPages.offsets(passage);
+      if (request != yomuEpoch) return;
       handler.post(() -> {
         if (request != yomuEpoch || isDestroyed() || isFinishing()
             || !page.equals(story ? "story" : "book")) return;
