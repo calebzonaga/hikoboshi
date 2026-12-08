@@ -1,3 +1,3 @@
-0.2.90
+0.2.91
 
-• Hikoboshi Station now uses its visible Japanese title for the screen-reader heading and pane name. The English name and Examine remain available.
+• Widened the Edit Apps button in portrait and landscape to give the Edit and Done labels more room. Its height and color are unchanged.

@@ -7048,7 +7048,7 @@ public final class MainActivity extends Activity {
   }
 
   private void addDrawerEditButton(LinearLayout header) {
-    header.addView(drawerEditButton(), lp(60, 48));
+    header.addView(drawerEditButton(), lp(80, 48));
   }
 
   private TextView drawerEditButton() {
@@ -7060,7 +7060,7 @@ public final class MainActivity extends Activity {
       render();
     });
     button.setSelected(editing);
-    // Match Kotoba's tinted edge treatment without spending the 60dp label on a bead.
+    // Match Kotoba's tinted edge treatment without crowding the label with a bead.
     int ink = readableSecondary(fg, well, bg);
     button.setTextColor(ink);
     String guide = englishGuides() ? EnglishGuide.caption(title, description) : "";
