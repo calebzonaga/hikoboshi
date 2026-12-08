@@ -323,7 +323,7 @@ public final class MainActivity extends Activity {
   private String page = "home", previous = "home";
   private boolean active, expanding, editing, searchOpen, seeking;
   private float downX, downY;
-  private boolean canPull;
+  private View searchPullWorkspace;
   private ScrollView searchSwipeTarget;
   private boolean searchSwipeFromHeader;
   private String swipeStartPage;
@@ -14207,7 +14207,7 @@ public final class MainActivity extends Activity {
       downX = e.getX();
       downY = e.getY();
       prepareSearchDismiss(e);
-      canPull = canStartHomeVerticalSwipe(e);
+      searchPullWorkspace = canStartHomeVerticalSwipe(e) ? workspace : null;
       if (MainPageSwipe.isMainPage(page) && !editing && !expanding && canStartSectionSwipe(e)) {
         swipeStartPage = page;
         swipeWorkspace = workspace;
@@ -14251,7 +14251,7 @@ public final class MainActivity extends Activity {
           if (!swallowSectionGesture) {
             cancelChildTouch(e);
             swallowSectionGesture = true;
-            canPull = false;
+            searchPullWorkspace = null;
           }
           if (action == MotionEvent.ACTION_UP) {
             String target = MainPageSwipe.releaseTarget(swipeStartPage, dx, dy, dp(MainPageSwipe.COMMIT_DP),
@@ -14279,7 +14279,9 @@ public final class MainActivity extends Activity {
         }
       }
       // Fast swipes can cross the threshold on the last sample, at release.
-      if (canPull && MainPageSwipe.qualifiesHomeVertical(dx, dy, dp(86), true)) {
+      if (searchPullWorkspace != null && searchPullWorkspace == workspace
+          && page.equals("home") && !editing && !expanding
+          && MainPageSwipe.qualifiesHomeVertical(dx, dy, dp(86), true)) {
         cancelChildTouch(e);
         clearWorkspaceGesture();
         swallowSectionGesture = action != MotionEvent.ACTION_UP;
@@ -14392,7 +14394,7 @@ public final class MainActivity extends Activity {
     finishSwipePreview(false);
     animateSwipePreview = false;
     swipeGrabbedTransition = false;
-    canPull = false;
+    searchPullWorkspace = null;
     searchSwipeTarget = null;
     searchSwipeFromHeader = false;
     swipeStartPage = null;
