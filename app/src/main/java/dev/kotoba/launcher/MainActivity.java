@@ -4470,6 +4470,11 @@ public final class MainActivity extends Activity {
       gap(entry, 8);
       LinearLayout caption = label(choice.title, choice.reading, 15, signInk, boardSoft, choice.english);
       TextView trainName = (TextView) caption.getChildAt(caption.getChildCount() - 1);
+      boolean readingVisible = ruby() && caption.getChildCount() > 1
+          && caption.getChildAt(0).getVisibility() == View.VISIBLE;
+      String spokenTrain = trainName.getText().toString()
+          + (readingVisible ? " · " + choice.reading : "")
+          + " · " + choice.english;
       caption.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
       String status = englishGuides() ? "✓ Selected" : "✓ " + show("選択中", "せんたくちゅう");
       TextView badge = text(status, 11, boardInk);
@@ -4491,7 +4496,7 @@ public final class MainActivity extends Activity {
         number.setBackgroundColor(selected ? boardInk : 0xff353e41);
         trainName.setTextColor(selected ? boardInk : signInk);
         badge.setVisibility(selected ? View.VISIBLE : View.GONE);
-        entry.setContentDescription(platformLabel + choice.title + " · " + choice.english
+        entry.setContentDescription(platformLabel + spokenTrain
             + (selected ? " · 選択中 · Selected" : ""));
       };
       rowStyles.put(choice, rowStyle);
