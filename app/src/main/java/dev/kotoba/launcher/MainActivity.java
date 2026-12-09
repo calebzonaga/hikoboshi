@@ -4442,9 +4442,11 @@ public final class MainActivity extends Activity {
     TextView heading = text(show("番線  /  発車案内", "ばんせん  /  はっしゃあんない"), 12, boardInk);
     if (englishGuides()) heading.setText(englishGuideText("番線  /  発車案内", "Departures", boardSoft));
     heading.setPaddingRelative(dp(10), dp(6), dp(9), dp(5));
-    heading.setContentDescription("発車案内 · Departures");
+    heading.setContentDescription(show("番線、発車案内", "ばんせん、はっしゃあんない")
+        + " · Departures");
     heading.setAccessibilityHeading(true);
-    explainLabel(heading, "発車案内", "はっしゃあんない", "Departures. Tap a row to choose the train you want.");
+    explainLabel(heading, "番線・発車案内", "ばんせん・はっしゃあんない",
+        "Platform and departures. Tap a row to choose the train you want.");
     departures.addView(heading, lp(-1, -2));
     final TrainRoster.Choice[] selection = {current};
     java.util.EnumMap<TrainRoster.Choice, java.util.function.Consumer<Boolean>> rowStyles =

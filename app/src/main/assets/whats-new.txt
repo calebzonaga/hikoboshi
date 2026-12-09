@@ -1,3 +1,3 @@
-0.2.92
+0.2.93
 
-• Preview vocabulary with 90% or higher average mastery from Renshuu and mark it as known in Hikoboshi. Review the count and example words before importing. This is optional and does not change your Renshuu account.
+• The Station departures heading now includes both platform and departures. Kana mode reads it in kana, and Examine explains the full heading.
