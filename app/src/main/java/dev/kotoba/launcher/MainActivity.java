@@ -10517,7 +10517,7 @@ public final class MainActivity extends Activity {
     key.setSingleLine(true);
     key.setContentDescription("Renshuu API key");
     showConsole(dialogBuilder().allowNested().setView(key)
-        .setMessage("Get a personal key in Renshuu → Tools → Renshuu API. Hikoboshi stores it on this device and connects only when you send a word.")
+        .setMessage("Get a personal key in Renshuu → Tools → Renshuu API. Hikoboshi stores it on this device and contacts Renshuu only when you preview an import or send a word.")
         .setNegativeButton("Cancel", null)
         .setNeutralButton("Disconnect", (d, which) -> {
           key.setText("");
@@ -10538,6 +10538,155 @@ public final class MainActivity extends Activity {
           runRenshuu(() -> { new RenshuuKeyStore(this).save(value); return true; },
               done -> toast("Renshuu key saved on this device."), false);
         }), "Renshuu連携 · Renshuu integration");
+  }
+
+  private boolean ownsRenshuuImport(View opener, LinearLayout owner, long lease) {
+    return active && screenInteractive && !isDestroyed() && !isFinishing()
+        && lease == updateForegroundLease && body == owner && page.equals("settings")
+        && settingsTopic == 4 && !expanding && opener.isAttachedToWindow();
+  }
+
+  private void previewRenshuuKnownWords(View opener) {
+    if (renshuuBusy) { toast("A Renshuu action is already in progress."); return; }
+    LinearLayout owner = body;
+    long lease = updateForegroundLease;
+    if (!ownsRenshuuImport(opener, owner, lease)) return;
+    java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
+    LauncherDialog loading = showConsole(dialogBuilder(() -> closed.set(true))
+        .setMessage("習熟度を確認しています。\nChecking Renshuu mastery. Nothing is being imported yet.")
+        .returnFocusTo(opener).pinActions().setNegativeButton("中止 · Cancel", null),
+        "Renshuuの読み込み · Preview Renshuu import");
+    if (!loading.isTopPresented()) return;
+    renshuuBusy = true;
+    renshuuIo.execute(() -> {
+      Set<String> entries = null;
+      String error = null;
+      final long deadline = android.os.SystemClock.elapsedRealtime() + 45_000;
+      java.util.function.BooleanSupplier stale = () -> closed.get() || lease != updateForegroundLease
+          || android.os.SystemClock.elapsedRealtime() >= deadline;
+      try {
+        if (!stale.getAsBoolean()) {
+          String token = new RenshuuKeyStore(this).read();
+          if (!stale.getAsBoolean()) {
+            if (token == null || token.isEmpty()) error = "Save your Renshuu API key first in Permissions.";
+            else entries = new RenshuuClient().knownWordsPreview(token, 90, stale);
+          }
+        }
+      } catch (RenshuuClient.Failure failure) {
+        if (failure.reason == RenshuuClient.Reason.AUTH || failure.reason == RenshuuClient.Reason.FORBIDDEN)
+          error = "Check your Renshuu API key in Permissions.";
+        else if (failure.reason == RenshuuClient.Reason.RATE_LIMITED)
+          error = "Renshuu's API limit was reached. Wait before trying again.";
+        else if (android.os.SystemClock.elapsedRealtime() >= deadline)
+          error = "The preview timed out. No words were imported.";
+        else error = "Couldn't read the complete preview. No words were imported.";
+      } catch (java.io.IOException | RuntimeException unavailable) {
+        error = "Couldn't open the Renshuu preview. No words were imported.";
+      }
+      final Set<String> preview = entries;
+      final String message = error;
+      handler.post(() -> {
+        renshuuBusy = false;
+        if (closed.get() || !loading.isPresented()) return;
+        if (!loading.isTopPresented()) {
+          // A covered dialog must not dismiss through the newer layer or seize its focus.
+          // It becomes a cancelable terminal notice if revealed; the preview is discarded.
+          loading.replacePresentedMessage("確認を中止しました。\n"
+              + "Preview closed. Nothing was imported. Close this notice and try again.");
+          return;
+        }
+        if (!ownsRenshuuImport(opener, owner, lease)) {
+          loading.dismiss();
+          return;
+        }
+        loading.dismiss();
+        if (message != null) { toast(message); return; }
+        confirmRenshuuKnownWords(opener, owner, lease, preview);
+      });
+    });
+  }
+
+  private void confirmRenshuuKnownWords(View opener, LinearLayout owner, long lease,
+      Set<String> preview) {
+    if (preview == null || !ownsRenshuuImport(opener, owner, lease)) return;
+    Set<String> before = new HashSet<>(stringSet("known", Collections.emptySet()));
+    Set<String> merged = RenshuuKnownWords.mergeWithinLimit(before, preview, LocalBackup.MAX_SET_ENTRIES);
+    if (merged == null) {
+      toast("This would exceed the 5,000 known-word limit. No words were imported.");
+      return;
+    }
+    int newCount = merged.size() - before.size();
+    List<String> examples = RenshuuKnownWords.newExamples(before, preview);
+    int alreadyKnownCount = preview.size() - newCount;
+    String summary = "新規 " + newCount + " 語・既知 " + alreadyKnownCount + " 語"
+        + "\n" + newCount + " new · " + alreadyKnownCount + " already marked known."
+        + "\n\nRenshuuの平均習熟度が90%以上の単語が対象です。"
+        + "\nRenshuu average mastery of 90% or higher. This is not the lightbulb-known list."
+        + (examples.isEmpty() ? "" : "\n新しく追加される例 · Examples of new marks\n"
+            + String.join("\n", examples))
+        + "\n\n一部のラベルや例文では、既知語のふりがなを省きます。"
+        + "\nMatching words can lose furigana in some labels and examples."
+        + "\nThis does not add entries to Saved Words, change furigana on pasted Reader passages, "
+        + "remove existing known marks, or change Renshuu.";
+    LauncherDialog.Builder confirmation = dialogBuilder().setMessage(summary).pinActions()
+        .returnFocusTo(opener).setNegativeButton(newCount == 0 ? "閉じる · Close" : "中止 · Cancel", null);
+    if (newCount > 0) confirmation.setPositiveButton("追加 · Import " + newCount, (dialog, which) ->
+        applyRenshuuKnownWords(opener, owner, lease, before, merged, newCount));
+    showConsole(confirmation, "既知語を取り込む · Import known words");
+  }
+
+  private void applyRenshuuKnownWords(View opener, LinearLayout owner, long lease, Set<String> before,
+      Set<String> merged, int count) {
+    if (!ownsRenshuuImport(opener, owner, lease) || renshuuBusy) return;
+    Map<String, Object> snapshot = LocalBackup.backupSnapshot(prefs);
+    Object known = snapshot.get("known");
+    if (!before.equals(known == null ? Collections.emptySet() : known)) {
+      toast("Known words changed. Preview again before importing.");
+      return;
+    }
+    java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
+    LauncherDialog checking = showConsole(dialogBuilder(() -> closed.set(true))
+        .setMessage("バックアップの容量を確認しています。\nChecking backup size. Nothing has been imported.")
+        .returnFocusTo(opener).pinActions().setNegativeButton("中止 · Cancel", null),
+        "既知語を取り込む · Import known words");
+    if (!checking.isTopPresented()) return;
+    renshuuBusy = true;
+    try {
+      renshuuIo.execute(() -> {
+        String error = null;
+        if (!closed.get() && lease == updateForegroundLease) {
+          try {
+            LocalBackup.validateKnownReplacement(snapshot, merged, java.time.Instant.now());
+          } catch (LocalBackup.TooLarge sizeLimit) {
+            error = "This import would exceed Hikoboshi’s backup limit. No words were imported; existing data is unchanged.";
+          } catch (org.json.JSONException | RuntimeException invalid) {
+            error = "Couldn’t validate the backup. No words were imported.";
+          }
+        }
+        String outcome = error;
+        handler.post(() -> {
+          renshuuBusy = false;
+          if (closed.get() || !checking.isPresented()) return;
+          if (!checking.isTopPresented()) {
+            checking.replacePresentedMessage("取り込みを中止しました。\nImport canceled. No words were added.");
+            return;
+          }
+          checking.dismiss();
+          if (!ownsRenshuuImport(opener, owner, lease)) return;
+          if (outcome != null) { toast(outcome); return; }
+          boolean changed;
+          synchronized (MemoTimeline.LOCK) {
+            changed = snapshot.equals(LocalBackup.backupSnapshot(prefs));
+            if (changed) prefs.edit().putStringSet("known", new HashSet<>(merged)).apply();
+          }
+          if (!changed) { toast("Backup data changed. Preview again before importing."); return; }
+          toast("Marked " + count + " words known.");
+        });
+      });
+    } catch (java.util.concurrent.RejectedExecutionException stopped) {
+      renshuuBusy = false;
+      checking.dismiss();
+    }
   }
 
   private static final class RenshuuPreview {
@@ -13791,8 +13940,12 @@ public final class MainActivity extends Activity {
           showConsole(explanation, "AnkiDroid");
         });
     permissionRow(card, "練", "Renshuu連携", "れんしゅうれんけい",
-        "Optional. Send individually confirmed vocabulary to a Renshuu list or schedule.",
+        "Optional. Manage the key for sending words or previewing a known-word import.",
         "任意", this::showRenshuuSettings);
+    View[] renshuuImport = new View[1];
+    renshuuImport[0] = permissionRow(card, "語", "既知語の取り込み", "きちごのとりこみ",
+        "Preview words with Renshuu average mastery of 90% or higher. Confirm before importing.",
+        "任意", () -> previewRenshuuKnownWords(renshuuImport[0]));
     permissionRow(card, "再", "再生の通知アクセス", "さいせいのつうちアクセス",
         "Playback notification access. Open Playback settings to review or change this optional access.",
         notificationAccess() ? "許可済み" : "未許可・任意", () -> openSettingsTopic(5));

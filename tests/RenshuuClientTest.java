@@ -76,6 +76,25 @@ final class RenshuuClientTest {
     fail(() -> client.schedules("one\r\nX-Injected: yes"), RenshuuClient.Reason.AUTH);
     check(stub.urls.size() == callsBeforeInvalidToken, "reject invalid header before opening the connection");
 
+    int previewStart = stub.calls.size();
+    String row = "{\"kanji_full\":\"生物\",\"hiragana_full\":\"せいぶつ\","
+        + "\"user_data\":{\"mastery_avg_perc\":95}}";
+    stub.add(200, "{\"contents\":{\"pg\":1,\"total_pg\":2,\"terms\":[" + row + "]}}");
+    stub.add(200, "{\"contents\":{\"pg\":2,\"total_pg\":2,\"terms\":[" + row + "]}}");
+    check(client.knownWordsPreview(FAKE_TOKEN, 90, () -> false).equals(java.util.Set.of("生物|せいぶつ")),
+        "verified all pages before giving a deduplicated preview");
+    check(stub.calls.size() == previewStart + 2
+        && stub.calls.subList(previewStart, previewStart + 2).stream()
+            .allMatch(call -> call.getRequestMethod().equals("GET") && !call.getDoOutput()),
+        "preview is read-only");
+    for (int i = 0; i < 2; i++) {
+      URI page = stub.urls.get(previewStart + i);
+      check(page.getPath().equals("/v1/list/all/vocab")
+          && page.getQuery().equals("history=no&pg=" + (i + 1)), "fixed vocabulary paging");
+    }
+    fail(() -> client.knownWordsPreview(FAKE_TOKEN, 90, () -> true), RenshuuClient.Reason.NETWORK);
+    check(stub.calls.size() == previewStart + 2, "cancelled preview never opens a connection");
+
     for (int i = 0; i < stub.calls.size(); i++) {
       FakeConnection call = stub.calls.get(i);
       URI uri = stub.urls.get(i);

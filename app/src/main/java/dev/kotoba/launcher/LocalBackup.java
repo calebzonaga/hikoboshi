@@ -12,7 +12,7 @@ import org.json.*;
 final class LocalBackup {
   static final int MAX_BYTES = 2_000_000;
   private static final int MAX_SAVED_WORDS = 4000;
-  private static final int MAX_SET_ENTRIES = 5000;
+  static final int MAX_SET_ENTRIES = 5000;
   private static final String PIN_LABEL_PREFIX = "homePinLabel:";
   private static final Set<String> STRINGS =
       stringSet(
@@ -39,11 +39,32 @@ final class LocalBackup {
     return Collections.unmodifiableSet(new HashSet<>(Arrays.asList(words)));
   }
 
-  static byte[] encodeUtf8(SharedPreferences prefs) throws JSONException {
-    Map<String, ?> snapshot;
+  static Map<String, Object> backupSnapshot(SharedPreferences prefs) {
+    Map<String, Object> snapshot = new LinkedHashMap<>();
     synchronized (MemoTimeline.LOCK) {
-      snapshot = prefs.getAll();
+      for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+        String key = entry.getKey();
+        if (!isText(key) && !FLAGS.contains(key) && !INTS.contains(key) && !SETS.contains(key)) continue;
+        Object value = entry.getValue();
+        if (value instanceof Set<?>) value = Collections.unmodifiableSet(new HashSet<>((Set<?>) value));
+        snapshot.put(key, value);
+      }
     }
+    return Collections.unmodifiableMap(snapshot);
+  }
+
+  static byte[] encodeUtf8(SharedPreferences prefs) throws JSONException {
+    return encodeSnapshot(backupSnapshot(prefs), Instant.now());
+  }
+
+  static void validateKnownReplacement(Map<String, ?> snapshot, Set<String> known, Instant createdAt)
+      throws JSONException {
+    Map<String, Object> candidate = new LinkedHashMap<>(snapshot);
+    candidate.put("known", new HashSet<>(known));
+    encodeSnapshot(candidate, createdAt);
+  }
+
+  static byte[] encodeSnapshot(Map<String, ?> snapshot, Instant createdAt) throws JSONException {
     JSONObject entries = new JSONObject();
     for (Map.Entry<String, ?> e : snapshot.entrySet()) {
       String k = e.getKey();
@@ -70,15 +91,19 @@ final class LocalBackup {
     byte[] payload = new JSONObject()
         .put("format", "kotoba-backup")
         .put("version", 1)
-        .put("created_at", Instant.now().toString())
+        .put("created_at", createdAt.toString())
         .put("preferences", entries)
         .toString(2).getBytes(StandardCharsets.UTF_8);
     requireSize(payload.length);
     return payload;
   }
 
+  static final class TooLarge extends JSONException {
+    TooLarge() { super("Backup exceeds size limit"); }
+  }
+
   static void requireSize(int bytes) throws JSONException {
-    if (bytes > MAX_BYTES) throw new JSONException("Backup exceeds size limit");
+    if (bytes > MAX_BYTES) throw new TooLarge();
   }
 
   static final class Preview {

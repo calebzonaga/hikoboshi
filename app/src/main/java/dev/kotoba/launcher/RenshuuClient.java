@@ -214,11 +214,29 @@ final class RenshuuClient {
     }
   }
 
+  java.util.Set<String> knownWordsPreview(String token, int minimum,
+      java.util.function.BooleanSupplier cancelled) throws Failure {
+    return RenshuuImportPreview.load(
+        (key, page, stop) -> readBody(RenshuuContract.knownVocabularyPageUri(page), key, stop),
+        token, minimum, cancelled);
+  }
+
   private JSONObject read(URI uri, String token) throws Failure {
+    try {
+      return new JSONObject(readBody(uri, token, () -> false));
+    } catch (JSONException invalid) {
+      throw new Failure(Reason.INVALID_RESPONSE, 200);
+    }
+  }
+
+  private String readBody(URI uri, String token, java.util.function.BooleanSupplier stopped)
+      throws Failure {
     HttpURLConnection connection = null;
     try {
+      if (stopped.getAsBoolean()) throw new Failure(Reason.NETWORK, 0);
       connection = open(uri, token, "GET");
       int status = connection.getResponseCode();
+      if (stopped.getAsBoolean()) throw new Failure(Reason.NETWORK, 0);
       if (status != 200) throw httpFailure(status, false);
       if (connection.getContentLengthLong() > MAX_BYTES) throw new Failure(Reason.INVALID_RESPONSE, 200);
       // Read the body once with a byte cap even when the server omits Content-Length.
@@ -227,7 +245,7 @@ final class RenshuuClient {
       try (InputStream stream = connection.getInputStream()) {
         byte[] chunk = new byte[8192];
         while (true) {
-          if (Thread.currentThread().isInterrupted() || System.nanoTime() - end >= 0)
+          if (stopped.getAsBoolean() || Thread.currentThread().isInterrupted() || System.nanoTime() - end >= 0)
             throw new Failure(Reason.NETWORK, 0);
           int size = stream.read(chunk);
           if (size < 0) break;
@@ -235,9 +253,9 @@ final class RenshuuClient {
           output.write(chunk, 0, size);
         }
       }
-      String body = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(output.toByteArray())).toString();
-      return new JSONObject(body);
-    } catch (JSONException | java.nio.charset.CharacterCodingException invalid) {
+      if (stopped.getAsBoolean()) throw new Failure(Reason.NETWORK, 0);
+      return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(output.toByteArray())).toString();
+    } catch (java.nio.charset.CharacterCodingException invalid) {
       throw new Failure(Reason.INVALID_RESPONSE, 200);
     } catch (IOException network) {
       throw new Failure(Reason.NETWORK, 0);

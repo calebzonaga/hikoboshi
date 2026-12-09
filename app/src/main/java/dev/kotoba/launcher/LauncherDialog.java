@@ -121,6 +121,13 @@ final class LauncherDialog implements DialogInterface {
   static boolean isShowing(Activity activity) { return top(activity) != null; }
 
   boolean isPresented() { return layer != null && layer.isAttachedToWindow(); }
+  boolean isTopPresented() { return isPresented() && layer == top(spec.activity); }
+
+  private TextView presentedMessage;
+
+  void replacePresentedMessage(CharSequence message) {
+    if (isPresented() && presentedMessage != null) presentedMessage.setText(message);
+  }
 
   static boolean dismissTop(Activity activity) {
     Layer last = top(activity);
@@ -241,6 +248,7 @@ final class LauncherDialog implements DialogInterface {
     if (pinned) addBody(panel, ink, top, accent);
     if (spec.message != null && spec.message.length() > 0) {
       TextView message = text(spec.message, ink, 16);
+      presentedMessage = message;
       message.setLineSpacing(dp(2), 1.05f);
       message.setPadding(dp(5), dp(11), dp(5), dp(8));
       panel.addView(message, new LinearLayout.LayoutParams(-1, -2));
@@ -429,6 +437,7 @@ final class LauncherDialog implements DialogInterface {
   private void dismiss(boolean restoreFocus) {
     if (layer == null) return;
     Layer current = layer; layer = null;
+    presentedMessage = null;
     FrameLayout dialogHost = current.getParent() instanceof FrameLayout
         ? (FrameLayout) current.getParent() : null;
     boolean wasTop = dialogHost != null && lastChild(dialogHost) == current;

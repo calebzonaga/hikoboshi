@@ -48,7 +48,7 @@ Landscape gives the clock and scenery their own space beside shortcuts and contr
 - **Read and look up words offline.** Tap **読む** to open the local EPUB shelf or read Kenji Miyazawa’s *The Acorns and the Wildcat*. In the Reader, tap a word for its meaning. Save useful words, review them later, or export to AnkiDroid.
 - **Build a Home you want to come back to.** Arrange favorites, watch the scenery change with the time, and choose a train at **彦星駅**. Try the 16-bit font, CRT scanlines, or true-black OLED mode.
 
-Memo posts, saved words, and imported books are stored locally. Optional weather uses the Home city you choose and Tokyo, not GPS. Playback controls and direct AnkiDroid export are optional.
+Memo posts, saved words, and imported books are stored locally. Optional weather uses the Home city you choose and Tokyo, not GPS. Playback controls and direct AnkiDroid export are optional. If you use Renshuu, you can also [preview vocabulary to mark as known](docs/renshuu-import.md).
 
 <details>
 <summary><strong>More to see: animated media dock</strong></summary>

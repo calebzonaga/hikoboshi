@@ -80,6 +80,11 @@ final class RenshuuContract {
     return URI.create(V1 + "/word/search?value=" + encode(exactSpelling) + "&pg=" + page);
   }
 
+  static URI knownVocabularyPageUri(int page) {
+    positive(page, "Page");
+    return URI.create(V1 + "/list/all/vocab?history=no&pg=" + page);
+  }
+
   static URI listsUri() {
     return URI.create(V1 + "/lists");
   }
