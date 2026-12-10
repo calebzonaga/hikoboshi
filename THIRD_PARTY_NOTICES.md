@@ -30,3 +30,7 @@ The optional pixel face uses the unmodified DotGothic16 Regular TrueType file by
 Forecast-model current conditions come from [Open-Meteo](https://open-meteo.com/en/docs), whose [weather data](https://open-meteo.com/en/license) is available under CC BY 4.0. Kotoba rounds Celsius temperatures and maps numeric conditions to Japanese kanji. Weather requests use only the fixed coordinates of the selected home city and Tokyo. The app does not use GPS or device location. The default endpoint is for non-commercial use only. Consult the [Open-Meteo terms](https://open-meteo.com/en/terms) before including weather in a commercial build.
 
 The repository stores the shipped database as ordered gzip parts with a SHA-256 manifest. Use `python3 scripts/assemble_dictionary.py /tmp/shipped-jmdict.db` to inspect the exact shipped bytes.
+
+## English T9 ranked data
+
+See the bundled [Wordfreq data notice](app/src/main/assets/english-t9-NOTICE.md).

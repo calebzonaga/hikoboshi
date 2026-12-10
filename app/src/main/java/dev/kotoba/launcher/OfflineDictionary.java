@@ -167,6 +167,32 @@ final class OfflineDictionary implements Closeable {
     return new ArrayList<>(items.values());
   }
 
+  // A lookup key can be a written alias, not just a reading. Filter the representative
+  // reading in KanaConversion and don't load glosses, FTS, or suggestion indexes.
+  private static final String KANA_CONVERSION_QUERY = """
+      SELECT e.writing,e.reading
+      FROM (SELECT id,priority FROM lookup WHERE key=?
+            ORDER BY priority DESC,id LIMIT ?) ranked
+      JOIN entries e ON e.id=ranked.id
+      ORDER BY ranked.priority DESC,ranked.id
+      """;
+
+  synchronized List<String> convertKana(String raw, CancellationSignal signal) throws IOException {
+    signal.throwIfCanceled();
+    String reading = KanaConversion.readingKey(raw);
+    if (reading.isEmpty()) return Collections.emptyList();
+    KanaConversion conversion = new KanaConversion(raw, reading);
+    try (Cursor c = database(signal).rawQuery(KANA_CONVERSION_QUERY,
+        new String[] {reading, Integer.toString(KanaConversion.MAX_ALIASES)}, signal)) {
+      while (c.moveToNext()) {
+        signal.throwIfCanceled();
+        if (!conversion.offer(c.getString(0), c.getString(1))) break;
+      }
+    }
+    signal.throwIfCanceled();
+    return conversion.finish();
+  }
+
   synchronized Lexicon.Word dailyWord(long day, int advance, CancellationSignal signal)
       throws IOException {
     signal.throwIfCanceled();

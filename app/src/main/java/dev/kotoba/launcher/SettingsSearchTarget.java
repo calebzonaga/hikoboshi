@@ -13,6 +13,8 @@ enum SettingsSearchTarget {
       "pixel font", "ドット書体", "16 bit"),
   THEME(1, "palette", "テーマの色", "テーマのいろ", "Theme colors", "theme", "palette", "テーマ"),
   OLED(1, "oledBlack", "OLEDブラック", "オーレッドブラック", "OLED black", "oled"),
+  SEARCH_KEYBOARD(2, "searchKanaPilot", "検索キーボード（ベータ）", "けんさくキーボード",
+      "Search keyboard", "keyboard", "T9", "flick keyboard"),
   MOTION(3, "motion", "アニメーション", "アニメーション", "Animations", "motion", "動き", "うごき"),
   HAPTICS(3, "launcherHaptics", "操作時の振動", "そうさじのしんどう", "Haptics",
       "vibration", "振動", "しんどう"),

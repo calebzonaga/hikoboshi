@@ -1,0 +1,3 @@
+# Offline release-note history
+
+For each release, keep `whats-new.txt` first line equal to versionName. Prepend an entry to `whats-new-history.txt` using `@` + decimal Android versionCode + one tab + versionName, then the published English body. Keep entries strictly descending by versionCode. Do not infer codes from tag numbers; verify the release manifest. Do not place `@` at the beginning of a body line. Keep the latest archived entries within 48,000 characters; the dialog shows at most ten previous versions, newest first, only for known skipped versions. The current block is always loaded from `whats-new.txt`, not the archive. Fresh installs/unknown version markers do not receive historical notes. No online fetch.

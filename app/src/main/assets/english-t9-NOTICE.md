@@ -1,0 +1,8 @@
+# English T9 word frequencies
+
+`english-t9.txt` is adapted from **wordfreq 3.1.1** by **Robyn Speer**, specifically the `wordfreq/data/small_en.msgpack.gz` data in the [versioned Python package](https://pypi.org/project/wordfreq/3.1.1/). This adapted word list is distributed under [Creative Commons Attribution–ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/). Hikoboshi does not bundle the Apache-2.0 licensed wordfreq Python library.
+
+Hikoboshi selected the first 8,192 unique lowercase ASCII English words that meet its keyboard format, preserving upstream order, and emits one word per line. This is a ranked list of suggestions, not a spelling dictionary. See [wordfreq 3.1.1’s original source credits and terms](https://pypi.org/project/wordfreq/3.1.1/) for the underlying corpora. The English estimates combine Wikipedia, subtitle frequencies, news, Google Books Ngrams, web text and social-media frequency statistics. In particular, credit goes to the [Google Books Ngram Viewer](https://books.google.com/ngrams), [OpenSubtitles](https://www.opensubtitles.org/) via OPUS OpenSubtitles 2018, and the authors of the freely available SUBTLEX-US and SUBTLEX-UK frequency data (Marc Brysbaert and Boris New; Walter J. B. van Heuven, Pawel Mandera, Emmanuel Keuleers and Marc Brysbaert). Upstream also credits the Leeds Internet Corpus and ParaCrawl. Consult the upstream version’s license and references for full provenance.
+
+- Pinned wheel SHA-256: `4b1c6ecffc6198be3396d5cf871c4423ca71c907c231348d352dd54d62b97473`.
+- Generated asset SHA-256: `200bd1cf16838acf4f498cd3cdcbd9064f8111a81ab4c5406773163012fec5ec`.

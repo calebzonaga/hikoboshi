@@ -1,3 +1,6 @@
-0.2.93
-
-• The Station departures heading now includes both platform and departures. Kana mode reads it in kana, and Examine explains the full heading.
+0.2.94
+• Try the optional Search keyboard with offline English T9, Japanese flick typing, and kana conversion. Android’s keyboard is still the default.
+• Try Pocket Cam (Beta) from Settings → Permissions and integrations. Preview and save photos with Pocket 16, B&W, or Clean. Photos keep only the capture date and time; Android’s Camera app is unchanged.
+• The optional landscape app drawer uses slim, upright app signs that move sideways. Edit Apps now stands on its own without the extra outline.
+• App launches use a quick reveal where Android supports it. Press the phone’s volume buttons while the MP3 player is open to see its media volume meter.
+• What’s New includes recent updates you skipped. Automatic prompts wait until the screen wakes.

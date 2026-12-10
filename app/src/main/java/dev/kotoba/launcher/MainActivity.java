@@ -96,6 +96,9 @@ public final class MainActivity extends Activity {
   private int betaUnderlayAccessibility;
   private android.animation.ValueAnimator betaTransition;
   private boolean betaEntering;
+  private final PlayerVolumeKeys playerVolumeKeys = new PlayerVolumeKeys();
+  private Object playerVolumeOwner;
+  private PlayerVolumeMeter playerVolumeMeter;
   private final BetaMp3PlaybackService.Listener betaSessionListener = new BetaMp3PlaybackService.Listener() {
     @Override public void onSessionChanged(MediaSession.Token token) {
       localWaveSamples = null;
@@ -178,7 +181,11 @@ public final class MainActivity extends Activity {
         restoreVerifiedUpdate();
         scheduleAppUpdateCheck();
       } else handler.removeCallbacks(updateOnOpen);
-      if (!next) fastUntil = 0;
+      if (!next) {
+        fastUntil = 0;
+        hidePlayerVolume();
+        if (searchKanaEditor != null) hideSearchKana();
+      }
       syncDisplayRefresh();
       updateAmbientMotion();
       handler.removeCallbacks(tick);
@@ -197,8 +204,9 @@ public final class MainActivity extends Activity {
         refreshDeviceIndicatorsNow();
         watchHeadphoneStatus();
         maybeShowBackupPreview();
-        scheduleSearchGestureTip();
+        scheduleReleaseNotes();
       } else {
+        handler.removeCallbacks(releaseNotesCheck);
         handler.removeCallbacks(searchGestureTipCheck);
         suspendPendingSearch();
         suspendSavedWordsFilter();
@@ -693,8 +701,10 @@ public final class MainActivity extends Activity {
 
   @Override
   protected void onPause() {
+    hidePlayerVolume();
     weatherForeground = false;
     active = false;
+    hideSearchKana();
     suspendPendingSearch();
     suspendSavedWordsFilter();
     stopHeadphoneStatus();
@@ -922,6 +932,7 @@ public final class MainActivity extends Activity {
     int end = previous == null ? -1 : previous.beforeRotation(false);
     boolean focused = previous != null && previous.hasFocus();
     boolean imeVisible = focused && configurationImeVisible(previous);
+    boolean localKanaVisible = previous == searchKanaEditor && searchKanaVisible();
     // Landscape can change the number of columns, so a raw pixel offset could
     // land in a different kana group. Keep the currently visible apps as anchors.
     DrawerViewport<ComponentName> drawerAnchor = previousPage.equals("apps") && !expanding
@@ -943,7 +954,7 @@ public final class MainActivity extends Activity {
     if (draft == null || !previousPage.equals(page)) return;
     RotationEditText replacement = configurationEditor();
     if (replacement == null) return;
-    if (focused) replacement.requestFocus();
+    if (focused || localKanaVisible) replacement.requestFocus();
     replacement.restoreRotationCaret();
     ViewTreeObserver observer = replacement.getViewTreeObserver();
     observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
@@ -954,13 +965,23 @@ public final class MainActivity extends Activity {
         return true;
       }
     });
+    if (localKanaVisible && !imeVisible) {
+      int openGeneration = searchKanaOpenGeneration;
+      replacement.post(() -> {
+        if (openGeneration == searchKanaOpenGeneration) openSearchInput(replacement);
+      });
+    }
     if (imeVisible) replacement.postDelayed(() -> {
       if (replacement.restoringRotation && active && replacement.isAttachedToWindow() && replacement.hasFocus()
           && replacement.hasWindowFocus() && configurationEditor() == replacement
           && !configurationImeVisible(replacement)) {
         replacement.restoreRotationCaret();
-        InputMethodManager keyboard = getSystemService(InputMethodManager.class);
-        if (keyboard != null) keyboard.showSoftInput(replacement, InputMethodManager.SHOW_IMPLICIT);
+        if (previousPage.equals("search") && searchKanaEditor == replacement) {
+          showSearchSystemInput(replacement, true);
+        } else {
+          InputMethodManager keyboard = getSystemService(InputMethodManager.class);
+          if (keyboard != null) keyboard.showSoftInput(replacement, InputMethodManager.SHOW_IMPLICIT);
+        }
       }
     }, 100L);
     if (imeVisible) replacement.postDelayed(() -> {
@@ -1048,6 +1069,8 @@ public final class MainActivity extends Activity {
     @Override protected void onSelectionChanged(int start, int end) {
       super.onSelectionChanged(start, end);
       rememberSelection(start, end);
+      if (this == searchKanaEditor && searchKanaPanel != null && searchKanaEdit == null)
+        invalidateSearchKeyboardInput();
     }
 
     private void rememberSelection(int start, int end) {
@@ -1119,6 +1142,10 @@ public final class MainActivity extends Activity {
   public void onBackPressed() {
     if (LauncherDialog.dismissTop(this)) {
       queueHaptic("back");
+      return;
+    }
+    if (page.equals("search") && searchKanaVisible()) {
+      hideSearchKana();
       return;
     }
     if (betaLayer != null) {
@@ -1528,10 +1555,13 @@ public final class MainActivity extends Activity {
   @Override
   public void onWindowFocusChanged(boolean hasFocus) {
     super.onWindowFocusChanged(hasFocus);
+    if (!hasFocus) hidePlayerVolume();
     if (hasFocus) {
       applySystemBars();
       scheduleReleaseNotes();
       maybeShowBackupPreview();
+    } else if (searchKanaPanel != null) {
+      invalidateSearchKeyboardInput();
     }
     syncDisplayRefresh();
   }
@@ -2027,6 +2057,10 @@ public final class MainActivity extends Activity {
   private void render(boolean fromSwipe, DrawerViewport<ComponentName> drawerViewport) {
     if (degraded) return;
     try {
+      hideSearchKana();
+      searchKanaLane = null;
+      searchKanaEditor = null;
+      searchKanaSystemOverride = false;
       renderContent(fromSwipe, drawerViewport);
     } catch (RuntimeException | LinkageError failure) {
       showStartupRecovery(failure);
@@ -2376,6 +2410,8 @@ public final class MainActivity extends Activity {
         default:
           home();
       }
+    // Only this private, default-off pilot changes the Search layout.
+    if (page.equals("search") && searchKanaEditor != null) prepareSearchKanaLane(landscapeSearch);
     if (reuseDock) {
       ((ViewGroup) dock.getParent()).removeView(dock);
       root.addView(dock, lp(-1, -2));
@@ -2472,10 +2508,10 @@ public final class MainActivity extends Activity {
       EditText e = searchEditor();
       if (e != null) {
         e.requestFocus();
+        final boolean localEditor = e == searchKanaEditor;
+        final int openGeneration = searchKanaOpenGeneration;
         openSearchKeyboard = () -> {
-          if (active && e.isAttachedToWindow() && e.hasFocus() && page.equals("search"))
-            ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
-                .showSoftInput(e, InputMethodManager.SHOW_IMPLICIT);
+          if (!localEditor || openGeneration == searchKanaOpenGeneration) openSearchInput(e);
         };
         if (!searchArriving) e.postDelayed(openSearchKeyboard, 100L);
       }
@@ -3503,7 +3539,7 @@ public final class MainActivity extends Activity {
     favoritesShine.register(cell, face, app.component.flattenToString());
     // The full-size tile shows only the glyph; hold and screen readers retain the app name.
     cell.setContentDescription(app.label);
-    press(cell, () -> launch(app), "select", null, null, null);
+    press(cell, () -> launch(app, cell), "select", null, null, null);
     setExamine(cell, v -> { showHomeShortcutHelp(app, position, order.count); return true; });
     cell.setAccessibilityDelegate(new View.AccessibilityDelegate() {
       @Override public void onInitializeAccessibilityNodeInfo(View view,
@@ -4009,7 +4045,7 @@ public final class MainActivity extends Activity {
     }
     AppEntry app = quickActionApp(target);
     if (app != null) {
-      launch(app);
+      launch(app, opener);
       return;
     }
     showConsole(dialogBuilder()
@@ -4123,7 +4159,7 @@ public final class MainActivity extends Activity {
       return;
     }
     if (matches.size() == 1) {
-      launch(matches.get(0));
+      launch(matches.get(0), opener);
       return;
     }
 
@@ -4193,7 +4229,7 @@ public final class MainActivity extends Activity {
       choice.setHapticFeedbackEnabled(false);
       choice.setOnClickListener(v -> performWithFeedback("select", () -> {
         if (activeMenu[0] != null) activeMenu[0].dismiss();
-        launch(app);
+        launch(app, opener);
       }));
       String spokenTitle = show(name, reading);
       String spokenDescription = englishGuides() ? detail.english : show(detail.title, detail.reading);
@@ -6926,12 +6962,17 @@ public final class MainActivity extends Activity {
   }
 
   private boolean launch(AppEntry a) {
+    return launch(a, null);
+  }
+
+  private boolean launch(AppEntry a, View origin) {
     try {
-      startActivity(
+      startAppWithReveal(
           new Intent(Intent.ACTION_MAIN)
               .addCategory(Intent.CATEGORY_LAUNCHER)
               .setComponent(a.component)
-              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
+              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED),
+          origin);
       return true;
     } catch (ActivityNotFoundException unavailable) {
       showAppLaunchFailure(a, false);
@@ -6939,6 +6980,34 @@ public final class MainActivity extends Activity {
       showAppLaunchFailure(a, true);
     }
     return false;
+  }
+
+  /**
+   * A small CRT-like window reveal, anchored to the pressed key, not a fake splash.
+   * Android runs it with its task compositor and can substitute its own transition.
+   */
+  private ActivityOptions appRevealOptions(View origin) {
+    if (!motion()) return null;
+    View source = origin;
+    Rect visible = new Rect();
+    if (source == null || !source.isAttachedToWindow() || !source.getLocalVisibleRect(visible)
+        || visible.isEmpty()) {
+      source = root;
+      if (source == null || !source.isAttachedToWindow() || !source.getLocalVisibleRect(visible)
+          || visible.isEmpty()) return null;
+    }
+    int width = Math.max(1, Math.min(visible.width(), dp(54)));
+    int height = Math.max(1, Math.min(visible.height(), dp(38)));
+    return ActivityOptions.makeClipRevealAnimation(source,
+        visible.left + (visible.width() - width) / 2,
+        visible.top + (visible.height() - height) / 2, width, height);
+  }
+
+  private void startAppWithReveal(Intent intent, View origin) {
+    ActivityOptions options = appRevealOptions(origin);
+    if (!motion()) intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
+    // Never post or wait on a launcher animation before handing off to Android.
+    startActivity(intent, options == null ? null : options.toBundle());
   }
 
   private void showAppLaunchFailure(AppEntry app, boolean denied) {
@@ -7031,7 +7100,7 @@ public final class MainActivity extends Activity {
     View key = iconKey(a.drawerGlyph, accent, 23);
     LinearLayout app = actionRow(l, key, a.label, reading, a.kana, () -> {
       if (editing) editApp(a);
-      else launch(a);
+      else launch(a, key);
     }, caption);
     colorAppKey(key, appColor(a), 9);
     setExamine(app, v -> {
@@ -7050,7 +7119,11 @@ public final class MainActivity extends Activity {
   }
 
   private void addDrawerEditButton(LinearLayout header) {
-    header.addView(drawerEditButton(), lp(80, 48));
+    // Reserve a 48dp target, with breathing room before the rail in either handedness.
+    LinearLayout.LayoutParams target = lp(64, 48);
+    target.setMarginStart(dp(8));
+    target.setMarginEnd(dp(8));
+    header.addView(drawerEditButton(), target);
   }
 
   private TextView drawerEditButton() {
@@ -7065,9 +7138,13 @@ public final class MainActivity extends Activity {
     // Match Kotoba's tinted edge treatment without crowding the label with a bead.
     int ink = readableSecondary(fg, well, bg);
     button.setTextColor(ink);
-    String guide = englishGuides() ? EnglishGuide.caption(title, description) : "";
-    button.setText(guide.isEmpty() ? show(title, reading) : englishGuideText(title, guide, ink));
+    button.setText(englishGuides() ? englishGuideText(title, editing ? "Done" : "Edit", ink)
+        : show(title, reading));
     styleKotobaChoiceAccent(button, editing ? KOTOBA_READER : KOTOBA_SORT, 0, 0);
+    // Draw only the 60×36dp face; the full button remains focusable and touchable.
+    button.setBackground(new android.graphics.drawable.InsetDrawable(
+        button.getBackground(), dp(2), dp(6), dp(2), dp(6)));
+    button.setPadding(dp(5), dp(6), dp(5), dp(6));
     return button;
   }
 
@@ -7090,10 +7167,6 @@ public final class MainActivity extends Activity {
     return group.codePointAt(0) % 2 == 0 ? DRAWER_TEAL : DRAWER_GOLD;
   }
 
-  private Drawable festivalDrawerBannerFace() {
-    return menuSurface(8);
-  }
-
   private TextView festivalDrawerSeal() {
     TextView seal = text("選", 18, Color.WHITE);
     seal.setGravity(Gravity.CENTER);
@@ -7103,12 +7176,11 @@ public final class MainActivity extends Activity {
   }
 
   private void addFestivalDrawerBanner() {
-    // The same quiet, theme-aware shelf and warm drum used by the Words tools.
-    int ink = readableSecondary(fg, well, bg);
-    int soft = readableSecondary(muted, well, bg);
+    // Keep the warm drum, but leave the header open so the edit control stands on its own.
+    int ink = readableSecondary(fg, bg, bg);
+    int soft = readableSecondary(muted, bg, bg);
     LinearLayout bar = row();
-    bar.setPaddingRelative(dp(8), dp(3), dp(8), dp(3));
-    bar.setBackground(festivalDrawerBannerFace());
+    bar.setPaddingRelative(dp(8), dp(3), 0, dp(3));
     bar.addView(festivalDrawerSeal(), lp(34, 34));
     gap(bar, 9);
 
@@ -7127,7 +7199,6 @@ public final class MainActivity extends Activity {
           12, soft, soft, count + " apps · Kana index"), lp(-1, -2));
     }
     bar.addView(words, new LinearLayout.LayoutParams(0, -2, 1f));
-    gap(bar, 8);
     addDrawerEditButton(bar);
     body.addView(bar, lp(-1, -2));
     gap(body, 6);
@@ -7155,6 +7226,7 @@ public final class MainActivity extends Activity {
 
   private final class HorizontalAppSelector extends LinearLayout {
     private final LinearLayout cards;
+    private final int previewDepth;
     private final TextView section, back, forward;
     private final String language = get("language", "ruby");
     private final DrawerRowStyle names = new DrawerRowStyle(language, false);
@@ -7183,11 +7255,16 @@ public final class MainActivity extends Activity {
       gap(this, 4);
       LinearLayout strip = row();
       strip.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+      strip.setGravity(Gravity.CENTER);
       strip.setBaselineAligned(false);
+      int safeWidth = getResources().getConfiguration().screenWidthDp - drawerHorizontalInsetsDp();
+      previewDepth = HorizontalDrawerSelection.previewDepth(safeWidth - 184);
       back = selectorArrow(false);
       forward = selectorArrow(true);
       strip.addView(back, lp(48, 48));
-      cards = row();
+      cards = viewportColumn(HorizontalDrawerSelection.reelWidth(previewDepth));
+      cards.setOrientation(HORIZONTAL);
+      cards.setGravity(Gravity.CENTER_VERTICAL);
       cards.setBaselineAligned(false);
       cards.setPadding(dp(4), 0, dp(4), 0);
       strip.addView(cards, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -7225,6 +7302,7 @@ public final class MainActivity extends Activity {
       if (center != null && current == offset) return;
       int bucket = HorizontalDrawerSelection.section(drawerApps, offset);
       if (bucket < 0) return;
+      int direction = center == null ? 0 : Integer.compare(offset, current);
       current = offset;
       AppEntry selected = appAt(offset);
       horizontalDrawerApp = selected.component;
@@ -7241,23 +7319,29 @@ public final class MainActivity extends Activity {
       back.setAlpha(back.isEnabled() ? 1f : .40f);
       forward.setAlpha(forward.isEnabled() ? 1f : .40f);
       cards.removeAllViews();
-      addCard(HorizontalDrawerSelection.neighbor(drawerApps, offset, -1), false);
-      gap(cards, 5);
-      addCard(offset, true);
-      gap(cards, 5);
-      addCard(HorizontalDrawerSelection.neighbor(drawerApps, offset, 1), false);
+      for (int slot = -previewDepth; slot <= previewDepth; slot++) {
+        if (slot > -previewDepth) gap(cards, 5);
+        addCard(slot == 0 ? offset : HorizontalDrawerSelection.neighbor(drawerApps, offset, slot),
+            slot == 0);
+      }
+      cards.animate().cancel();
+      cards.setTranslationX(0f);
+      if (direction != 0 && motion()) {
+        cards.setTranslationX(dp(12) * direction);
+        cards.animate().translationX(0f).setDuration(110).setInterpolator(PAGE_SLIDE).start();
+      }
     }
 
     private void addCard(int offset, boolean selected) {
-      LinearLayout.LayoutParams weight = new LinearLayout.LayoutParams(0, -2, selected ? 1.7f : 1f);
+      LinearLayout.LayoutParams weight = new LinearLayout.LayoutParams(0, -2, selected ? 1.25f : 1f);
       if (offset < 0) {
         cards.addView(new Space(MainActivity.this), weight);
         return;
       }
       AppEntry app = appAt(offset);
       LinearLayout card = col();
-      card.setGravity(Gravity.CENTER);
-      card.setMinimumHeight(dp(selected ? 100 : 83));
+      card.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+      card.setMinimumHeight(dp(selected ? 144 : 127));
       card.setPadding(dp(5), dp(5), dp(5), dp(5));
       int tone = appColor(app);
       card.setBackground(controlSurface(selected
@@ -7267,27 +7351,28 @@ public final class MainActivity extends Activity {
       colorAppKey(icon, tone, 8);
       icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
       card.addView(icon, lp(selected ? 38 : 30, selected ? 38 : 30));
-      gap(card, 2);
+      gap(card, 3);
       String reading = appReading(app);
-      TextView title = fitText(names.label(app.label, reading), selected ? 16 : 13, 10, 2, fg);
-      title.setGravity(Gravity.CENTER);
-      title.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-      card.addView(title, lp(-1, -2));
       String guide = EnglishGuide.MODE.equals(language) ? app.drawerEnglishGuide
           : names.showReading(app.label, reading) ? reading : "";
+      // Keep the full label on the reachable card. Only the visible sign has a line limit.
+      LinearLayout lettering = row();
+      lettering.setBaselineAligned(false);
+      lettering.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+      TextView title = verticalDrawerLettering(names.label(app.label, reading), selected ? 17 : 15, fg);
       if (!guide.isEmpty()) {
-        TextView support = fitText(guide, 10, 8, 1, muted);
-        support.setGravity(Gravity.CENTER);
-        support.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        card.addView(support, lp(-1, -2));
+        TextView support = verticalDrawerLettering(guide, 10, muted);
+        lettering.addView(support, new LinearLayout.LayoutParams(0, -1, 1f));
       }
+      lettering.addView(title, new LinearLayout.LayoutParams(0, -1, 1.35f));
+      card.addView(lettering, lp(-1, selected ? 92 : 83));
       card.setContentDescription(app.label + (guide.isEmpty() ? "" : " · " + guide)
           + (selected ? editing ? " · Edit app" : " · Open app" : " · Focus app"));
       card.setSelected(selected);
       pressDrawerRow(card, () -> {
         if (!selected) showApp(offset);
         else if (editing) editApp(app);
-        else launch(app);
+        else launch(app, icon);
       }, selected ? "select" : "navigate", false);
       setExamine(card, v -> { appTitleHelp(card, app); return true; });
       card.setAccessibilityDelegate(ENGLISH_APP_NAME_ACTION);
@@ -7306,6 +7391,14 @@ public final class MainActivity extends Activity {
         });
       }
       cards.addView(card, weight);
+    }
+
+    private TextView verticalDrawerLettering(String label, int size, int ink) {
+      TextView column = fitText(HorizontalDrawerSelection.verticalLabel(label, 7), size, 8, 7, ink);
+      column.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.TOP);
+      column.setIncludeFontPadding(false);
+      column.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+      return column;
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
@@ -7399,15 +7492,14 @@ public final class MainActivity extends Activity {
     LinearLayout top = row();
     boolean portrait = getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
     if (portrait) {
-      top.setBackground(festivalDrawerBannerFace());
       top.setPaddingRelative(dp(7), 0, 0, 0);
       if (contentWidth() >= 250) {
         top.addView(festivalDrawerSeal(), lp(34, 34));
         gap(top, 8);
       }
     }
-    int ink = portrait ? readableSecondary(fg, well, bg) : fg;
-    int soft = portrait ? readableSecondary(muted, well, bg) : muted;
+    int ink = portrait ? readableSecondary(fg, bg, bg) : fg;
+    int soft = portrait ? readableSecondary(muted, bg, bg) : muted;
     LinearLayout title = explainLabel(label("アプリ", "", 25, ink, soft, "Apps"), "アプリ", "", "Apps");
     title.setAccessibilityHeading(true);
     top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
@@ -7774,7 +7866,7 @@ public final class MainActivity extends Activity {
     if (pinned == null) {
       pressDrawerRow(line, () -> {
         if (editing) editApp(app);
-        else launch(app);
+        else launch(app, glyph);
       }, "select", style.animate);
     }
     setExamine(line, v -> { appTitleHelp(line, app); return true; });
@@ -9061,6 +9153,10 @@ public final class MainActivity extends Activity {
   }
 
   private void openPlayingApp() {
+    openPlayingApp(mediaAlbum);
+  }
+
+  private void openPlayingApp(View origin) {
     MediaController current = controller;
     String livePackage = mediaPackage(current);
     String pkg = mediaTarget();
@@ -9070,7 +9166,7 @@ public final class MainActivity extends Activity {
       if (launch == null) launch = new Intent(Intent.ACTION_MAIN)
           .addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg);
       launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-      startActivity(launch);
+      startAppWithReveal(launch, origin);
       sound("open");
       return;
     } catch (RuntimeException noLauncher) {
@@ -9081,12 +9177,14 @@ public final class MainActivity extends Activity {
         PendingIntent activity = current.getSessionActivity();
         if (activity != null && pkg.equals(activity.getCreatorPackage())
             && (Build.VERSION.SDK_INT < 31 || activity.isActivity())) {
+          ActivityOptions options = appRevealOptions(origin);
           if (Build.VERSION.SDK_INT >= 34) {
-            ActivityOptions options = ActivityOptions.makeBasic();
+            if (options == null) options = ActivityOptions.makeBasic();
             options.setPendingIntentBackgroundActivityStartMode(
                 ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
-            activity.send(this, 0, null, null, null, null, options.toBundle());
-          } else activity.send();
+          }
+          if (options != null) activity.send(this, 0, null, null, null, null, options.toBundle());
+          else activity.send();
           sound("open");
           return;
         }
@@ -9713,6 +9811,7 @@ public final class MainActivity extends Activity {
     betaOpenWanted = false;
     if (betaLayer == null || betaClosing) return;
     betaClosing = true;
+    hidePlayerVolume();
     if (animate && (betaTransition != null || betaLayer.getAlpha() > 0f)) {
       if (motion()) noteInteractiveInput();
       // Paint one current sample before moving the sheet; resume decorative ticks after it leaves.
@@ -9736,6 +9835,8 @@ public final class MainActivity extends Activity {
     clearPlayerCover();
     betaPlayerView = null;
     betaLayer = null;
+    playerVolumeMeter = null;
+    playerVolumeOwner = null;
     betaClosing = false;
     if (hadPlayerLayer) syncPlayerSheetMotion();
   }
@@ -9929,7 +10030,7 @@ public final class MainActivity extends Activity {
 
   private void scheduleReleaseNotes() {
     scheduleSearchGestureTip();
-    if (!active || degraded || (!firstOpenPending && releaseNotesChecked)) return;
+    if (!screenInteractive || !active || degraded || (!firstOpenPending && releaseNotesChecked)) return;
     handler.removeCallbacks(releaseNotesCheck);
     handler.post(releaseNotesCheck);
   }
@@ -9965,7 +10066,7 @@ public final class MainActivity extends Activity {
   }
 
   private void showReleaseNotesIfNeeded() {
-    if (!active || degraded || isFinishing() || isDestroyed() || root == null
+    if (!screenInteractive || !active || degraded || isFinishing() || isDestroyed() || root == null
         || !root.isAttachedToWindow() || !hasWindowFocus()) return;
     if (firstOpenPending && firstOpenDialog != null && firstOpenDialog.isPresented()) {
       optionalStartup("Refresh first-open permissions", refreshFirstOpenActions);
@@ -9982,7 +10083,8 @@ public final class MainActivity extends Activity {
       PackageInfo installed = getPackageManager().getPackageInfo(getPackageName(), 0);
       long versionCode = installed.getLongVersionCode();
       SharedPreferences local = getSharedPreferences(ReleaseNotes.PREFS, MODE_PRIVATE);
-      if (!ReleaseNotes.shouldShow(versionCode, local.getLong(ReleaseNotes.HANDLED_VERSION, 0L),
+      long handledCode = local.getLong(ReleaseNotes.HANDLED_VERSION, 0L);
+      if (!ReleaseNotes.shouldShow(versionCode, handledCode,
           local.getBoolean(ReleaseNotes.SHOW_AUTOMATICALLY, true))) {
         releaseNotesChecked = true;
         return;
@@ -9995,6 +10097,14 @@ public final class MainActivity extends Activity {
       if (notes.isEmpty()) {
         releaseNotesChecked = true;
         return;
+      }
+      if (handledCode > 0 && versionCode - handledCode > 1) {
+        try (java.io.Reader history = new java.io.InputStreamReader(
+            getAssets().open(ReleaseNotes.HISTORY_ASSET), java.nio.charset.StandardCharsets.UTF_8)) {
+          notes = ReleaseNotes.withSkipped(notes, history, versionCode, handledCode);
+        } catch (java.io.IOException unavailable) {
+          // The installed version's notes remain available without the archive.
+        }
       }
       CheckBox hideFuture = new CheckBox(this);
       hideFuture.setText("Don't show patch notes after future updates");
@@ -10362,6 +10472,7 @@ public final class MainActivity extends Activity {
   }
 
   private LauncherDialog showConsole(LauncherDialog.Builder builder, String title) {
+    if (searchKanaPanel != null) invalidateSearchKeyboardInput();
     return builder.setTitle(title).create().show(dialogueTop(), well, edge, fg, accent, motion());
   }
 
@@ -12035,6 +12146,387 @@ public final class MainActivity extends Activity {
     return host == null ? null : host.findViewWithTag("searchInput");
   }
 
+  private static final String SEARCH_KEYBOARD_PREF = "searchKanaPilot";
+  private RotationEditText searchKanaEditor;
+  private final KanaComposition searchKanaComposition = new KanaComposition();
+  private LinearLayout searchKeyboardSuggestions;
+  private EnglishKeySequence searchEnglishSequence = EnglishKeySequence.EMPTY;
+  private Object searchEnglishRevision = new Object();
+  private EnglishT9 searchEnglishIndex;
+  private boolean searchEnglishMode;
+  private LocalKeyEditObserver searchKanaEdit;
+  private CancellationSignal searchKeyboardWork;
+  private Runnable pendingKanaConversion;
+  private LinearLayout searchKanaLane, searchKanaPanel;
+  private boolean searchKanaWide, searchKanaSystemOverride;
+  private int searchKanaOpenGeneration;
+  private ViewTreeObserver searchKanaMeasureObserver;
+  private ViewTreeObserver.OnPreDrawListener searchKanaMeasureWait;
+
+  private boolean ownsSearchKana(EditText e) {
+    return e != null && e == searchKanaEditor && e == searchEditor() && e.isAttachedToWindow()
+        && page.equals("search") && active && screenInteractive && hasWindowFocus()
+        && !degraded && betaLayer == null
+        && !LauncherDialog.isShowing(this);
+  }
+
+  private boolean searchKanaVisible() {
+    return searchKanaPanel != null && searchKanaPanel.isShown();
+  }
+
+  private void hideSearchKana() {
+    if (searchKanaEditor != null) searchKanaOpenGeneration++;
+    clearSearchKanaMeasureWait();
+    invalidateSearchKeyboardInput();
+    searchKeyboardSuggestions = null;
+    searchEnglishIndex = null;
+    LinearLayout old = searchKanaPanel;
+    searchKanaPanel = null;
+    if (old != null && old.getParent() instanceof ViewGroup)
+      ((ViewGroup) old.getParent()).removeView(old);
+  }
+
+  private void clearSearchKanaMeasureWait() {
+    if (searchKanaMeasureObserver != null && searchKanaMeasureObserver.isAlive())
+      searchKanaMeasureObserver.removeOnPreDrawListener(searchKanaMeasureWait);
+    searchKanaMeasureObserver = null;
+    searchKanaMeasureWait = null;
+  }
+
+  private void awaitSearchKanaMeasurement(EditText editor, LinearLayout lane) {
+    if (searchKanaMeasureWait != null) return;
+    ViewTreeObserver observer = lane.getViewTreeObserver();
+    if (!observer.isAlive()) return;
+    int generation = searchKanaOpenGeneration;
+    searchKanaMeasureObserver = observer;
+    searchKanaMeasureWait = () -> {
+      clearSearchKanaMeasureWait();
+      if (searchKanaOpenGeneration == generation && searchKanaLane == lane
+          && ownsSearchKana(editor) && editor.hasFocus()
+          && lane.getWidth() > 0 && lane.getHeight() > 0) {
+        openMeasuredSearchKana(editor);
+      }
+      return true;
+    };
+    observer.addOnPreDrawListener(searchKanaMeasureWait);
+  }
+
+  private void prepareSearchKanaLane(boolean wide) {
+    searchKanaWide = wide;
+    if (!wide) {
+      scroll.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, 1));
+      searchKanaLane = workspace;
+      return;
+    }
+    int index = workspace.indexOfChild(scroll);
+    workspace.removeView(scroll);
+    searchKanaLane = row();
+    searchKanaLane.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+    searchKanaLane.addView(scroll, new LinearLayout.LayoutParams(0, -1, 1));
+    workspace.addView(searchKanaLane, index, new LinearLayout.LayoutParams(-1, 0, 1));
+  }
+
+  private void showSearchSystemInput(EditText e, boolean fallback) {
+    if (fallback) {
+      if (!ownsSearchKana(e) || !e.hasFocus()) return;
+      hideSearchKana();
+      searchKanaSystemOverride = true;
+      e.setShowSoftInputOnFocus(true);
+    }
+    InputMethodManager ime = getSystemService(InputMethodManager.class);
+    if (ime != null) ime.showSoftInput(e, InputMethodManager.SHOW_IMPLICIT);
+  }
+
+  private void openSearchInput(EditText e) {
+    if (!active || !page.equals("search") || !e.isAttachedToWindow() || !e.hasFocus()) return;
+    if (e != searchKanaEditor) {
+      showSearchSystemInput(e, false);
+      return;
+    }
+    if (!ownsSearchKana(e)) return;
+    if (searchKanaSystemOverride) {
+      showSearchSystemInput(e, true);
+      return;
+    }
+    if (searchKanaPanel != null || searchKanaLane == null) return;
+    if (!searchKanaLane.isLaidOut() || searchKanaLane.isLayoutRequested()
+        || searchKanaLane.getWidth() <= 0 || searchKanaLane.getHeight() <= 0) {
+      awaitSearchKanaMeasurement(e, searchKanaLane);
+      return;
+    }
+    openMeasuredSearchKana(e);
+  }
+
+  private void openMeasuredSearchKana(EditText e) {
+    if (!ownsSearchKana(e) || !e.hasFocus() || searchKanaSystemOverride
+        || searchKanaPanel != null || searchKanaLane == null) return;
+    // Size against the laid-out Search workspace, not the physical display or unadjusted notch.
+    int keySide = dp(48);
+    int panelHeight = 5 * keySide + dp(8);
+    if (searchKanaLane.getWidth() < 4 * keySide + dp(searchKanaWide ? 208 : 12)
+        || searchKanaLane.getHeight() < panelHeight + dp(searchKanaWide ? 4 : 96)) {
+      showSearchSystemInput(e, true);
+      return;
+    }
+    LinearLayout panel = col();
+    panel.setPadding(dp(4), dp(4), dp(4), dp(4));
+    panel.setGravity(Gravity.CENTER);
+    panel.setTag("searchKeyboardPanel");
+    panel.setBackground(surface(false, 8));
+    searchKanaPanel = panel;
+    LinearLayout toolbar = row();
+    int barWidth = 4 * keySide;
+    panel.addView(toolbar, new LinearLayout.LayoutParams(barWidth, keySide));
+    toolbar.addView(miniButton(searchEnglishMode ? "EN" : "かな", "",
+        searchEnglishMode ? "Switch to Japanese flick keyboard" : "Switch to English T9 keyboard", () -> {
+          if (!ownsSearchKeyboardPanel(e, panel)) return;
+          hideSearchKana();
+          searchEnglishMode = !searchEnglishMode;
+          e.requestFocus();
+          e.post(() -> {
+            if (ownsSearchKana(e) && searchKanaPanel == null) openSearchInput(e);
+          });
+        }), new LinearLayout.LayoutParams(keySide, keySide));
+    if (!searchEnglishMode) {
+      toolbar.addView(miniButton("゛小", "", "Voice or make the last kana small", () -> {
+        if (!ownsSearchKeyboardPanel(e, panel)) return;
+        String modified = searchKanaComposition.tailModifier(e.getText(),
+            e.getSelectionStart(), e.getSelectionEnd());
+        if (!modified.isEmpty()) editSearchKana(e, panel, modified, true);
+      }), new LinearLayout.LayoutParams(keySide, keySide));
+    }
+    HorizontalScrollView suggestions = new HorizontalScrollView(this);
+    suggestions.setHorizontalScrollBarEnabled(false);
+    searchKeyboardSuggestions = row();
+    searchKeyboardSuggestions.setGravity(Gravity.CENTER_VERTICAL);
+    suggestions.addView(searchKeyboardSuggestions, new android.widget.FrameLayout.LayoutParams(-2, -1));
+    toolbar.addView(suggestions, new LinearLayout.LayoutParams(0, keySide, 1));
+    KanaFlick.Key[] keys = KanaFlick.Key.values();
+    for (int i = 0; i < 4; i++) {
+      LinearLayout line = row();
+      panel.addView(line, new LinearLayout.LayoutParams(4 * keySide, keySide));
+      for (int j = 0; j < 3; j++) {
+        int at = 3 * i + j;
+        if (searchEnglishMode) {
+          String[] labels = {"2 ABC", "3 DEF", "4 GHI", "5 JKL", "6 MNO", "7 PQRS",
+              "8 TUV", "9 WXYZ", "’", "−", ".", "空"};
+          String label = labels[at];
+          line.addView(miniButton(label, "", at < 8 ? label : at == 11 ? "Insert space" : label,
+              () -> {
+                if (at < 8) typeSearchEnglish(e, panel, label.charAt(0));
+                else editSearchKana(e, panel, at == 8 ? "'" : at == 9 ? "-" : at == 10 ? "." : " ");
+              }), new LinearLayout.LayoutParams(keySide, keySide));
+        } else if (at < keys.length) {
+          KanaFlickKey key = new KanaFlickKey(this, keys[at], kana -> editSearchKana(e, panel, kana));
+          applyUiTypeface(key);
+          key.setTextColor(fg);
+          key.setBackground(surface(false, 6));
+          line.addView(key, new LinearLayout.LayoutParams(keySide, keySide));
+        } else {
+          line.addView(miniButton("空", "", "空白 · Insert space", () -> editSearchKana(e, panel, " ")),
+              new LinearLayout.LayoutParams(keySide, keySide));
+        }
+      }
+      final int command = i;
+      String[] glyph = {"⌫", "↵", "切替", "⌄"};
+      String[] label = {"Delete previous character", "Search", "Use system keyboard", "Close kana keyboard"};
+      line.addView(miniButton(glyph[i], "", label[i], () -> {
+        if (!ownsSearchKana(e) || searchKanaPanel != panel) return;
+        if (command == 0) {
+          if (searchEnglishMode && !searchEnglishSequence.digits().isEmpty()) {
+            searchEnglishSequence = searchEnglishSequence.backspace();
+            showSearchEnglishChoices(e, panel);
+          } else editSearchKana(e, panel, null);
+        } else if (command == 1) {
+          // Never run a search for the unchanged field while an English sequence is uncommitted.
+          if (searchEnglishSequence.digits().isEmpty()) submitAppSearch(e, EditorInfo.IME_ACTION_GO, null);
+          else if (searchKeyboardSuggestions.getChildCount() > 1)
+            searchKeyboardSuggestions.getChildAt(1).requestFocus();
+        }
+        else if (command == 2) {
+          e.requestFocus();
+          showSearchSystemInput(e, true);
+        } else hideSearchKana();
+      }), new LinearLayout.LayoutParams(keySide, keySide));
+    }
+    LinearLayout.LayoutParams bounds = new LinearLayout.LayoutParams(4 * keySide + dp(8), panelHeight);
+    bounds.gravity = searchKanaWide ? Gravity.BOTTOM : Gravity.CENTER_HORIZONTAL;
+    searchKanaLane.addView(panel, searchKanaWide && !isDrawerRailOnRight() ? 0
+        : searchKanaLane.getChildCount(), bounds);
+  }
+
+  private boolean ownsSearchKeyboardPanel(EditText e, LinearLayout panel) {
+    return panel != null && ownsSearchKana(e) && searchKanaPanel == panel && panel.isShown();
+  }
+
+  private void cancelSearchKeyboardWork() {
+    if (pendingKanaConversion != null) handler.removeCallbacks(pendingKanaConversion);
+    pendingKanaConversion = null;
+    CancellationSignal stale = searchKeyboardWork;
+    searchKeyboardWork = null;
+    if (stale != null) stale.cancel();
+  }
+
+  private void invalidateSearchKeyboardInput() {
+    cancelSearchKeyboardWork();
+    searchKanaComposition.invalidate();
+    searchEnglishSequence = EnglishKeySequence.EMPTY;
+    searchEnglishRevision = new Object();
+    if (searchKeyboardSuggestions != null) searchKeyboardSuggestions.removeAllViews();
+  }
+
+  private void editSearchKana(EditText e, LinearLayout panel, String insert) {
+    editSearchKana(e, panel, insert, insert == null);
+  }
+
+  private void editSearchKana(EditText e, LinearLayout panel, String insert, boolean rewriteTail) {
+    if (!ownsSearchKeyboardPanel(e, panel) || searchKanaEdit != null) return;
+    if (searchEnglishMode) invalidateSearchKeyboardInput();
+    Editable text = e.getText();
+    LauncherKeyEdit.Range range = rewriteTail
+        ? LauncherKeyEdit.deletion(text, e.getSelectionStart(), e.getSelectionEnd())
+        : LauncherKeyEdit.selection(text, e.getSelectionStart(), e.getSelectionEnd());
+    if (rewriteTail && range.start == range.end) return;
+    String replacement = insert == null ? "" : insert;
+    KanaComposition.LocalEdit plan = searchKanaComposition.planLocalEdit(text,
+        e.getSelectionStart(), e.getSelectionEnd(), range, replacement, rewriteTail);
+    cancelSearchKeyboardWork();
+    searchKeyboardSuggestions.removeAllViews();
+    if (!replaceSearchKeyboardText(e, panel, range, replacement)) {
+      invalidateSearchKeyboardInput();
+      return;
+    }
+    KanaComposition.Candidate choice = searchKanaComposition.finishLocalEdit(plan, e.getText(),
+        e.getSelectionStart(), e.getSelectionEnd());
+    if (choice != null && !searchEnglishMode) queueKanaConversion(e, panel, choice);
+  }
+
+  private boolean replaceSearchKeyboardText(EditText e, LinearLayout panel,
+      LauncherKeyEdit.Range range, String replacement) {
+    if (!ownsSearchKeyboardPanel(e, panel) || searchKanaEdit != null) return false;
+    Editable text = e.getText();
+    int originalLength = text.length();
+    LocalKeyEditObserver mutation = new LocalKeyEditObserver(
+        range.start, range.end - range.start, replacement.length());
+    searchKanaEdit = mutation;
+    try {
+      text.replace(range.start, range.end, replacement);
+      if (ownsSearchKeyboardPanel(e, panel))
+        e.setSelection(LauncherKeyEdit.caretAfterReplace(range, originalLength, text));
+    } finally {
+      searchKanaEdit = null;
+    }
+    return ownsSearchKeyboardPanel(e, panel) && mutation.accepted();
+  }
+
+  private boolean ownsKanaCandidate(EditText e, LinearLayout panel, KanaComposition.Candidate choice) {
+    return ownsSearchKeyboardPanel(e, panel) && searchKanaComposition.owns(choice, e.getText(),
+        e.getSelectionStart(), e.getSelectionEnd());
+  }
+
+  private void queueKanaConversion(EditText e, LinearLayout panel, KanaComposition.Candidate choice) {
+    pendingKanaConversion = () -> {
+      pendingKanaConversion = null;
+      if (!ownsKanaCandidate(e, panel, choice) || io.isShutdown()) return;
+      CancellationSignal signal = new CancellationSignal();
+      searchKeyboardWork = signal;
+      dictionaryWarm = true;
+      keepDictionaryWarmFor(30_000L);
+      io.execute(() -> {
+        List<String> words;
+        try { words = dictionary.convertKana(choice.raw, signal); }
+        catch (java.io.IOException | RuntimeException ex) { words = Collections.emptyList(); }
+        if (signal.isCanceled()) return;
+        final List<String> result = words;
+        handler.post(() -> {
+          if (searchKeyboardWork != signal || signal.isCanceled()) return;
+          searchKeyboardWork = null;
+          if (!ownsKanaCandidate(e, panel, choice)) return;
+          searchKeyboardSuggestions.removeAllViews();
+          for (String word : result) {
+            if (choice.raw.equals(word)) continue;
+            addSearchKeyboardChoice(word, "Convert to " + word, () -> {
+              if (!ownsKanaCandidate(e, panel, choice) || searchKanaEdit != null) return;
+              invalidateSearchKeyboardInput();
+              replaceSearchKeyboardText(e, panel,
+                  new LauncherKeyEdit.Range(choice.start, choice.end), word);
+            });
+          }
+        });
+      });
+    };
+    handler.postDelayed(pendingKanaConversion, 140L);
+  }
+
+  private void typeSearchEnglish(EditText e, LinearLayout panel, char digit) {
+    if (!ownsSearchKeyboardPanel(e, panel) || !searchEnglishMode || searchKanaEdit != null) return;
+    if (!searchEnglishSequence.matches(e, searchEnglishRevision, e.getText(),
+        e.getSelectionStart(), e.getSelectionEnd()))
+      searchEnglishSequence = EnglishKeySequence.capture(e, searchEnglishRevision, e.getText(),
+          e.getSelectionStart(), e.getSelectionEnd());
+    searchEnglishSequence = searchEnglishSequence.append(digit);
+    showSearchEnglishChoices(e, panel);
+  }
+
+  private void showSearchEnglishChoices(EditText e, LinearLayout panel) {
+    if (!ownsSearchKeyboardPanel(e, panel) || !searchEnglishMode) return;
+    searchKeyboardSuggestions.removeAllViews();
+    EnglishKeySequence offered = searchEnglishSequence;
+    String digits = offered.digits();
+    if (digits.isEmpty()) {
+      cancelSearchKeyboardWork();
+      return;
+    }
+    TextView code = text(digits, 13, muted);
+    code.setPadding(dp(6), 0, dp(6), 0);
+    searchKeyboardSuggestions.addView(code);
+    if (searchEnglishIndex == null) {
+      if (searchKeyboardWork != null || io.isShutdown()) return;
+      CancellationSignal signal = new CancellationSignal();
+      searchKeyboardWork = signal;
+      io.execute(() -> {
+        EnglishT9 loaded = null;
+        try (java.io.InputStream asset = getAssets().open("english-t9.txt")) {
+          loaded = EnglishT9.readRankedAsset(asset, signal::isCanceled);
+        } catch (java.io.IOException | RuntimeException ex) {
+          if (!signal.isCanceled()) android.util.Log.w("Kotoba", "T9 data unavailable", ex);
+        }
+        if (signal.isCanceled()) return;
+        final EnglishT9 result = loaded;
+        handler.post(() -> {
+          if (searchKeyboardWork != signal) return;
+          searchKeyboardWork = null;
+          if (!ownsSearchKeyboardPanel(e, panel) || !searchEnglishMode) return;
+          searchEnglishIndex = result;
+          if (result != null) showSearchEnglishChoices(e, panel);
+          else addSearchKeyboardChoice("切替", "Use Android keyboard", () -> showSearchSystemInput(e, true));
+        });
+      });
+      return;
+    }
+    List<String> options = searchEnglishIndex.predict(digits, EnglishT9.MAX_RESULTS);
+    for (String option : options) {
+      addSearchKeyboardChoice(option, "Type " + option, () -> {
+        if (!ownsSearchKeyboardPanel(e, panel) || searchKanaEdit != null
+            || !searchEnglishSequence.canCommit(offered, e, searchEnglishRevision, e.getText(),
+                e.getSelectionStart(), e.getSelectionEnd())) return;
+        LauncherKeyEdit.Range range = LauncherKeyEdit.selection(e.getText(),
+            offered.selectionStart, offered.selectionEnd);
+        invalidateSearchKeyboardInput();
+        replaceSearchKeyboardText(e, panel, range, option);
+      });
+    }
+    if (options.isEmpty())
+      addSearchKeyboardChoice("切替", "No match. Use Android keyboard", () -> showSearchSystemInput(e, true));
+  }
+
+  private void addSearchKeyboardChoice(String word, String label, Runnable action) {
+    TextView chip = miniButton(word, "", label, action);
+    chip.setMinWidth(dp(48));
+    chip.setPadding(dp(8), 0, dp(8), 0);
+    searchKeyboardSuggestions.addView(chip, new LinearLayout.LayoutParams(-2, dp(48)));
+  }
+
   private void searchPage() {
     if (landscapeSearchControls == null) heading("検索", "けんさく", "Search");
     else {
@@ -12141,12 +12633,14 @@ public final class MainActivity extends Activity {
       // Hardware Enter may dispatch both DOWN and UP; launch only on an uncanceled UP.
       if (event.getAction() != KeyEvent.ACTION_UP || event.isCanceled()) return true;
     }
+    if (input == searchKanaEditor && !searchEnglishSequence.digits().isEmpty()) return true;
+    if (input == searchKanaEditor) hideSearchKana();
     InputMethodManager keyboard = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
     if (keyboard != null) keyboard.hideSoftInputFromWindow(input.getWindowToken(), 0);
     if (appsLoaded) {
       String exact = AppSearchOrder.labelKey(input.getText().toString());
       AppEntry match = exactApps.singleExact(exact);
-      if (match != null && launch(match)) sound("open");
+      if (match != null && launch(match, input)) sound("open");
     }
     return true;
   }
@@ -12267,6 +12761,13 @@ public final class MainActivity extends Activity {
     e.setTag("searchInput");
     if (controls != body) e.setImeOptions(e.getImeOptions() | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
     if (!dictionaryPage) {
+      if (flag(SEARCH_KEYBOARD_PREF, false)) {
+        searchKanaEditor = e;
+        e.setShowSoftInputOnFocus(false);
+        e.setOnClickListener(v -> {
+          if (!searchKanaSystemOverride) openSearchInput(e);
+        });
+      }
       e.setImeOptions(EditorInfo.IME_ACTION_GO | (wideSearch
           ? EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN : 0));
       if (wideSearch) {
@@ -12435,15 +12936,23 @@ public final class MainActivity extends Activity {
         };
     e.addTextChangedListener(
         new TextWatcher() {
-          public void beforeTextChanged(CharSequence s, int st, int c, int a) {}
+          public void beforeTextChanged(CharSequence s, int st, int c, int a) {
+            if (e != searchKanaEditor || searchKanaPanel == null) return;
+            if (searchKanaEdit == null) invalidateSearchKeyboardInput();
+            else searchKanaEdit.beforeTextChanged(st, c, a);
+          }
 
           public void onTextChanged(CharSequence s, int st, int before, int count) {
+            if (e == searchKanaEditor && searchKanaEdit != null)
+              searchKanaEdit.onTextChanged(st, before, count);
             query = s.toString();
             clearSearch.setVisibility(s.length() == 0 ? View.INVISIBLE : View.VISIBLE);
             refresh.run();
           }
 
-          public void afterTextChanged(Editable x) {}
+          public void afterTextChanged(Editable x) {
+            if (e == searchKanaEditor && searchKanaEdit != null) searchKanaEdit.afterTextChanged();
+          }
         });
     refresh.run();
     if (returning != null && searchViewport != null) searchViewport.post(restorePosition);
@@ -12945,9 +13454,24 @@ public final class MainActivity extends Activity {
               13, muted), lp(-1, -2));
           break;
         case 1: appearanceSettings(); break;
-        case 2: languageSettings(); break;
+        case 2:
+          languageSettings();
+          gap(body, 12);
+          toggle(body, "検索キーボード（ベータ）", "けんさくキーボード（ベータ）",
+              "In-app Search keyboard (beta). Other text fields still use Android’s keyboard.",
+              SEARCH_KEYBOARD_PREF, false);
+          break;
         case 3: audioSettings(); break;
-        case 4: permissionsCard(); break;
+        case 4:
+          permissionsCard();
+          gap(body, 12);
+          settingsGroupTitle("ポケットカメラ", "", "Pocket camera");
+          toggle(body, "ポケットカメラ（ベータ）", "", "Enable the optional in-app retro camera.",
+              PocketCamera.ENABLED, false, this::render);
+          if (flag(PocketCamera.ENABLED, false))
+            body.addView(settingsButton("カメラを開く", "カメラをひらく", "Open Pocket Cam",
+                () -> startActivity(new Intent(this, PocketCamera.class))), lp(-1, -2));
+          break;
         case 5: playbackSettings(); break;
         case 6: backupSettings(); break;
       }
@@ -14165,8 +14689,79 @@ public final class MainActivity extends Activity {
     syncDisplayRefresh();
   }
 
+  private boolean ownsPlayerVolume() {
+    return active && screenInteractive && hasWindowFocus() && betaLayer != null
+        && betaLayer.isAttachedToWindow() && betaLayer.isShown() && !betaSheetInFlight()
+        && !LauncherDialog.isShowing(this);
+  }
+
+  private void hidePlayerVolume() {
+    if (playerVolumeMeter != null) playerVolumeMeter.hideNow();
+  }
+
+  private boolean adjustPlayerVolume(boolean raise) {
+    AudioManager manager = getSystemService(AudioManager.class);
+    if (manager == null || !ownsPlayerVolume()) return false;
+    try {
+      // Don't steal telephone, communication or fixed/remote playback keys.
+      if (manager.isVolumeFixed() || manager.getMode() != AudioManager.MODE_NORMAL) return false;
+      MediaController session = controller;
+      if (session != null) {
+        MediaController.PlaybackInfo route = session.getPlaybackInfo();
+        if (route != null && route.getPlaybackType() == MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE)
+          return false;
+      }
+      // The audio service still enforces route limits, DND and the safe-volume policy.
+      // No FLAG_SHOW_UI, ringer flags, app gain, extra SFX or haptics.
+      manager.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+          raise ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER, 0);
+    } catch (RuntimeException unavailable) {
+      return false;
+    }
+    try {
+      int stream = AudioManager.STREAM_MUSIC;
+      int level = PlayerVolumeKeys.percent(manager.getStreamMinVolume(stream),
+          manager.getStreamMaxVolume(stream), manager.getStreamVolume(stream), manager.isStreamMute(stream));
+      if (playerVolumeMeter == null) {
+        playerVolumeMeter = new PlayerVolumeMeter(this, lightNavigation, well, fg, muted, edge, pixelStyle());
+        FrameLayout.LayoutParams bounds = new FrameLayout.LayoutParams(dp(136), dp(36), Gravity.TOP | Gravity.END);
+        bounds.topMargin = dp(8);
+        bounds.setMarginEnd(dp(10));
+        betaLayer.addView(playerVolumeMeter, bounds);
+      }
+      playerVolumeMeter.showLevel(level);
+    } catch (RuntimeException unavailable) {
+      // Adjustment was already issued; don't fall through to a second Android volume step.
+      hidePlayerVolume();
+    }
+    return true;
+  }
+
+  private boolean dispatchPlayerVolume(KeyEvent event) {
+    int code = event.getKeyCode();
+    if (code != KeyEvent.KEYCODE_VOLUME_UP && code != KeyEvent.KEYCODE_VOLUME_DOWN) return false;
+    boolean raise = code == KeyEvent.KEYCODE_VOLUME_UP;
+    PlayerVolumeKeys.Press press = playerVolumeKeys.direction(raise);
+    int device = event.getDeviceId();
+    long time = event.getDownTime();
+    if (event.getAction() == KeyEvent.ACTION_UP) return press.finish(device, time);
+    if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
+    if (event.getRepeatCount() == 0) {
+      boolean handled = adjustPlayerVolume(raise);
+      if (handled && playerVolumeOwner == null) playerVolumeOwner = new Object();
+      press.start(device, time, handled ? playerVolumeOwner : null);
+      return handled;
+    }
+    Object owner = press.owner(device, time);
+    if (owner == null) return false; // An OS-owned press remains OS-owned.
+    if (owner == playerVolumeOwner) adjustPlayerVolume(raise);
+    // Don't send an orphan repeat or up to Android if the player just closed.
+    return true;
+  }
+
   @Override
   public boolean dispatchKeyEvent(KeyEvent event) {
+    if (dispatchPlayerVolume(event)) return true;
     if (event.getAction() == KeyEvent.ACTION_DOWN) noteInteractiveInput();
     return super.dispatchKeyEvent(event);
   }
@@ -14466,7 +15061,8 @@ public final class MainActivity extends Activity {
   }
 
   private void prepareSearchDismiss(MotionEvent e) {
-    if (!page.equals("search") || expanding || scroll == null || root == null || body == null)
+    if (!page.equals("search") || expanding || scroll == null || root == null || body == null
+        || betaTouchInside(searchKanaPanel, e.getRawX(), e.getRawY(), Integer.MAX_VALUE))
       return;
     android.view.accessibility.AccessibilityManager manager =
         getSystemService(android.view.accessibility.AccessibilityManager.class);

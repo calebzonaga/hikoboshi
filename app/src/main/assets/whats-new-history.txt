@@ -1,0 +1,32 @@
+@95	0.2.93
+• The Station departures heading now includes both platform and departures. Kana mode reads it in kana, and Examine explains the full heading.
+
+@94	0.2.92
+• Preview vocabulary with 90% or higher average mastery from Renshuu and mark it as known in Hikoboshi. Review the count and example words before importing. This is optional and does not change your Renshuu account.
+
+@93	0.2.91
+• Widened the Edit Apps button in portrait and landscape to give the Edit and Done labels more room. Its height and color are unchanged.
+
+@92	0.2.90
+• Hikoboshi Station now uses its visible Japanese title for the screen-reader heading and pane name. The English name and Examine remain available.
+
+@91	0.2.89
+• Returning to Words reuses the kana groups for unchanged saved words. Review and Newest keep their own ordering.
+
+@90	0.2.88
+• The Words practice heading now uses the displayed Japanese title in its screen-reader label, while keeping the English guide and Examine.
+
+@89	0.2.87
+• Returning to Words reuses your saved-word list when it has not changed, instead of decoding it again. New saves, imports, and stars still update normally.
+
+@88	0.2.86
+• The first-use Search hint waits while the screen is off and gets another chance to appear after you return to Home.
+
+@87	0.2.85
+• Train Station screen-reader labels now follow the chosen Japanese reading mode and include furigana only when it is shown.
+
+@86	0.2.84
+• A swipe started before Home refreshes no longer opens Search on the replacement screen. Fresh swipes still work as before.
+
+@85	0.2.83
+• Reader skips pending chapter loads when you leave the book or choose a different chapter. The chapter you choose still loads normally.

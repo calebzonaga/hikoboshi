@@ -108,3 +108,49 @@ java -cp "$OUT" dev.kotoba.launcher.BackupPreviewGateTest
 javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
   app/src/main/java/dev/kotoba/launcher/VerifiedUpdateTicket.java tests/VerifiedUpdateTicketTest.java
 java -cp "$OUT" dev.kotoba.launcher.VerifiedUpdateTicketTest
+
+javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
+  app/src/main/java/dev/kotoba/launcher/{KanaFlick,KanaFlickMotion}.java tests/KanaFlickMotionTest.java
+java -cp "$OUT" dev.kotoba.launcher.KanaFlickMotionTest
+javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
+  app/src/main/java/dev/kotoba/launcher/{KanaConversion,EnglishT9}.java \
+  tests/{KanaConversionTest,KanaFlickTest}.java \
+  app/src/test/java/dev/kotoba/launcher/EnglishT9Test.java
+for suite in KanaConversionTest KanaFlickTest EnglishT9Test; do
+  java -cp "$OUT" "dev.kotoba.launcher.$suite"
+done
+
+javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
+  app/src/main/java/dev/kotoba/launcher/LauncherKeyEdit.java tests/LauncherKeyEditTest.java
+java -cp "$OUT" dev.kotoba.launcher.LauncherKeyEditTest
+
+javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
+  app/src/main/java/dev/kotoba/launcher/KanaComposition.java tests/KanaCompositionTest.java
+java -cp "$OUT" dev.kotoba.launcher.KanaCompositionTest
+
+javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
+  app/src/main/java/dev/kotoba/launcher/LocalKeyEditObserver.java \
+  tests/{KanaLocalEditTest,LocalKeyEditObserverTest}.java
+for suite in KanaLocalEditTest LocalKeyEditObserverTest; do
+  java -cp "$OUT" "dev.kotoba.launcher.$suite"
+done
+
+javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
+  app/src/main/java/dev/kotoba/launcher/EnglishKeySequence.java tests/EnglishKeySequenceTest.java
+java -cp "$OUT" dev.kotoba.launcher.EnglishKeySequenceTest
+
+javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
+  app/src/test/java/dev/kotoba/launcher/ReleaseNotesHistoryTest.java \
+  tests/EnglishT9CorpusTest.java
+java -cp "$OUT" dev.kotoba.launcher.ReleaseNotesHistoryTest
+java -cp "$OUT" dev.kotoba.launcher.EnglishT9CorpusTest app/src/main/assets/english-t9.txt
+
+javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
+  app/src/main/java/dev/kotoba/launcher/PlayerVolumeKeys.java tests/PlayerVolumeKeysTest.java
+java -cp "$OUT" dev.kotoba.launcher.PlayerVolumeKeysTest
+
+python3 tests/verify-pocket-camera-manifest.py
+
+javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
+  app/src/main/java/dev/kotoba/launcher/PocketPhotoJpeg.java tests/PocketPhotoJpegTest.java
+java -cp "$OUT" dev.kotoba.launcher.PocketPhotoJpegTest
