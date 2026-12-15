@@ -154,3 +154,12 @@ python3 tests/verify-pocket-camera-manifest.py
 javac -encoding UTF-8 -cp "$OUT" -d "$OUT" \
   app/src/main/java/dev/kotoba/launcher/PocketPhotoJpeg.java tests/PocketPhotoJpegTest.java
 java -cp "$OUT" dev.kotoba.launcher.PocketPhotoJpegTest
+javac -encoding UTF-8 -d "$OUT" \
+  app/src/main/java/dev/kotoba/launcher/Mp3Playlists.java \
+  app/src/test/java/dev/kotoba/launcher/Mp3PlaylistsTest.java
+java -cp "$OUT" dev.kotoba.launcher.Mp3PlaylistsTest
+echo "MP3 playlists: stable IDs, edit/reload order, removal fallback and limits passed."
+javac -encoding UTF-8 -d "$OUT" \
+  app/src/main/java/dev/kotoba/launcher/BetaScanConsent.java tests/BetaScanConsentTest.java
+java -cp "$OUT" dev.kotoba.launcher.BetaScanConsentTest
+echo "MP3 device scan: one explicit consent owner; stale, denied and revoked results fenced."

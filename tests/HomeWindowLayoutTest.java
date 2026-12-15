@@ -15,6 +15,20 @@ public final class HomeWindowLayoutTest {
     check(!HomeWindowLayout.phoneLandscape(true, false, 310, 520, 310), "narrow split stays on existing layout");
     check(!HomeWindowLayout.phoneLandscape(true, true, 360, 640, 360), "wide split stays on existing layout");
     check(!HomeWindowLayout.phoneLandscape(true, false, 600, 800, 410), "short tablet window keeps the spread");
+    check(HomeWindowLayout.compactLandscapeHome(true, false, 320, 520, 296),
+        "observed compact landscape with fitted navigation insets");
+    check(HomeWindowLayout.compactLandscapeHome(true, false, 390, 559, 400),
+        "last width before ordinary landscape console");
+    check(!HomeWindowLayout.compactLandscapeHome(true, false, 320, 560, 296),
+        "ordinary landscape console is unchanged");
+    check(!HomeWindowLayout.compactLandscapeHome(false, false, 320, 520, 296),
+        "portrait uses existing layout");
+    check(!HomeWindowLayout.compactLandscapeHome(true, true, 320, 520, 296),
+        "multitasking layout is unchanged");
+    check(!HomeWindowLayout.compactLandscapeHome(true, false, 600, 520, 296),
+        "tablet geometry is unchanged");
+    check(!HomeWindowLayout.compactLandscapeHome(true, false, 320, 479, 296),
+        "extremely narrow layout is out of this fix's scope");
     check(!HomeWindowLayout.landscapeThumbRail(327), "narrow safe pane retains bottom utilities");
     check(HomeWindowLayout.landscapeThumbRail(328), "wide safe pane reserves usable favorites and rail");
     check(HomeWindowLayout.cutoutOverlap(96, 0, 780) == 96, "full window preserves either notch side");

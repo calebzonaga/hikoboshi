@@ -6,6 +6,18 @@ import java.util.List;
 
 public final class WorldClockMapTest {
   public static void main(String[] args) {
+    for (int height = 211; height <= 600; height++) {
+      boolean compact = WorldClockMap.compactPortraitCaption(height, 162, 34, 49, 42);
+      int chrome = 162 + (compact ? 0 : 34);
+      int map = WorldClockMap.portraitMapHeight(height, chrome, 49, 142);
+      check(height - chrome - map >= 49, "A 48dp city row and its divider stay in budget");
+      check(map >= 0 && map <= 142, "Map stays inside its bounds");
+      if (height >= 260) check(map >= 42, "An interactive map is retained in compact portrait");
+    }
+    check(WorldClockMap.compactPortraitCaption(260, 162, 34, 49, 42), "Compact caption at 260");
+    check(!WorldClockMap.compactPortraitCaption(320, 162, 34, 49, 42), "Expanded caption at 320");
+    check(WorldClockMap.portraitMapHeight(122, 162, 49, 142) == 0, "Avoid negative map height on extreme windows");
+
     for (HomeWeather.City city : HomeWeather.City.values()) {
       double x = WorldClockMap.pinX(city), y = WorldClockMap.pinY(city);
       check(x > 0 && x < WorldClockMap.WIDTH && y > 0 && y < WorldClockMap.HEIGHT,

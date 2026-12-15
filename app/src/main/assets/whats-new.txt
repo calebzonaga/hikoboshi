@@ -1,6 +1,4 @@
-0.2.94
-• Try the optional Search keyboard with offline English T9, Japanese flick typing, and kana conversion. Android’s keyboard is still the default.
-• Try Pocket Cam (Beta) from Settings → Permissions and integrations. Preview and save photos with Pocket 16, B&W, or Clean. Photos keep only the capture date and time; Android’s Camera app is unchanged.
-• The optional landscape app drawer uses slim, upright app signs that move sideways. Edit Apps now stands on its own without the extra outline.
-• App launches use a quick reveal where Android supports it. Press the phone’s volume buttons while the MP3 player is open to see its media volume meter.
-• What’s New includes recent updates you skipped. Automatic prompts wait until the screen wakes.
+0.2.95
+• Open World Clock by holding the time-zone switch on Home. Preview cities on the map or in the list, compare Home and Tokyo time, and apply when you’re ready. Your preview stays open when you rotate the screen.
+• In the beta MP3 player, add individual files, import a folder and its subfolders, or scan for MP3s indexed by Android. Device scanning runs only when you ask and requires audio access; file and folder imports still work without it.
+• Browse Artists, Albums, or All Songs with the click wheel, and create your own playlists. Album art and playback stay visible while you browse.

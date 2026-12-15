@@ -8,6 +8,7 @@ import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.graphics.Color;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Rect;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
@@ -73,15 +74,34 @@ public final class MainActivity extends Activity {
   private static final android.view.animation.Interpolator SEARCH_DROP =
       new android.view.animation.PathInterpolator(.18f, .75f, .30f, 1f);
   private static final String PLAYER_BETA = "now_playing_beta";
-  private static final int REQUEST_BETA_MP3 = 21, MAX_BETA_TRACKS = 32;
+  private static final int REQUEST_BETA_MP3 = 21, REQUEST_BETA_FOLDER = 212, REQUEST_BETA_SCAN = 213;
+  private static final int MAX_BETA_TRACKS = BetaAudioStore.MAX_TRACKS;
+  private BetaAudioStore betaAudioStore;
+  private Mp3Playlists betaPlaylists;
+  private List<Integer> betaPlaybackOrder;
+  private String betaPlaybackPlaylist, betaSelectedPlaylist;
+  private List<BetaPlayerView.LibraryTrack> betaLibraryProjection = Collections.emptyList();
+  private int betaLibraryProjectionRevision = -1;
+  private final java.util.concurrent.ThreadPoolExecutor betaArtworkIo =
+      IdleWorker.serial("Hikoboshi-mp3-thumbnails");
+  private boolean betaCatalogReady, betaPlaylistWrite;
+  private int betaLibraryViewRevision = -1;
+  private final java.util.HashMap<Integer, CancellationSignal> betaArtPending = new java.util.HashMap<>();
   private static final class BetaTrack {
     final Uri uri;
-    final String name;
-    BetaTrack(Uri uri, String name) { this.uri = uri; this.name = name; }
+    final String name, artist, album;
+    final BetaPlayerView.LibraryTrack view;
+    BetaTrack(Uri uri, String name) { this(uri, name, "", ""); }
+    BetaTrack(Uri uri, String name, String artist, String album) {
+      this.uri = uri; this.name = name; this.artist = artist; this.album = album;
+      view = new BetaPlayerView.LibraryTrack(name, artist, album, null);
+    }
   }
   private final ArrayList<BetaTrack> betaTracks = new ArrayList<>();
   private final java.util.concurrent.ThreadPoolExecutor betaPickerIo = IdleWorker.serial("Hikoboshi-mp3-picker");
   private CancellationSignal betaPickerSignal;
+  private boolean betaDeviceScanRunning;
+  private final BetaScanConsent betaScanConsent = new BetaScanConsent();
   private java.util.concurrent.Future<?> betaPickerJob;
   private int betaSelected = -1, betaPlayingIndex = -1, betaPickerGeneration;
   private boolean betaQueueArmed, betaOpenWanted, betaClosing;
@@ -116,8 +136,8 @@ public final class MainActivity extends Activity {
       }
     }
     @Override public void onCompleted() {
-      if (active && betaEnabled() && betaPlayingIndex >= 0 && betaPlayingIndex + 1 < betaTracks.size())
-        playBetaTrack(betaPlayingIndex + 1);
+      int next = adjacentBetaTrack(1);
+      if (active && betaEnabled() && next >= 0) playBetaTrack(next);
     }
   };
   private static final String LAST_MEDIA_PACKAGE = "last_observed_media_package";
@@ -132,6 +152,7 @@ public final class MainActivity extends Activity {
   private View dailyTrainCard;
   private LauncherDialog trainStationDialog;
   private ScrollView trainStationDepartures;
+  private boolean stationRestorePending;
   private Lexicon.Word dailyWord;
   private DailyWordRotation dailyRotation;
   private long dailyWordDay = Long.MIN_VALUE;
@@ -182,6 +203,7 @@ public final class MainActivity extends Activity {
         scheduleAppUpdateCheck();
       } else handler.removeCallbacks(updateOnOpen);
       if (!next) {
+        invalidateBetaDeviceScan();
         fastUntil = 0;
         hidePlayerVolume();
         if (searchKanaEditor != null) hideSearchKana();
@@ -580,6 +602,28 @@ public final class MainActivity extends Activity {
     // Paint Home before reading other APKs, making audio tracks, or talking to optional services.
     render();
     rememberRenderedConfiguration();
+    if (b != null) restoreStationAfterRecreation(b.getInt("stationScroll", -1));
+  }
+
+  private void restoreStationAfterRecreation(int offset) {
+    if (offset < 0 || degraded || !page.equals("home") || editing || root == null) return;
+    stationRestorePending = true;
+    View decor = getWindow().getDecorView();
+    ViewTreeObserver observer = decor.getViewTreeObserver();
+    observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+      @Override public boolean onPreDraw() {
+        (observer.isAlive() ? observer : decor.getViewTreeObserver())
+            .removeOnPreDrawListener(this);
+        if (!stationRestorePending) return true;
+        stationRestorePending = false;
+        if (!isFinishing() && !isDestroyed() && page.equals("home") && !editing && !expanding
+            && dailyTrainCard != null && dailyTrain != null && dailyTrainCard.isAttachedToWindow()
+            && !LauncherDialog.isShowing(MainActivity.this)) {
+          showTrainStation(dailyTrainCard, dailyTrain, offset);
+        }
+        return true;
+      }
+    });
   }
 
   private void optionalStartup(String area, Runnable action) {
@@ -697,6 +741,8 @@ public final class MainActivity extends Activity {
     restoreVerifiedUpdate();
     scheduleAppUpdateCheck();
     maybeShowBackupPreview();
+    if (screenInteractive) maybeStartBetaDeviceScan();
+    else invalidateBetaDeviceScan();
   }
 
   @Override
@@ -704,6 +750,8 @@ public final class MainActivity extends Activity {
     hidePlayerVolume();
     weatherForeground = false;
     active = false;
+    // The permission sheet can temporarily pause the Activity; never start work during it.
+    if (betaDeviceScanRunning) cancelBetaPicker();
     hideSearchKana();
     suspendPendingSearch();
     suspendSavedWordsFilter();
@@ -769,6 +817,9 @@ public final class MainActivity extends Activity {
 
   @Override
   protected void onStop() {
+    // A full departure can miss SCREEN_OFF while the receiver is unregistered.
+    // Don't let its pending permission result start a scan on a later visit.
+    invalidateBetaDeviceScan();
     if (savedWords != null) savedWords.retainIdentities(false);
     // Detached/hidden views should not keep originals (which can be many MiB) alive.
     releaseMediaArtwork();
@@ -791,8 +842,12 @@ public final class MainActivity extends Activity {
     ++memoFeedGeneration;
     betaOpenWanted = false;
     cancelBetaPicker();
-    betaPickerIo.shutdownNow();
+    if (!betaPickerIo.isShutdown()) betaPickerIo.execute(() -> {
+      if (betaAudioStore != null) betaAudioStore.close();
+    });
+    betaPickerIo.shutdown();
     removeBetaLayer();
+    betaArtworkIo.shutdownNow();
     discardWaveConsent();
     stopLiveWave();
     cancelPendingSearch();
@@ -825,6 +880,10 @@ public final class MainActivity extends Activity {
     out.putBoolean("editing", editing);
     out.putInt("settingsTopic", settingsTopic);
     out.putInt("settingsOverviewScroll", settingsOverviewScroll);
+    if (page.equals("home") && !editing && !expanding && trainStationDialog != null
+        && trainStationDialog.isTopPresented() && trainStationDepartures != null) {
+      out.putInt("stationScroll", trainStationDepartures.getScrollY());
+    }
     out.putBoolean("awaitingRestorePicker", awaitingRestorePicker);
     // The system redelivers an outstanding picker result, not an IO write already dispatched.
     if (backupBeforeRestoreSource != null) {
@@ -837,7 +896,13 @@ public final class MainActivity extends Activity {
   @Override
   protected void onNewIntent(Intent i) {
     super.onNewIntent(i);
-    if (i != null && Intent.ACTION_SEND.equals(i.getAction())) {
+    if (i == null) return;
+    String action = i.getAction();
+    // Explicit navigation takes precedence over the deferred recreation restore.
+    if (Intent.ACTION_MAIN.equals(action) || Intent.ACTION_SEND.equals(action)) {
+      stationRestorePending = false;
+    }
+    if (Intent.ACTION_SEND.equals(action)) {
       if (!degraded) {
         if (acceptSharedReaderInput(incomingReaderText(i))) {
           readerFromHome = false;
@@ -847,7 +912,7 @@ public final class MainActivity extends Activity {
       }
       return;
     }
-    if (!degraded && Intent.ACTION_MAIN.equals(i.getAction())) {
+    if (!degraded && Intent.ACTION_MAIN.equals(action)) {
       clearSharedReaderInput();
       readerFromHome = false;
       wordToolReturn = null;
@@ -924,6 +989,7 @@ public final class MainActivity extends Activity {
     int stationOffset = trainStationDialog != null && trainStationDialog.isPresented()
         && trainStationDepartures != null ? trainStationDepartures.getScrollY() : -1;
     String previousPage = page;
+    ClockRotation clockRotation = snapshotWorldClock == null ? null : snapshotWorldClock.get();
     RotationEditText previous = configurationEditor();
     // This state belongs to the live view rebuild only. Do not put the Reader draft or
     // shared text in the Bundle, preferences, logs, or any other persistent store.
@@ -950,6 +1016,23 @@ public final class MainActivity extends Activity {
     if (stationOffset >= 0 && dailyTrain != null && dailyTrainCard != null
         && !LauncherDialog.isShowing(this)) {
       showTrainStation(dailyTrainCard, dailyTrain, stationOffset);
+    }
+    if (clockRotation != null && previousPage.equals(page) && root != null
+        && !LauncherDialog.isShowing(this)) {
+      View replacementRoot = root;
+      ViewTreeObserver clockObserver = replacementRoot.getViewTreeObserver();
+      clockObserver.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+        @Override public boolean onPreDraw() {
+          (clockObserver.isAlive() ? clockObserver : replacementRoot.getViewTreeObserver())
+              .removeOnPreDrawListener(this);
+          if (root != replacementRoot || !previousPage.equals(page) || LauncherDialog.isShowing(MainActivity.this))
+            return true;
+          // Compact landscape may replace the bottom control with one on its thumb rail.
+          View opener = replacementRoot.findViewWithTag("worldClockOpener");
+          if (opener != null && opener.isAttachedToWindow()) showWorldClockPicker(opener, clockRotation);
+          return true;
+        }
+      });
     }
     if (draft == null || !previousPage.equals(page)) return;
     RotationEditText replacement = configurationEditor();
@@ -1192,6 +1275,12 @@ public final class MainActivity extends Activity {
   private boolean phoneLandscape(Configuration config) {
     return HomeWindowLayout.phoneLandscape(config.orientation == Configuration.ORIENTATION_LANDSCAPE,
         isInMultiWindowMode(), config.smallestScreenWidthDp, config.screenWidthDp, config.screenHeightDp);
+  }
+
+  private boolean compactLandscapeHome(Configuration config) {
+    return HomeWindowLayout.compactLandscapeHome(
+        config.orientation == Configuration.ORIENTATION_LANDSCAPE, isInMultiWindowMode(),
+        config.smallestScreenWidthDp, config.screenWidthDp, config.screenHeightDp);
   }
 
   private LinearLayout viewportColumn(int maxDp) {
@@ -1557,6 +1646,7 @@ public final class MainActivity extends Activity {
     super.onWindowFocusChanged(hasFocus);
     if (!hasFocus) hidePlayerVolume();
     if (hasFocus) {
+      maybeStartBetaDeviceScan();
       applySystemBars();
       scheduleReleaseNotes();
       maybeShowBackupPreview();
@@ -2254,7 +2344,8 @@ public final class MainActivity extends Activity {
     horizontalAppSelector = null;
     kanaAnchors.clear();
     Configuration windowConfig = getResources().getConfiguration();
-    boolean landscapeConsole = fixedHome && phoneLandscape(windowConfig);
+    boolean landscapeConsole = fixedHome
+        && (phoneLandscape(windowConfig) || compactLandscapeHome(windowConfig));
     boolean landscapeSearch = !expanding && page.equals("search")
         && windowConfig.orientation == Configuration.ORIENTATION_LANDSCAPE;
     boolean landscapeKotoba = showSavedWords
@@ -2526,8 +2617,9 @@ public final class MainActivity extends Activity {
 
   private void home() {
     Configuration config = getResources().getConfiguration();
-    if (phoneLandscape(config)) {
-      landscapeHome();
+    boolean compactConsole = compactLandscapeHome(config);
+    if (phoneLandscape(config) || compactConsole) {
+      landscapeHome(compactConsole);
       return;
     }
     int height = config.screenHeightDp;
@@ -2570,7 +2662,7 @@ public final class MainActivity extends Activity {
     addHomeUtilities(right);
   }
 
-  private void landscapeHome() {
+  private void landscapeHome(boolean compactConsole) {
     // Two console windows share the same vertical footprint: information and scenery on
     // the left, favorites and direct controls on the right. Keep playback across the bottom.
     LinearLayout spread = row();
@@ -2598,9 +2690,16 @@ public final class MainActivity extends Activity {
     gap(scene, 6);
     addDailyCard(scene, true, 1f);
 
+    // In the shortest phone windows the dock takes a substantial share of height.
+    // Place the entire original utility row at the start, before weighted favorites.
+    if (compactConsole) {
+      addHomeUtilities(controls);
+      gap(controls, 4);
+    }
     attachHomeFavorites(controls, true, true);
     gap(controls, 4);
     addQuickActions(controls, true, 48);
+    if (compactConsole) return; // Keep the single visible utility row above the app tray.
     gap(controls, 8);
     View utilityGap = controls.getChildAt(controls.getChildCount() - 1);
     LinearLayout bottomUtilities = col();
@@ -2677,9 +2776,10 @@ public final class MainActivity extends Activity {
           put("tokyo", !flag("tokyo", false));
           render();
         });
+    zone.setTag("worldClockOpener");
     setExamine(zone, v -> {
       sound("open");
-      showWorldClockPicker(v);
+      showWorldClockPicker(v, null);
       return true;
     });
     zone.setAccessibilityDelegate(examineAction("世界時計 · World clock options"));
@@ -2700,87 +2800,285 @@ public final class MainActivity extends Activity {
     parent.addView(actions, lp(-1, rail ? -2 : 48));
   }
 
-  private void showWorldClockPicker(View opener) {
-    LinearLayout panel = col();
-    panel.setPadding(dp(6), dp(3), dp(6), dp(5));
+  private static final class ClockCityOrder {
+    static final List<HomeWeather.City> ALL;
+    static {
+      List<HomeWeather.City> sorted = new ArrayList<>(HomeWeather.City.homeChoices());
+      sorted.sort(java.util.Comparator.comparing(city -> city.english));
+      ALL = Collections.unmodifiableList(sorted);
+    }
+  }
+
+  private static final class ClockRotation {
+    final WorldClockMap.Selection selection;
+    final List<HomeWeather.City> rows;
+    final HomeWeather.City first, focusedCity;
+    final int offset, focusRole;
+
+    ClockRotation(WorldClockMap.Selection selection, List<HomeWeather.City> rows,
+        HomeWeather.City first, int offset, int focusRole, HomeWeather.City focusedCity) {
+      this.selection = selection;
+      this.rows = rows;
+      this.first = first;
+      this.offset = offset;
+      this.focusRole = focusRole;
+      this.focusedCity = focusedCity;
+    }
+  }
+
+  // Only transfers an open preview to this activity's replacement views, never to preferences.
+  private java.util.function.Supplier<ClockRotation> snapshotWorldClock;
+
+  private void showWorldClockPicker(View opener, ClockRotation restored) {
+    Configuration configuration = getResources().getConfiguration();
+    boolean wide = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE;
     String mode = get("mode", AppearanceMode.DEFAULT);
     ZoneId deviceZone = ZoneId.systemDefault();
     DateTimeFormatter previewDate = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.ENGLISH);
-
-    class Preview {
-      WorldClockMap.Selection selection =
-          new WorldClockMap.Selection(savedHomeCity(), flag("tokyo", false));
+    class Console extends LinearLayout {
+      final LinearLayout maps = col(), choices = col();
+      final TextView time = fitText("", 26, 16, 1, fg);
+      final TextView subtitle = fitText("", 13, 10, 1, muted);
+      final TextView weatherNote = fitText("", 12, 10, 1, muted);
+      final TextView zoneLabel = fitText("", 11, 9, 1, muted);
+      final TextView home, tokyo, listMode;
+      final ListView cities = new ListView(MainActivity.this);
+      final WorldClockPixelView map;
+      final LinearLayout.LayoutParams mapSize;
+      final ClockCities adapter = new ClockCities();
+      WorldClockMap.Selection selection = new WorldClockMap.Selection(savedHomeCity(), flag("tokyo", false));
       WorldClockMap.Selection shown;
-      TextView home, tokyo, clock, cityList;
-      WorldClockPixelView map;
+      List<HomeWeather.City> rows = ClockCityOrder.ALL;
+      boolean compactCaption;
+      String previewDescription = "";
+
+      Console() {
+        super(MainActivity.this);
+        setOrientation(wide ? HORIZONTAL : VERTICAL);
+        setTag("worldClockConsole");
+        setPadding(dp(2), dp(6), dp(2), dp(2));
+        home = miniButton("現地", "げんち", "現地 · Preview Home time",
+            () -> update(selection.source(false)));
+        tokyo = miniButton("東京", "とうきょう", "東京 · Preview Tokyo time",
+            () -> update(selection.source(true)));
+        LinearLayout sources = row();
+        sources.addView(home, new LinearLayout.LayoutParams(0, dp(48), 1));
+        gap(sources, 6);
+        sources.addView(tokyo, new LinearLayout.LayoutParams(0, dp(48), 1));
+        int ocean = oledBlack ? Color.BLACK : well;
+        map = new WorldClockPixelView(MainActivity.this, ocean, blend(ocean, muted, .52f),
+            blend(ocean, muted, .22f), readableSecondary(accent, ocean, well), fg,
+            pins -> performWithFeedback("select", () -> {
+              if (pins.size() == 1) {
+                HomeWeather.City pin = pins.get(0);
+                listMode(ClockCityOrder.ALL);
+                update(selection.pin(pin));
+                reveal(pin);
+              } else listMode(pins);
+            }));
+        map.setTag("worldClockMap");
+        mapSize = wide ? new LinearLayout.LayoutParams(-1, 0, 1) : lp(-1, 110);
+        maps.addView(map, mapSize);
+        LinearLayout display = col();
+        display.setPadding(dp(7), dp(2), dp(7), dp(2));
+        time.setPadding(0, 0, 0, 0);
+        time.setTextColor(readableSecondary(accent, bg, well));
+        time.setContentDescription("Preview local time");
+        display.addView(time, lp(-1, 33));
+        display.addView(subtitle, lp(-1, 21));
+        display.addView(zoneLabel, lp(-1, 16));
+        weatherNote.setVisibility(wide ? INVISIBLE : GONE);
+        display.addView(weatherNote, lp(-1, 18));
+        maps.addView(display, lp(-1, -2));
+        display.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        listMode = miniButton("全都市", "ぜんとし", "都市一覧 · All cities", () -> {
+          listMode(ClockCityOrder.ALL);
+          reveal(selection.previewHome);
+        });
+        listMode.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        listMode.setPadding(dp(6), 0, dp(6), 0);
+        listMode.setTag("worldClockListMode");
+        cities.setTag("worldClockCities");
+        cities.setDivider(new android.graphics.drawable.ColorDrawable((muted & 0xffffff) | 0x44000000));
+        cities.setDividerHeight(dp(1));
+        cities.setPadding(0, 0, 0, 0);
+        cities.setCacheColorHint(Color.TRANSPARENT);
+        cities.setItemsCanFocus(true);
+        cities.setAdapter(adapter);
+        if (wide) {
+          addView(maps, new LinearLayout.LayoutParams(0, -1, 1.16f));
+          LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(0, -1, 1);
+          right.setMarginStart(dp(12));
+          addView(choices, right);
+          choices.addView(sources, lp(-1, 48));
+          choices.addView(listMode, lp(-1, 48));
+          choices.addView(cities, new LinearLayout.LayoutParams(-1, 0, 1));
+        } else {
+          addView(sources, lp(-1, 48));
+          addView(maps, lp(-1, -2));
+          addView(listMode, lp(-1, 48));
+          addView(cities, new LinearLayout.LayoutParams(-1, 0, 1));
+        }
+        update(restored == null ? selection : restored.selection);
+        if (restored != null) {
+          listMode(restored.rows);
+          int anchor = rows.indexOf(restored.first);
+          if (anchor >= 0) cities.setSelectionFromTop(anchor, restored.offset);
+        }
+      }
+
+      ClockRotation forRotation() {
+        View first = cities.getChildAt(0);
+        View focused = findFocus();
+        int role = focused == home ? 1 : focused == tokyo ? 2 : focused == listMode ? 3 : 0;
+        HomeWeather.City focusedCity = focused != null && focused.getTag() instanceof HomeWeather.City
+            ? (HomeWeather.City) focused.getTag() : null;
+        return new ClockRotation(selection, rows,
+            first != null && first.getTag() instanceof HomeWeather.City
+                ? (HomeWeather.City) first.getTag() : null, first == null ? 0 : first.getTop(),
+            role, focusedCity);
+      }
+
+      @Override protected void onMeasure(int width, int height) {
+        boolean exact = MeasureSpec.getMode(height) == MeasureSpec.EXACTLY;
+        int budget = MeasureSpec.getSize(height);
+        if (wide) {
+          // In short landscape, spend decorative gaps before clipping a city target.
+          int top = dp(6), bottom = dp(2);
+          if (exact) {
+            int row = dp(48) + cities.getDividerHeight();
+            int spare = Math.max(0, budget - 2 * dp(48) - row);
+            bottom = Math.min(bottom, spare);
+            top = Math.min(top, spare - bottom);
+          }
+          if (getPaddingTop() != top || getPaddingBottom() != bottom) {
+            setPadding(getPaddingLeft(), top, getPaddingRight(), bottom);
+          }
+        } else if (exact) {
+          // Reserve one full city row after real round-to-pixel chrome and list divider.
+          int base = getPaddingTop() + getPaddingBottom() + 2 * dp(48)
+              + 2 * dp(2) + dp(33) + dp(21);
+          // Always reserve both auxiliary lines when shown so preview taps never resize the map.
+          int extra = dp(16) + dp(18);
+          int city = dp(48) + cities.getDividerHeight();
+          boolean compact = WorldClockMap.compactPortraitCaption(budget, base, extra, city, dp(42));
+          if (compact != compactCaption) {
+            compactCaption = compact;
+            applyClockCaption();
+          }
+          mapSize.height = WorldClockMap.portraitMapHeight(budget,
+              base + (compactCaption ? 0 : extra), city, dp(142));
+        }
+        super.onMeasure(width, height);
+      }
+
+      void listMode(List<HomeWeather.City> requested) {
+        if (rows.equals(requested)) return;
+        rows = requested;
+        boolean nearby = rows != ClockCityOrder.ALL;
+        listMode.setText(nearby ? "近くの都市 · Nearby   ›   All" : "全都市 · All cities");
+        listMode.setContentDescription(nearby
+            ? "近くの都市 · Nearby cities. Tap to show all cities." : "都市一覧 · All cities");
+        adapter.notifyDataSetChanged();
+        cities.setSelectionFromTop(0, 0);
+      }
+
+      void reveal(HomeWeather.City pin) {
+        int item = rows.indexOf(pin);
+        if (item >= 0 && (item < cities.getFirstVisiblePosition() || item > cities.getLastVisiblePosition()))
+          cities.setSelectionFromTop(item, 0);
+      }
 
       void update(WorldClockMap.Selection next) {
+        if (shown != null && next.previewHome == shown.previewHome && next.tokyo == shown.tokyo) return;
         selection = next;
         if (next.sourceButtonsChanged(shown)) {
-          updateWorldClockSource(home, "現地 · Home time", !selection.tokyo);
-          updateWorldClockSource(tokyo, "東京 · Tokyo time", selection.tokyo);
+          updateWorldClockSource(home, "現地 · Home", !next.tokyo);
+          updateWorldClockSource(tokyo, "東京 · Tokyo", next.tokyo);
         }
         shown = next;
-        HomeWeather.City pin = selection.shownPin(mode);
+        HomeWeather.City pin = next.shownPin(mode);
         map.select(pin);
-        ZoneId zone = selection.zone(mode, deviceZone);
-        ZonedDateTime time = ZonedDateTime.now(zone);
-        String source = pin == null ? "端末の時刻 · Device time" : pin.japanese + " · " + pin.english;
-        String details = source + "  " + HOME_CLOCK_TIME.format(time) + "\n"
-            + previewDate.format(time) + " · " + zone.getId();
-        if (!selection.tokyo && selection.previewHome != null
-            && selection.previewHome != selection.originalHome) {
-          details += "\nHome weather will also use " + selection.previewHome.english + ".";
+        ZoneId zone = next.zone(mode, deviceZone);
+        ZonedDateTime now = ZonedDateTime.now(zone);
+        String clock = HOME_CLOCK_TIME.format(now);
+        time.setText(clock);
+        String source = pin == null ? "端末 · Device" : pin.japanese + " · " + pin.english;
+        String date = previewDate.format(now);
+        previewDescription = source + " " + clock + ", " + date;
+        subtitle.setText(source + "  /  " + date);
+        zoneLabel.setText(zone.getId());
+        boolean weatherChanges = !next.tokyo && next.previewHome != null
+            && next.previewHome != next.originalHome;
+        weatherNote.setText(weatherChanges ? "Home weather will use " + next.previewHome.english : "");
+        applyClockCaption();
+        // Don't rebind, re-sort or jump the list on each tap. Update only changed visible rows.
+        for (int i = 0; i < cities.getChildCount(); i++) {
+          View child = cities.getChildAt(i);
+          if (child instanceof TextView && child.getTag() instanceof HomeWeather.City)
+            adapter.mark((TextView) child, (HomeWeather.City) child.getTag());
         }
-        if (!TextUtils.equals(clock.getText(), details)) clock.setText(details);
+      }
+
+      void applyClockCaption() {
+        boolean weatherChanges = weatherNote.length() != 0;
+        zoneLabel.setVisibility(compactCaption ? GONE : VISIBLE);
+        // Landscape gives the map the remaining height. Reserve this caption slot so
+        // a pending selection cannot move the pins or invalidate the static map layer.
+        weatherNote.setVisibility(compactCaption ? GONE
+            : weatherChanges ? VISIBLE : wide ? INVISIBLE : GONE);
+        time.setContentDescription(compactCaption ? previewDescription + ", " + zoneLabel.getText()
+            + (weatherChanges ? ". " + weatherNote.getText() : "") : previewDescription);
+      }
+
+      class ClockCities extends BaseAdapter {
+        @Override public int getCount() { return rows.size(); }
+        @Override public HomeWeather.City getItem(int i) { return rows.get(i); }
+        @Override public long getItemId(int i) { return getItem(i).ordinal(); }
+        @Override public boolean hasStableIds() { return true; }
+        @Override public View getView(int i, View old, ViewGroup parent) {
+          final TextView item;
+          if (old instanceof TextView) item = (TextView) old;
+          else {
+            item = fitText("", 16, 12, 1, fg);
+            item.setLayoutParams(new AbsListView.LayoutParams(-1, dp(48)));
+            item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            item.setPadding(dp(9), 0, dp(8), 0);
+            item.setFocusable(true);
+            item.setOnClickListener(v -> {
+              if (v.getTag() instanceof HomeWeather.City) performWithFeedback("select",
+                  () -> update(selection.pin((HomeWeather.City) v.getTag())));
+            });
+          }
+          HomeWeather.City city = getItem(i);
+          if (old == null || item.getTag() != city) {
+            item.setTag(city);
+            item.setText(city.japanese + " · " + city.english);
+            explainLabel(item, city.japanese, city.reading, city.english);
+            item.setActivated(false);
+            item.setBackground(controlSurface(utilityPlate(true)));
+            item.setContentDescription(city.japanese + " · " + city.english);
+          }
+          mark(item, city);
+          return item;
+        }
+        void mark(TextView item, HomeWeather.City city) {
+          boolean activeCity = selection.shownPin(mode) == city;
+          // ListView owns selected/focus state and can reset it on every layout.
+          if (item.isActivated() == activeCity) return;
+          item.setActivated(activeCity);
+          item.setBackground(controlSurface(activeCity ? selectedPlate() : utilityPlate(true)));
+          item.setContentDescription(city.japanese + " · " + city.english
+              + (activeCity ? " · 選択中 · Selected" : ""));
+        }
       }
     }
-    Preview preview = new Preview();
-    boolean stack = contentWidth() < 330 || getResources().getConfiguration().fontScale >= 1.25f;
-    LinearLayout sources = stack ? col() : row();
-    preview.home = button("現地", "げんち", "Preview your Home time source.",
-        () -> preview.update(preview.selection.source(false)));
-    preview.tokyo = button("東京", "とうきょう", "Preview Tokyo as your time source.",
-        () -> preview.update(preview.selection.source(true)));
-    sources.addView(preview.home, stack ? lp(-1, -2) : new LinearLayout.LayoutParams(0, -2, 1));
-    gap(sources, 6);
-    sources.addView(preview.tokyo, stack ? lp(-1, -2) : new LinearLayout.LayoutParams(0, -2, 1));
-    panel.addView(sources, lp(-1, -2));
-    gap(panel, 8);
-    panel.addView(text("Tap a pin or choose from the city list. Apply to save.", 13, fg),
-        lp(-1, -2));
-    gap(panel, 6);
-
-    int ocean = oledBlack ? Color.BLACK : well;
-    preview.map = new WorldClockPixelView(this, ocean, blend(ocean, muted, .52f),
-        blend(ocean, muted, .22f), readableSecondary(accent, ocean, well), fg,
-        cities -> performWithFeedback("select", () -> {
-          if (cities.size() == 1) preview.update(preview.selection.pin(cities.get(0)));
-          else showNearbyWorldClockCities(preview.cityList, cities,
-              city -> preview.update(preview.selection.pin(city)));
-        }));
-    panel.addView(preview.map, lp(-1, 144));
-    preview.clock = text("", 15, fg);
-    preview.clock.setPadding(dp(10), dp(7), dp(10), dp(7));
-    preview.clock.setBackground(utilityPlate(false));
-    preview.clock.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-    panel.addView(preview.clock, lp(-1, -2));
-    gap(panel, 8);
-    TextView list = button("都市一覧", "としいちらん", "Choose a city from the list.",
-        null);
-    preview.cityList = list;
-    list.setText("都市一覧 · Choose from city list");
-    list.setContentDescription("都市一覧 · Choose from city list");
-    list.setOnClickListener(v -> performWithFeedback("select",
-        () -> showHomeCityPicker(list, preview.selection.previewHome, false,
-            city -> preview.update(preview.selection.pin(city)))));
-    panel.addView(list, lp(-1, -2));
-    preview.update(preview.selection);
-
-    showConsole(dialogBuilder().returnFocusTo(opener).setView(panel)
+    Console console = new Console();
+    LauncherDialog.Builder clock = dialogBuilder().returnFocusTo(opener).setView(console)
+        .fitPane(wide ? 760 : 438, wide ? 430 : 620).inlineActions()
         .setNegativeButton("戻る · Cancel", null)
-        .setPositiveButton("適用 · Apply clock", (dialog, which) -> {
-          WorldClockMap.Selection selection = preview.selection;
+        .setPositiveButton("適用 · Apply", (dialog, which) -> {
+          WorldClockMap.Selection selection = console.selection;
           HomeWeather.City home = selection.homeToApply();
           boolean changeCity = home != savedHomeCity() && home != null;
           if (!changeCity && selection.tokyo == flag("tokyo", false)) return;
@@ -2788,20 +3086,34 @@ public final class MainActivity extends Activity {
           if (changeCity) prefsEdit.putString(HomeWeather.City.HOME_PREF, home.id);
           prefsEdit.apply();
           render();
-        }), "世界時計 · World clock");
-  }
-
-  private void showNearbyWorldClockCities(View opener, List<HomeWeather.City> cities,
-      java.util.function.Consumer<HomeWeather.City> preview) {
-    CharSequence[] names = new CharSequence[cities.size()];
-    for (int i = 0; i < cities.size(); i++) {
-      HomeWeather.City city = cities.get(i);
-      names[i] = city.japanese + " · " + city.english + "\n" + city.zone.getId();
+        });
+    LauncherDialog presented = clock.setTitle("世界時計 · World clock").create()
+        .show(dialogueTop(), well, edge, fg, accent, false);
+    if (!presented.isTopPresented()) return;
+    java.util.function.Supplier<ClockRotation> owner =
+        () -> presented.isTopPresented() ? console.forRotation() : null;
+    snapshotWorldClock = owner;
+    console.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+      @Override public void onViewAttachedToWindow(View view) {}
+      @Override public void onViewDetachedFromWindow(View view) {
+        if (snapshotWorldClock == owner) snapshotWorldClock = null;
+        view.removeOnAttachStateChangeListener(this);
+      }
+    });
+    if (restored != null && (restored.focusRole != 0 || restored.focusedCity != null)) {
+      ViewTreeObserver observer = console.getViewTreeObserver();
+      observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+        @Override public boolean onPreDraw() {
+          (observer.isAlive() ? observer : console.getViewTreeObserver()).removeOnPreDrawListener(this);
+          if (snapshotWorldClock != owner || !presented.isTopPresented()) return true;
+          View focus = restored.focusRole == 1 ? console.home : restored.focusRole == 2 ? console.tokyo
+              : restored.focusRole == 3 ? console.listMode
+              : console.cities.findViewWithTag(restored.focusedCity);
+          if (focus != null) focus.requestFocus();
+          return true;
+        }
+      });
     }
-    showWorldClockChoices(worldClockChoiceBuilder().returnFocusTo(opener)
-        .setMessage("These pins are close together. Choose a city to preview its clock.")
-        .setItems(names, (dialog, which) -> preview.accept(cities.get(which)))
-        .setNegativeButton("戻る · Cancel", null), "近くの都市 · Nearby cities");
   }
 
   private void updateWorldClockSource(TextView button, String label, boolean selected) {
@@ -2809,16 +3121,6 @@ public final class MainActivity extends Activity {
     button.setText(selected ? "✓ " + label : label);
     button.setContentDescription(selected ? label + " · 選択中 · Selected" : label);
     button.setBackground(controlSurface(selected ? selectedPlate() : utilityPlate(true)));
-  }
-
-  private LauncherDialog.Builder worldClockChoiceBuilder() {
-    // The outer World Clock stays open. Only its eventual dismissal needs catalog/notes work.
-    return dialogBuilder(null).allowNested();
-  }
-
-  private void showWorldClockChoices(LauncherDialog.Builder builder, String title) {
-    // A short selection sheet should be readable on the first frame, not fade in after a tap.
-    builder.setTitle(title).create().show(dialogueTop(), well, edge, fg, accent, false);
   }
 
   private void addHomeUtilityIcon(TextView button, int iconResource) {
@@ -4433,11 +4735,13 @@ public final class MainActivity extends Activity {
   private void showTrainStation(View opener, ShinkansenView train, int restoreScroll) {
     if (dailyTrain != train || !opener.isAttachedToWindow()) return;
     Configuration config = getResources().getConfiguration();
-    boolean wide = config.orientation == Configuration.ORIENTATION_LANDSCAPE
-        && config.screenWidthDp >= 460 && config.screenHeightDp >= 220;
+    boolean landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE;
+    boolean wide = landscape && config.screenWidthDp >= 460 && config.screenHeightDp >= 220;
+    boolean compact = landscape && !wide;
     TrainRoster.Choice current = TrainRoster.read(get(TrainRoster.PREF, ""));
     LinearLayout station = wide ? row() : col();
-    LinearLayout platformPane = col();
+    LinearLayout platformPane = compact ? row() : col();
+    if (compact) platformPane.setGravity(Gravity.CENTER_VERTICAL);
     station.setGravity(Gravity.TOP);
     station.addView(platformPane, wide
         ? new LinearLayout.LayoutParams(0, -1, 5f) : lp(-1, -2));
@@ -4452,16 +4756,17 @@ public final class MainActivity extends Activity {
     // A real sign above the tracks, then one continuous departure board (no button plates).
     LinearLayout sign = col();
     sign.setBackgroundColor(signFace);
-    sign.setPaddingRelative(dp(12), dp(5), dp(12), dp(6));
+    sign.setPaddingRelative(dp(12), dp(compact ? 3 : 5), dp(12), dp(compact ? 4 : 6));
     LinearLayout name = label("彦星駅", "ひこぼしえき", 17, signInk, boardSoft, "Hikoboshi Station");
     name.setAccessibilityHeading(true);
     name.setContentDescription(spokenTitle);
     explainLabel(name, "彦星駅", "ひこぼしえき", "Hikoboshi Station. Choose a train for the Home scenery card.");
     sign.addView(name, lp(-1, -2));
-    platformPane.addView(sign, lp(-1, -2));
+    platformPane.addView(sign, compact
+        ? new LinearLayout.LayoutParams(0, -2, 1f) : lp(-1, -2));
     TrainStationArt platformArt = new TrainStationArt(this, current.model, lightNavigation);
     platformPane.addView(platformArt, wide
-        ? new LinearLayout.LayoutParams(-1, 0, 1f) : lp(-1, 78));
+        ? new LinearLayout.LayoutParams(-1, 0, 1f) : compact ? lp(92, 38) : lp(-1, 78));
     if (wide) {
       gap(platformPane, 8);
       TextView close = button("閉じる", "とじる", "Close station", () -> {
@@ -4469,7 +4774,7 @@ public final class MainActivity extends Activity {
       });
       platformPane.addView(close, lp(-1, -2));
     }
-    gap(station, wide ? 12 : 8);
+    gap(station, wide ? 12 : compact ? 4 : 8);
 
     LinearLayout departures = col();
     departures.setBackgroundColor(boardFace);
@@ -4559,8 +4864,8 @@ public final class MainActivity extends Activity {
       entry.setAccessibilityDelegate(ENGLISH_MEANING_ACTION);
       board.addView(entry, lp(-1, -2));
     }
-    // The long departure board scrolls beneath the platform instead of carrying
-    // the preview out of view. The outer console still handles very short screens.
+    // Landscape uses one scroll surface. In compact landscape the preview and
+    // Close occupy fixed tiers; the departure viewport gets the remaining safe height.
     ScrollView departureViewport = new ScrollView(this) {
       @Override public boolean dispatchTouchEvent(MotionEvent event) {
         ViewParent parent = getParent();
@@ -4577,14 +4882,17 @@ public final class MainActivity extends Activity {
     departureViewport.addView(board, new ScrollView.LayoutParams(-1, -2));
     departureViewport.setVerticalScrollBarEnabled(true);
     int boardHeight = Math.max(72, Math.min(292, config.screenHeightDp - 202));
-    departures.addView(departureViewport, wide
+    departures.addView(departureViewport, landscape
         ? new LinearLayout.LayoutParams(-1, 0, 1f) : lp(-1, boardHeight));
-    station.addView(departures, wide
-        ? new LinearLayout.LayoutParams(0, -1, 6f) : lp(-1, -2));
-
+    station.addView(departures, wide ? new LinearLayout.LayoutParams(0, -1, 6f)
+        : compact ? new LinearLayout.LayoutParams(-1, 0, 1f) : lp(-1, -2));
     LauncherDialog.Builder builder = dialogBuilder().returnFocusTo(opener).setView(station);
     if (wide) builder.fitPane(796, 460);
-    else builder.pinActions().setNegativeButton("閉じる", null);
+    else {
+      // Fit only the compact landscape shell; keep the stock native Close action.
+      if (compact) builder.fitPane(430, 460);
+      builder.pinActions().setNegativeButton("閉じる", null);
+    }
     if (restoreScroll < 0) sound("open");
     LauncherDialog dialog = builder.create()
         .show(dialogueTop(), well, edge, fg, accent, restoreScroll < 0 && motion());
@@ -9015,8 +9323,8 @@ public final class MainActivity extends Activity {
     playButton.setContentDescription(
         playing ? "一時停止 · Pause"
             : controller == null ? "再生する項目なし · Nothing to play" : "再生 · Play");
-    boolean prev = local ? betaPlayingIndex > 0 : allows(PlaybackState.ACTION_SKIP_TO_PREVIOUS),
-        next = local ? betaPlayingIndex >= 0 && betaPlayingIndex + 1 < betaTracks.size()
+    boolean prev = local ? adjacentBetaTrack(-1) >= 0 : allows(PlaybackState.ACTION_SKIP_TO_PREVIOUS),
+        next = local ? adjacentBetaTrack(1) >= 0
             : allows(PlaybackState.ACTION_SKIP_TO_NEXT);
     updateTransportAvailability(prevButton, prev, false);
     updateTransportAvailability(nextButton, next, false);
@@ -9216,8 +9524,8 @@ public final class MainActivity extends Activity {
 
   private void command(int type) {
     if (isBetaLocal() && type != 1) {
-      int next = betaPlayingIndex + (type == 0 ? -1 : 1);
-      if (betaPlayingIndex >= 0 && next >= 0 && next < betaTracks.size()) playBetaTrack(next);
+      int next = adjacentBetaTrack(type == 0 ? -1 : 1);
+      if (next >= 0) playBetaTrack(next);
       return;
     }
     if (controller == null) return;
@@ -9649,6 +9957,12 @@ public final class MainActivity extends Activity {
       cancelBetaPicker();
       betaQueueArmed = false;
       betaTracks.clear();
+      betaCatalogReady = false;
+      betaPlaylists = null;
+      betaPlaybackOrder = null;
+      betaPlaybackPlaylist = betaSelectedPlaylist = null;
+      betaLibraryProjection = Collections.emptyList();
+      betaQueueRevision++;
       betaSelected = betaPlayingIndex = -1;
       BetaMp3PlaybackService.setListener(null);
       BetaMp3PlaybackService.stop(this);
@@ -9677,6 +9991,7 @@ public final class MainActivity extends Activity {
     betaUnderlayAccessibility = betaUnderlay.getImportantForAccessibility();
     betaUnderlay.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
     betaTracksViewRevision = -1;
+    betaLibraryViewRevision = -1;
     betaLayer = new FrameLayout(this);
     FrameLayout overlay = betaLayer;
     overlay.setClickable(true);
@@ -9695,12 +10010,17 @@ public final class MainActivity extends Activity {
           switch (action) {
             case PREVIOUS_TRACK: command(0); break;
             case PLAY_PAUSE:
-              if (betaQueueArmed && betaSelected >= 0) playBetaTrack(betaSelected);
-              else if (controller == null && betaSelected >= 0) playBetaTrack(betaSelected);
-              else command(1);
+              if ((betaQueueArmed || controller == null) && betaSelected >= 0) {
+                betaPlaybackPlaylist = betaSelectedPlaylist;
+                refreshBetaPlaybackOrder(betaSelected);
+                playBetaTrack(betaSelected);
+              } else command(1);
               break;
             case NEXT_TRACK: command(2); break;
             case PICK_MP3: pickBetaTracks(); break;
+            case SCAN_DEVICE: requestBetaAudioScan(); break;
+            case PICK_FOLDER: pickBetaFolder(); break;
+            case MANAGE_PLAYLISTS: showBetaPlaylistTools(); break;
             case USE_EXTERNAL:
               betaQueueArmed = false;
               betaPlayingIndex = -1;
@@ -9729,14 +10049,21 @@ public final class MainActivity extends Activity {
         definition(anchor, japanese, reading, meaning, null);
         return true;
       }
-      @Override public void onTrackSelected(int index) {
+      @Override public void onTrackSelected(int index, String playlist) {
         if (!active || !screenInteractive || betaClosing || index < 0 || index >= betaTracks.size()) return;
+        betaSelectedPlaylist = betaPlaybackPlaylist = playlist;
         betaSelected = index;
-        betaQueueArmed = true;
-        updateBetaTrack(seek == null ? 0 : seek.getProgress(), duration());
+        refreshBetaPlaybackOrder(index);
+        if (betaPlayingIndex == index && isBetaLocal()) {
+          betaQueueArmed = false;
+          updateBetaTrack(seek == null ? 0 : seek.getProgress(), duration());
+        } else playBetaTrack(index);
         sound("select");
       }
+      @Override public void onLibraryArtworkNeeded(int index) { requestBetaArtwork(index); }
     });
+    betaPlayerView.setExtendedImport(true);
+    if (!betaCatalogReady && betaPickerSignal == null) loadBetaLibrary(null, false);
     betaPlayerView.setPixelStyle(pixelStyle());
     betaPlayerView.setPalette(bg, well, fg, muted, accent);
     betaPlayerView.setTypeface(uiTypeface);
@@ -9809,6 +10136,7 @@ public final class MainActivity extends Activity {
 
   private void closeBetaPlayer(boolean animate) {
     betaOpenWanted = false;
+    invalidateBetaDeviceScan();
     if (betaLayer == null || betaClosing) return;
     betaClosing = true;
     hidePlayerVolume();
@@ -9823,6 +10151,8 @@ public final class MainActivity extends Activity {
   }
 
   private void removeBetaLayer() {
+    invalidateBetaDeviceScan();
+    cancelBetaArtwork();
     boolean hadPlayerLayer = betaLayer != null;
     betaEntering = false;
     android.animation.ValueAnimator animator = betaTransition;
@@ -9901,15 +10231,356 @@ public final class MainActivity extends Activity {
     updateBetaWaveform();
     updatePlayerCover(originalMediaCover());
     if (betaTracksViewRevision != betaQueueRevision || betaTracksViewIndex != current) {
-      ArrayList<String> names = new ArrayList<>();
-      for (BetaTrack entry : betaTracks) names.add(entry.name);
-      betaPlayerView.setLocalTracks(names, current);
+      if (betaLibraryProjectionRevision != betaQueueRevision) {
+        cancelBetaArtwork();
+        ArrayList<BetaPlayerView.LibraryTrack> songs = new ArrayList<>(betaTracks.size());
+        for (BetaTrack entry : betaTracks) songs.add(entry.view);
+        betaLibraryProjection = Collections.unmodifiableList(songs);
+        betaLibraryProjectionRevision = betaQueueRevision;
+      }
+      betaPlayerView.setLibraryTracks(betaLibraryProjection, current);
       betaTracksViewRevision = betaQueueRevision;
       betaTracksViewIndex = current;
+    }
+    if (betaLibraryViewRevision != betaQueueRevision) {
+      projectBetaPlaylists();
+      betaLibraryViewRevision = betaQueueRevision;
     }
   }
 
   private int betaQueueRevision, betaTracksViewRevision = -1, betaTracksViewIndex = -2;
+
+  private void cancelBetaArtwork() {
+    for (CancellationSignal stop : betaArtPending.values()) {
+      try { stop.cancel(); } catch (RuntimeException ignored) {}
+    }
+    betaArtPending.clear();
+  }
+
+  private void requestBetaArtwork(int index) {
+    BetaPlayerView owner = betaPlayerView;
+    if (owner == null || index < 0 || index >= betaTracks.size()
+        || betaArtworkIo.isShutdown() || betaArtPending.containsKey(index)) return;
+    if (betaArtPending.size() >= 12) {
+      owner.resetLibraryArtworkRequest(index);
+      return;
+    }
+    CancellationSignal stop = new CancellationSignal();
+    betaArtPending.put(index, stop);
+    Uri uri = betaTracks.get(index).uri;
+    int generation = betaQueueRevision;
+    betaArtworkIo.execute(() -> {
+      Bitmap art = null;
+      if (!stop.isCanceled()) {
+        try { art = getContentResolver().loadThumbnail(uri, new android.util.Size(64, 64), stop); }
+        catch (java.io.IOException | RuntimeException ignored) {}
+        if (art == null && !stop.isCanceled()) art = readBetaThumb(uri, stop);
+      }
+      final Bitmap bitmap = art;
+      handler.post(() -> {
+        if (betaArtPending.get(index) != stop) return;
+        betaArtPending.remove(index);
+        if (!stop.isCanceled() && betaPlayerView == owner && betaQueueRevision == generation)
+          owner.setLibraryArtwork(index, bitmap);
+      });
+    });
+  }
+
+  private Bitmap readBetaThumb(Uri uri, CancellationSignal stop) {
+    try (android.content.res.AssetFileDescriptor fd =
+             getContentResolver().openAssetFileDescriptor(uri, "r", stop)) {
+      if (fd == null || stop.isCanceled()) return null;
+      EmbeddedMp3Cover.Image art;
+      try (java.io.InputStream stream = fd.createInputStream()) {
+        art = EmbeddedMp3Cover.read(stream);
+      }
+      if (art == null || stop.isCanceled()) return null;
+      BitmapFactory.Options o = new BitmapFactory.Options();
+      o.inJustDecodeBounds = true;
+      BitmapFactory.decodeByteArray(art.data, art.offset, art.length, o);
+      int longest = Math.max(o.outWidth, o.outHeight);
+      if (o.outWidth <= 0 || o.outHeight <= 0 || longest > 16_384
+          || (long)o.outWidth * o.outHeight > 64_000_000L || stop.isCanceled()) return null;
+      o.inJustDecodeBounds = false;
+      o.inSampleSize = 1;
+      while (longest / o.inSampleSize > 96) o.inSampleSize <<= 1;
+      return BitmapFactory.decodeByteArray(art.data, art.offset, art.length, o);
+    } catch (java.io.IOException | RuntimeException unavailable) {
+      return null;
+    }
+  }
+
+  private void refreshBetaPlaybackOrder(int current) {
+    betaPlaybackOrder = null;
+    if (betaPlaybackPlaylist == null || betaPlaylists == null || current < 0 || current >= betaTracks.size())
+      return;
+    List<String> members = betaPlaylists.playbackMembers(
+        betaPlaybackPlaylist, betaTracks.get(current).uri.toString());
+    // If the current song or playlist was removed, keep its audio playing and detach transport
+    // to All Songs. Other edits retain the playlist, but never select a removed member.
+    if (members == null) {
+      if (betaPlaybackPlaylist.equals(betaSelectedPlaylist)) betaSelectedPlaylist = null;
+      betaPlaybackPlaylist = null;
+      return;
+    }
+    java.util.HashMap<String, Integer> indices = new java.util.HashMap<>();
+    for (int i = 0; i < betaTracks.size(); i++) indices.put(betaTracks.get(i).uri.toString(), i);
+    ArrayList<Integer> ordered = new ArrayList<>(members.size());
+    for (String member : members) {
+      Integer index = indices.get(member);
+      if (index != null) ordered.add(index);
+    }
+    betaPlaybackOrder = ordered;
+  }
+
+  private int adjacentBetaTrack(int step) {
+    if (betaPlayingIndex < 0) return -1;
+    int current = betaPlayingIndex;
+    if (betaPlaybackOrder != null) {
+      int from = betaPlaybackOrder.indexOf(current);
+      int next = from + step;
+      return from < 0 || next < 0 || next >= betaPlaybackOrder.size() ? -1 : betaPlaybackOrder.get(next);
+    }
+    int next = current + step;
+    return next >= 0 && next < betaTracks.size() ? next : -1;
+  }
+
+  private void projectBetaPlaylists() {
+    if (betaPlayerView == null) return;
+    ArrayList<BetaPlayerView.LibraryPlaylist> projected = new ArrayList<>();
+    if (betaPlaylists != null) {
+      java.util.HashMap<String, Integer> indices = new java.util.HashMap<>();
+      for (int i = 0; i < betaTracks.size(); i++) indices.put(betaTracks.get(i).uri.toString(), i);
+      for (Mp3Playlists.Entry entry : betaPlaylists.entries()) {
+        ArrayList<Integer> members = new ArrayList<>();
+        for (String uri : entry.members) {
+          Integer index = indices.get(uri);
+          if (index != null) members.add(index);
+        }
+        projected.add(new BetaPlayerView.LibraryPlaylist(entry.id, entry.title, members));
+      }
+    }
+    betaPlayerView.setLibraryPlaylists(projected, betaPlaylists != null);
+  }
+
+  private static String betaAudioPermission() {
+    return Build.VERSION.SDK_INT >= 33
+        ? "android.permission.READ_MEDIA_AUDIO" : android.Manifest.permission.READ_EXTERNAL_STORAGE;
+  }
+
+  private View betaDeviceScanOwner() {
+    return betaEnabled() && betaLayer != null && betaOpenWanted && !betaClosing
+        && !isFinishing() && !isDestroyed() && betaLayer.isAttachedToWindow() ? betaLayer : null;
+  }
+
+  private void requestBetaAudioScan() {
+    String permission = betaAudioPermission();
+    boolean allowed = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+    if (!betaScanConsent.begin(betaDeviceScanOwner(), allowed)) return;
+    if (allowed) maybeStartBetaDeviceScan();
+    else try {
+      requestPermissions(new String[] {permission}, REQUEST_BETA_SCAN);
+    } catch (RuntimeException unavailable) {
+      betaScanConsent.requestFailed();
+      toast("音楽を選べます · You can still import from a folder");
+    }
+  }
+
+  private void maybeStartBetaDeviceScan() {
+    if (!betaScanConsent.pending()) return;
+    boolean ready = active && screenInteractive && hasWindowFocus();
+    if (betaScanConsent.consume(betaDeviceScanOwner(), ready,
+        ready && checkSelfPermission(betaAudioPermission()) == PackageManager.PERMISSION_GRANTED))
+      loadBetaLibrary(null, true);
+  }
+
+  private void invalidateBetaDeviceScan() {
+    betaScanConsent.invalidate();
+    if (betaDeviceScanRunning) cancelBetaPicker();
+  }
+
+  private void pickBetaFolder() {
+    try {
+      Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+          .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+              | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
+          .putExtra(Intent.EXTRA_LOCAL_ONLY, true);
+      startActivityForResult(picker, REQUEST_BETA_FOLDER);
+    } catch (ActivityNotFoundException | SecurityException denied) {
+      toast("フォルダを開けません · Can't open the folder picker");
+    }
+  }
+
+  private BetaAudioStore betaAudioStore() {
+    if (betaAudioStore == null) betaAudioStore = new BetaAudioStore(getApplicationContext());
+    return betaAudioStore;
+  }
+
+  private Mp3PlaylistStore betaPlaylistStore() {
+    return new Mp3PlaylistStore(getSharedPreferences("mp3_library", MODE_PRIVATE));
+  }
+
+  private void loadBetaLibrary(Uri folder, boolean scanDevice) {
+    if (betaPickerIo.isShutdown()) return;
+    cancelBetaPicker();
+    betaDeviceScanRunning = scanDevice;
+    int generation = betaPickerGeneration;
+    CancellationSignal signal = new CancellationSignal();
+    betaPickerSignal = signal;
+    boolean importing = scanDevice || folder != null;
+    if (importing) toast("音楽を検索中 · Scanning music");
+    betaPickerJob = betaPickerIo.submit(() -> {
+      List<BetaAudioScan.Track> all;
+      Mp3Playlists playlists = null;
+      int imported = 0;
+      try {
+        BetaAudioStore store = betaAudioStore();
+        if (importing) {
+          ArrayList<BetaAudioScan.Track> found = new ArrayList<>();
+          java.util.function.Consumer<List<BetaAudioScan.Track>> collect = batch -> {
+            if (found.size() + batch.size() > MAX_BETA_TRACKS)
+              throw new IllegalStateException("Catalog limit reached");
+            found.addAll(batch);
+          };
+          if (scanDevice) BetaAudioScan.mediaStore(getContentResolver(), signal, collect);
+          else {
+            getContentResolver().takePersistableUriPermission(folder, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            BetaAudioScan.pickedTree(getContentResolver(), folder, signal, collect);
+          }
+          store.addAll(found, signal);
+          imported = found.size();
+        }
+        all = store.tracks(signal);
+        try { playlists = betaPlaylistStore().load(); }
+        catch (IllegalStateException corrupt) {
+          android.util.Log.w(LOG_TAG, "Saved playlists unavailable");
+        }
+      } catch (RuntimeException failure) {
+        if (!signal.isCanceled()) handler.post(() -> {
+          if (betaPickerGeneration != generation || isDestroyed()) return;
+          betaPickerSignal = null;
+          betaPickerJob = null;
+          betaDeviceScanRunning = false;
+          toast("音楽を読み込めません · Couldn't read music. Try choosing a folder.");
+        });
+        return;
+      }
+      final Mp3Playlists saved = playlists;
+      final int total = imported;
+      handler.post(() -> {
+        if (isDestroyed() || !betaEnabled() || signal.isCanceled() || betaPickerGeneration != generation) return;
+        betaPickerSignal = null;
+        betaPickerJob = null;
+        betaDeviceScanRunning = false;
+        betaCatalogReady = true;
+        betaPlaylists = saved;
+        mergeBetaTracks(all, false);
+        if (importing) toast(total == 0 ? "音楽が見つかりません · No audio found"
+            : "検索完了 · " + total + (total == 1 ? " audio file found" : " audio files found"));
+      });
+    });
+  }
+
+  private void mergeBetaTracks(List<BetaAudioScan.Track> tracks, boolean selectFirst) {
+    java.util.HashMap<Uri, Integer> positions = new java.util.HashMap<>();
+    for (int i = 0; i < betaTracks.size(); i++) positions.put(betaTracks.get(i).uri, i);
+    int first = -1;
+    for (BetaAudioScan.Track track : tracks) {
+      Integer index = positions.get(track.uri);
+      if (index == null && betaTracks.size() < MAX_BETA_TRACKS) {
+        index = betaTracks.size();
+        positions.put(track.uri, index);
+        betaTracks.add(new BetaTrack(track.uri, track.title, track.artist, track.album));
+      }
+      if (first < 0 && index != null) first = index;
+    }
+    if (selectFirst && first >= 0) {
+      betaSelected = first;
+      betaSelectedPlaylist = null;
+      betaQueueArmed = true;
+    }
+    betaQueueRevision++;
+    refreshBetaPlaybackOrder(betaPlayingIndex);
+    updateBetaTrack(seek == null ? 0 : seek.getProgress(), duration());
+  }
+
+  private void showBetaPlaylistTools() {
+    if (betaPlaylists == null || betaPlaylistWrite) return;
+    List<Mp3Playlists.Entry> saved = betaPlaylists.entries();
+    String[] options = new String[saved.size() + 1];
+    options[0] = "新規 · New playlist";
+    for (int i = 0; i < saved.size(); i++) options[i + 1] = saved.get(i).title;
+    showConsole(dialogBuilder().setItems(options, (dialog, index) -> {
+      if (index == 0) editBetaPlaylistTitle(null);
+      else showBetaPlaylistActions(saved.get(index - 1));
+    }).setNegativeButton("閉じる · Close", null), "プレイリスト · Playlists");
+  }
+
+  private void editBetaPlaylistTitle(Mp3Playlists.Entry item) {
+    EditText title = styleInput(new EditText(this), "プレイリスト名 · Playlist name");
+    title.setSingleLine(true);
+    if (item != null) title.setText(item.title);
+    showConsole(dialogBuilder().setView(title).setNegativeButton("戻る · Cancel", null)
+        .validatePositiveButton(() -> {
+          if (title.getText().toString().trim().isEmpty()) {
+            title.setError("Enter a playlist name");
+            return false;
+          }
+          return true;
+        })
+        .setPositiveButton("保存 · Save", (dialog, which) -> {
+          String name = title.getText().toString();
+          writeBetaPlaylist(model -> item == null
+              ? model.create("p" + java.util.UUID.randomUUID().toString().replace("-", ""), name)
+              : model.rename(item.id, name));
+        }), item == null ? "新規 · New playlist" : "名前を変更 · Rename");
+  }
+
+  private void showBetaPlaylistActions(Mp3Playlists.Entry item) {
+    int chosen = betaSelected >= 0 ? betaSelected : betaPlayingIndex;
+    BetaTrack track = chosen >= 0 && chosen < betaTracks.size() ? betaTracks.get(chosen) : null;
+    boolean hasTrack = track != null;
+    boolean already = hasTrack && item.members.contains(track.uri.toString());
+    String[] options = hasTrack
+        ? new String[] {already ? "Remove “" + track.name + "”" : "Add “" + track.name + "”",
+            "名前を変更 · Rename", "削除 · Delete playlist"}
+        : new String[] {"名前を変更 · Rename", "削除 · Delete playlist"};
+    showConsole(dialogBuilder().setItems(options, (dialog, index) -> {
+      if (hasTrack && index == 0) {
+        String uri = track.uri.toString();
+        writeBetaPlaylist(model -> already ? model.withoutTrack(item.id, uri) : model.withTrack(item.id, uri));
+      } else if (index == options.length - 2) editBetaPlaylistTitle(item);
+      else showConsole(dialogBuilder().setMessage("This only removes the list. Audio files are kept.")
+          .setNegativeButton("戻る · Cancel", null)
+          .setPositiveButton("削除 · Delete", (d, which) -> writeBetaPlaylist(model -> model.delete(item.id))),
+          item.title);
+    }).setNegativeButton("戻る · Cancel", null), item.title);
+  }
+
+  private void writeBetaPlaylist(java.util.function.UnaryOperator<Mp3Playlists> change) {
+    if (betaPlaylists == null || betaPlaylistWrite || betaPickerIo.isShutdown()) return;
+    betaPlaylistWrite = true;
+    betaPickerIo.execute(() -> {
+      Mp3Playlists saved = null;
+      try {
+        Mp3PlaylistStore store = betaPlaylistStore();
+        Mp3Playlists before = store.load();
+        Mp3Playlists next = change.apply(before);
+        if (next == before || store.save(next)) saved = next;
+      } catch (IllegalArgumentException | IllegalStateException invalid) {
+        android.util.Log.d(LOG_TAG, "Playlist change not saved");
+      }
+      final Mp3Playlists result = saved;
+      handler.post(() -> {
+        betaPlaylistWrite = false;
+        if (!betaEnabled() || isDestroyed()) return;
+        if (result == null) { toast("保存できません · Playlist wasn't saved"); return; }
+        betaPlaylists = result;
+        refreshBetaPlaybackOrder(betaPlayingIndex);
+        projectBetaPlaylists();
+      });
+    });
+  }
 
   private void pickBetaTracks() {
     try {
@@ -9923,6 +10594,7 @@ public final class MainActivity extends Activity {
   }
 
   private void cancelBetaPicker() {
+    betaDeviceScanRunning = false;
     betaPickerGeneration++;
     CancellationSignal prior = betaPickerSignal;
     betaPickerSignal = null;
@@ -9956,7 +10628,8 @@ public final class MainActivity extends Activity {
     CancellationSignal signal = new CancellationSignal();
     betaPickerSignal = signal;
     betaPickerJob = betaPickerIo.submit(() -> {
-      ArrayList<BetaTrack> found = new ArrayList<>();
+      ArrayList<BetaAudioScan.Track> found = new ArrayList<>();
+      ArrayList<BetaAudioScan.Track> durable = new ArrayList<>();
       ContentResolver resolver = getContentResolver();
       for (Uri uri : picked) {
         if (signal.isCanceled()) return;
@@ -9969,35 +10642,29 @@ public final class MainActivity extends Activity {
           title = title.replaceAll("[\\p{Cntrl}\\p{Cf}]", " ").trim();
           if (title.length() > 100) title = title.substring(0, 100);
           if (title.isEmpty()) title = "Local MP3";
-          found.add(new BetaTrack(uri, title));
+          BetaAudioScan.Track song = BetaAudioScan.documentMetadata(resolver, uri, title, signal);
+          found.add(song);
+          try {
+            resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            durable.add(song);
+          } catch (SecurityException cannotKeep) { /* Session-only provider. */ }
         } catch (RuntimeException inaccessible) {
           // Revoked or unavailable document. Don't try a path or a network fallback.
         }
       }
+      boolean persisted = false;
+      try { betaAudioStore().addAll(durable, signal); persisted = durable.size() == found.size(); }
+      catch (RuntimeException unavailable) { if (signal.isCanceled()) return; }
+      final boolean saved = persisted;
       handler.post(() -> {
-        if (isDestroyed() || generation != betaPickerGeneration || !betaEnabled()) return;
+        if (isDestroyed() || signal.isCanceled() || generation != betaPickerGeneration || !betaEnabled()) return;
         betaPickerSignal = null;
         betaPickerJob = null;
-        int first = -1;
-        for (BetaTrack track : found) {
-          int duplicate = -1;
-          for (int i = 0; i < betaTracks.size(); i++)
-            if (betaTracks.get(i).uri.equals(track.uri)) { duplicate = i; break; }
-          if (duplicate >= 0) {
-            if (first < 0) first = duplicate;
-          } else if (betaTracks.size() < MAX_BETA_TRACKS) {
-            if (first < 0) first = betaTracks.size();
-            betaTracks.add(track);
-          }
+        if (found.isEmpty()) toast("MP3 ファイルを追加できません · No MP3s added");
+        else {
+          mergeBetaTracks(found, true);
+          if (!saved) toast("Some files are available only this session");
         }
-        if (first < 0) {
-          toast("MP3 ファイルを追加できません · No MP3s added");
-          return;
-        }
-        betaSelected = first;
-        betaQueueArmed = true;
-        betaQueueRevision++;
-        updateBetaTrack(seek == null ? 0 : seek.getProgress(), duration());
       });
     });
   }
@@ -10196,7 +10863,7 @@ public final class MainActivity extends Activity {
         .inspectListItems((row, index) ->
             explainLabel(row, titles[index], readings[index], guides[index]))
         .setItems(choices, (dialog, index) -> {
-          if (index == 0) showHomeCityPicker(opener, savedHomeCity(), false, null,
+          if (index == 0) showHomeCityPicker(opener, savedHomeCity(), false,
               openerKeyboardFocus, () -> renderAfterSetupReplayChange(opener, openerViewportTop,
                   openerKeyboardFocus, openerSpokenFocus));
           else if (index == 1) showReplayReadingPreset(opener, openerViewportTop,
@@ -10306,54 +10973,35 @@ public final class MainActivity extends Activity {
   }
 
   private void showHomeCityPicker(View opener, boolean firstRun) {
-    showHomeCityPicker(opener, savedHomeCity(), firstRun, null);
+    showHomeCityPicker(opener, savedHomeCity(), firstRun, false, null);
   }
 
   private void showHomeCityPicker(View opener, HomeWeather.City selected, boolean firstRun,
-      java.util.function.Consumer<HomeWeather.City> preview) {
-    showHomeCityPicker(opener, selected, firstRun, preview, false, null);
-  }
-
-  private void showHomeCityPicker(View opener, HomeWeather.City selected, boolean firstRun,
-      java.util.function.Consumer<HomeWeather.City> preview, boolean replayKeyboardFocus,
-      Runnable replayRender) {
-    List<HomeWeather.City> cities = new ArrayList<>(HomeWeather.City.homeChoices());
-    cities.sort(java.util.Comparator.comparing(city -> city.english));
+      boolean replayKeyboardFocus, Runnable replayRender) {
+    List<HomeWeather.City> cities = ClockCityOrder.ALL;
     String[] names = new String[cities.size()];
     for (int i = 0; i < cities.size(); i++) {
       HomeWeather.City city = cities.get(i);
       names[i] = (city == selected ? "✓ " : "") + city.japanese + " · " + city.english;
     }
-    LauncherDialog.Builder dialog = (preview == null ? dialogBuilder()
-        : worldClockChoiceBuilder().recycleChoiceRows())
-        .setMessage(preview == null
-            ? "Choose the city for your Home clock and weather. Tokyo stays available for comparison. No GPS needed."
-            : "Choose a city to preview its local time. Apply the clock to save it.")
+    LauncherDialog.Builder dialog = dialogBuilder().recycleChoiceRows()
+        .setMessage("Choose the city for your Home clock and weather. Tokyo stays available for comparison. No GPS needed.")
         .inspectListItems((row, index) -> {
           HomeWeather.City city = cities.get(index);
           explainLabel(row, city.japanese, city.reading, city.english);
         })
         .setItems(names, (d, index) -> {
-          if (preview != null) {
-            preview.accept(cities.get(index));
-            return;
-          }
           HomeWeather.City city = cities.get(index);
-          // Only replay treats an already explicit selection as a no-op. An unset
-          // city is distinct from the default Atlanta display and still saves.
+          // An unset city is distinct from Atlanta and still saves.
           if (replayRender != null && city == savedHomeCity()) return;
           put(HomeWeather.City.HOME_PREF, city.id);
           if (replayRender == null) render();
           else replayRender.run();
           scheduleReleaseNotes();
         });
-    if (firstRun) dialog.recycleChoiceRows();
-    else dialog.returnFocusTo(opener).setNegativeButton("Cancel", null);
-    // The first replay sheet already closed before showing this picker, so the
-    // current keyboard focus may have moved away from its original Settings row.
+    if (!firstRun) dialog.returnFocusTo(opener).setNegativeButton("Cancel", null);
     if (replayKeyboardFocus) dialog.returnKeyboardFocusTo(opener);
-    if (preview == null) showConsole(dialog, "都市を選ぶ · Choose your city");
-    else showWorldClockChoices(dialog, "都市を選ぶ · Choose your city");
+    showConsole(dialog, "都市を選ぶ · Choose your city");
   }
 
   private void showFirstOpenSetup() {
@@ -11847,6 +12495,15 @@ public final class MainActivity extends Activity {
   @Override
   public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
     super.onRequestPermissionsResult(code, permissions, results);
+    if (code == REQUEST_BETA_SCAN) {
+      String permission = betaAudioPermission();
+      boolean granted = permissions.length == 1 && results.length == 1
+          && permission.equals(permissions[0]) && results[0] == PackageManager.PERMISSION_GRANTED;
+      if (betaScanConsent.permissionResult(betaDeviceScanOwner(), granted))
+        toast("音楽を選べます · You can still import from a folder");
+      maybeStartBetaDeviceScan();
+      return;
+    }
     if (code == REQUEST_WAVE_AUDIO) {
       if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) requestWaveProjection();
       else discardWaveConsent();
@@ -11870,6 +12527,11 @@ public final class MainActivity extends Activity {
   @Override
   protected void onActivityResult(int code, int result, Intent data) {
     super.onActivityResult(code, result, data);
+    if (code == REQUEST_BETA_FOLDER) {
+      if (result == RESULT_OK && data != null && data.getData() != null && betaEnabled())
+        loadBetaLibrary(data.getData(), false);
+      return;
+    }
     if (code == REQUEST_BETA_MP3) {
       if (result == RESULT_OK && data != null && betaEnabled()) receiveBetaTracks(data);
       return;

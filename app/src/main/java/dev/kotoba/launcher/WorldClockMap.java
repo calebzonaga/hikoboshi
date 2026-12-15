@@ -173,5 +173,15 @@ final class WorldClockMap {
     }
   }
 
+  // All values use the actual layout's rounded pixel sizes, including the list divider.
+  static boolean compactPortraitCaption(int content, int basicChrome, int extraCaption,
+      int city, int readableMap) {
+    return content < basicChrome + extraCaption + city + readableMap;
+  }
+
+  static int portraitMapHeight(int content, int chrome, int city, int maxMap) {
+    return Math.max(0, Math.min(maxMap, content - chrome - city));
+  }
+
   private WorldClockMap() {}
 }

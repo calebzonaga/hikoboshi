@@ -52,6 +52,8 @@ final class LauncherDialog implements DialogInterface {
       fittedHeightDp = heightDp;
       return this;
     }
+    boolean compactActions;
+    Builder inlineActions() { compactActions = true; return this; }
     Builder onUserDismiss(Runnable callback) { userDismiss = callback; return this; }
     /** For long notices: scroll the heading/body while keeping dismiss actions reachable. */
     Builder pinActions() { pinnedActions = true; return this; }
@@ -259,6 +261,11 @@ final class LauncherDialog implements DialogInterface {
       bindChoice(option, i);
       panel.addView(option, actionSize());
     }
+    LinearLayout footer = spec.compactActions ? new LinearLayout(activity) : actionParent;
+    if (spec.compactActions) {
+      footer.setOrientation(LinearLayout.HORIZONTAL);
+      actionParent.addView(footer, actionSize());
+    }
     int[] order = {BUTTON_NEGATIVE, BUTTON_NEUTRAL, BUTTON_POSITIVE};
     for (int id : order) {
       Action action = spec.actions.get(id);
@@ -272,7 +279,11 @@ final class LauncherDialog implements DialogInterface {
         if (action.click != null) action.click.onClick(this, id);
       });
       if (spec.actionInspector != null) spec.actionInspector.accept(option, action.name);
-      actionParent.addView(option, actionSize());
+      if (spec.compactActions) {
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -2, 1f);
+        if (footer.getChildCount() > 0) size.setMarginStart(dp(8));
+        footer.addView(option, size);
+      } else actionParent.addView(option, actionSize());
     }
     if (choiceList != null) {
       choiceList.addHeaderView(panel, null, false);

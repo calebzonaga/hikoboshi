@@ -21,6 +21,13 @@ final class HomeWindowLayout {
         && width > height && width >= 560 && height > 0 && height <= 430;
   }
 
+  /** Home-only safety band: keep controls out of the tall portrait stack. */
+  static boolean compactLandscapeHome(boolean rotated, boolean multiWindow, int smallestWidth,
+      int width, int height) {
+    return rotated && !multiWindow && smallestWidth < 600 && width > height
+        && width >= 480 && width < 560 && height > 0 && height <= 430;
+  }
+
   // Measured after system cutout/navigation padding. Leave 244dp for favorites
   // and their pager after the 76dp thumb rail and its 8dp separator.
   static boolean landscapeThumbRail(int actionPaneWidthDp) {

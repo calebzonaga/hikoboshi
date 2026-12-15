@@ -33,11 +33,14 @@ import java.util.List;
 
 /** A local console-style player face. Audio, file access and route ownership live with its host. */
 final class BetaPlayerView extends LinearLayout {
-  enum Action { PREVIOUS_TRACK, PLAY_PAUSE, NEXT_TRACK, PICK_MP3, USE_EXTERNAL, CLOSE }
+  enum Action { PREVIOUS_TRACK, PLAY_PAUSE, NEXT_TRACK, PICK_MP3, USE_EXTERNAL, CLOSE, SCAN_DEVICE, PICK_FOLDER, MANAGE_PLAYLISTS }
   enum Feedback { DETENT, OPEN, BACK }
   interface Listener {
     void onAction(Action action);
     default void onTrackSelected(int index) {}
+    /** A non-null playlist gives its explicit playback order; null uses the full library. */
+    default void onTrackSelected(int index, String playlist) { onTrackSelected(index); }
+    default void onLibraryArtworkNeeded(int trackIndex) {}
     default void onSeekBy(long deltaMs) {}
     default void onFeedback(Feedback feedback) {}
     default boolean onExamine(View anchor, String japanese, String reading, String meaning) { return false; }
@@ -59,6 +62,11 @@ final class BetaPlayerView extends LinearLayout {
   private final boolean wheelOnRight;
   private final ImageView cover;
   private final TextView albumGlyph;
+  private final LinearLayout menuPlayback;
+  private final ImageView menuCover;
+  private final TextView menuTrack, menuElapsed;
+  private final android.widget.ProgressBar menuProgress;
+  private String menuState = "Ⅱ";
   private Bitmap artwork;
   private boolean artworkPixelated;
   private ConsoleShellDrawable albumShell;
@@ -73,10 +81,84 @@ final class BetaPlayerView extends LinearLayout {
   private final WaveSeekBar progress;
   private final ListView choices;
   private final PlayerAdapter adapter;
-  private List<String> tracks = Collections.emptyList();
+  static final class LibraryTrack {
+    final String name, artist, album;
+    final Bitmap thumbnail;
+
+    LibraryTrack(String name, String artist, String album, Bitmap thumbnail) {
+      this.name = clean(name);
+      this.artist = clean(artist);
+      this.album = clean(album);
+      this.thumbnail = thumbnail;
+    }
+
+    private static String clean(String value) {
+      return value == null || value.trim().isEmpty() ? "" : AppNames.safeLabel(value);
+    }
+  }
+
+  static final class LibraryPlaylist {
+    final String id, title;
+    final List<Integer> trackIndices;
+
+    LibraryPlaylist(String id, String title, List<Integer> trackIndices) {
+      this.id = id;
+      this.title = LibraryTrack.clean(title);
+      this.trackIndices = trackIndices == null ? Collections.emptyList() : new ArrayList<>(trackIndices);
+    }
+  }
+
+  private enum LibraryPage { ROOT, ARTISTS, ALBUMS, SONGS, PLAYLISTS, PLAYLIST, IMPORT }
+  private static final int LIBRARY_BACK = -2, LIBRARY_PAGE = -1, LIBRARY_EMPTY = -3, LIBRARY_MANAGE = -4;
+  private static final int IMPORT_FILES = -5, IMPORT_FOLDER = -6, IMPORT_SCAN = -7;
+
+  private static final class LibraryState {
+    final LibraryPage page;
+    final String artist, album; // null means no filter; empty groups untagged tracks.
+    int focused;
+    String playlist;
+
+    LibraryState(LibraryPage page, String artist, String album) {
+      this.page = page;
+      this.artist = artist;
+      this.album = album;
+    }
+  }
+
+  private static final class LibraryRow {
+    final String title, detail;
+    final Bitmap thumbnail;
+    final int index, artworkIndex;
+    final LibraryState child;
+
+    LibraryRow(String title, String detail, Bitmap thumbnail, int index, LibraryState child) {
+      this(title, detail, thumbnail, index, child, index);
+    }
+
+    LibraryRow(String title, String detail, Bitmap thumbnail, int index, LibraryState child,
+        int artworkIndex) {
+      this.artworkIndex = artworkIndex;
+      this.title = title;
+      this.detail = detail;
+      this.thumbnail = thumbnail;
+      this.index = index;
+      this.child = child;
+    }
+  }
+
+  private List<LibraryTrack> tracks = Collections.emptyList();
+  private List<LibraryPlaylist> playlists = Collections.emptyList();
+  private boolean canManagePlaylists, extendedImport;
+  private final ArrayList<LibraryState> libraryPath = new ArrayList<>();
+  private final ArrayList<LibraryRow> libraryRows = new ArrayList<>();
+  private static final int MAX_ROW_ART = 24;
+  private final java.util.LinkedHashMap<Integer, Bitmap> libraryArtwork =
+      new java.util.LinkedHashMap<>(MAX_ROW_ART, .75f, true);
+  private final java.util.BitSet loadingLibraryArtwork = new java.util.BitSet();
+  private final java.util.BitSet missingLibraryArtwork = new java.util.BitSet();
   private int actualTrack = -1, focused = QUEUE, menuFocus = QUEUE;
   private long lastElapsedSecond = -1, lastDurationSecond = -2;
-  private boolean menuOpen, queue, local;
+  private boolean menuOpen, libraryOpen, local;
   // null = no loaded or queued track; empty = present without that metadata.
   private String examinedTitle, examinedArtist;
   private boolean canSeek, pixelStyle;
@@ -239,6 +321,38 @@ final class BetaPlayerView extends LinearLayout {
     bindReadoutExamine(artist, this::examineTrackArtist);
     bindReadoutExamine(time, this::examineTime);
 
+    // Keep the listening context on the same LCD. The compact summary gets
+    // one third of the content left below the caption, the menu gets the rest.
+    menuPlayback = new LinearLayout(context);
+    menuPlayback.setGravity(Gravity.CENTER_VERTICAL);
+    menuPlayback.setPadding(dp(4), dp(4), dp(4), dp(4));
+    menuPlayback.setVisibility(GONE);
+    glass.addView(menuPlayback, new LayoutParams(-1, 0, 1f));
+    menuCover = new ImageView(context);
+    menuCover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+    menuCover.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+    menuCover.setVisibility(GONE);
+    menuPlayback.addView(menuCover, new LayoutParams(dp(42), dp(42)));
+    LinearLayout summary = new LinearLayout(context);
+    summary.setOrientation(VERTICAL);
+    summary.setGravity(Gravity.CENTER_VERTICAL);
+    summary.setPaddingRelative(dp(7), 0, 0, 0);
+    menuPlayback.addView(summary, new LayoutParams(0, -1, 1f));
+    menuTrack = text("", 13);
+    menuElapsed = text("", 10);
+    for (TextView line : new TextView[] {menuTrack, menuElapsed}) {
+      line.setIncludeFontPadding(false);
+      line.setSingleLine(true);
+      line.setEllipsize(TextUtils.TruncateAt.END);
+      summary.addView(line, new LayoutParams(-1, -2));
+    }
+    bindReadoutExamine(menuTrack, this::examineTrackTitle);
+    bindReadoutExamine(menuElapsed, this::examineTime);
+    menuProgress = new android.widget.ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal);
+    menuProgress.setMax(1000);
+    menuProgress.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+    summary.addView(menuProgress, new LayoutParams(-1, dp(7)));
+
     choices = new ListView(context);
     choices.setDividerHeight(0);
     choices.setCacheColorHint(Color.TRANSPARENT);
@@ -271,7 +385,8 @@ final class BetaPlayerView extends LinearLayout {
         choices.requestDisallowInterceptTouchEvent(false);
       return false;
     });
-    glass.addView(choices, new LayoutParams(-1, 0, 1));
+    choices.setVisibility(GONE);
+    glass.addView(choices, new LayoutParams(-1, 0, 2f));
 
     controls = new LinearLayout(context);
     controls.setOrientation(VERTICAL);
@@ -315,7 +430,7 @@ final class BetaPlayerView extends LinearLayout {
   }
 
   // Menus own their scroll gestures; the heading remains a consistent exit surface.
-  View dismissGestureSurface() { return menuOpen || queue ? header : glass; }
+  View dismissGestureSurface() { return menuOpen || libraryOpen ? header : glass; }
 
   private final int[] dismissHitLocation = new int[2];
 
@@ -338,7 +453,7 @@ final class BetaPlayerView extends LinearLayout {
   void setTypeface(Typeface value) {
     if (value == typeface) return;
     typeface = value;
-    for (TextView text : new TextView[] {caption, title, artist, time, albumGlyph, playPause, previous, next, menu, confirm})
+    for (TextView text : new TextView[] {caption, title, artist, time, menuTrack, menuElapsed, albumGlyph, playPause, previous, next, menu, confirm})
       text.setTypeface(value);
     adapter.notifyDataSetChanged();
   }
@@ -377,6 +492,10 @@ final class BetaPlayerView extends LinearLayout {
     title.setTextColor(screenInk());
     caption.setTextColor(screenAccent());
     artist.setTextColor(screenMuted());
+    menuTrack.setTextColor(screenInk());
+    menuElapsed.setTextColor(screenMuted());
+    menuProgress.setProgressTintList(ColorStateList.valueOf(screenAccent()));
+    menuProgress.setProgressBackgroundTintList(ColorStateList.valueOf(blend(screenTop(), screenMuted(), .26f)));
     time.setTextColor(screenMuted());
     progress.setProgressTintList(ColorStateList.valueOf(screenAccent()));
     int railTint = blend(screenTop(), screenMuted(), .26f);
@@ -409,6 +528,8 @@ final class BetaPlayerView extends LinearLayout {
     examinedTitle = actualTitle;
     examinedArtist = actualArtist;
     updateText(title, TextUtils.isEmpty(trackTitle) ? NO_TRACK : trackTitle);
+    if (menuOpen) updateText(menuTrack, title.getText());
+    menuState = actualTitle == null ? "" : isPlaying ? "▶  " : "Ⅱ  ";
     updateText(artist, TextUtils.isEmpty(trackArtist) ? (local ? LOCAL_TRACK : EXTERNAL_TRACK) : trackArtist);
     updateText(playPause, isPlaying ? "Ⅱ" : "▶");
     String playLabel = isPlaying ? "一時停止 · Pause" : "再生 · Play";
@@ -421,12 +542,37 @@ final class BetaPlayerView extends LinearLayout {
     }
     int position = durationMs <= 0 ? 0 : (int) (Math.max(0, Math.min(progressMs, durationMs)) * 1000d / durationMs);
     if (progress.getProgress() != position) progress.setProgress(position);
+    if (menuOpen && menuProgress.getProgress() != position) menuProgress.setProgress(position);
     long elapsed = Math.max(0, progressMs) / 1000, length = durationMs <= 0 ? -1 : durationMs / 1000;
     if (elapsed != lastElapsedSecond || length != lastDurationSecond) {
       lastElapsedSecond = elapsed;
       lastDurationSecond = length;
       time.setText(format(elapsed) + " / " + (length < 0 ? "–:––" : format(length)));
     }
+    if (menuOpen) updateMenuElapsed();
+  }
+
+  private void updateMenuElapsed() {
+    CharSequence display = time.getText();
+    String state = menuState;
+    CharSequence old = menuElapsed.getText();
+    if (old.length() != state.length() + display.length()
+        || !android.text.TextUtils.regionMatches(old, 0, state, 0, state.length())
+        || !android.text.TextUtils.regionMatches(old, state.length(), display, 0, display.length()))
+      menuElapsed.setText(state + display);
+  }
+
+  private void updateMenuCover() {
+    if (!menuOpen || artwork == null) {
+      menuCover.setImageDrawable(null);
+      menuCover.setVisibility(GONE);
+      return;
+    }
+    android.graphics.drawable.BitmapDrawable image =
+        new android.graphics.drawable.BitmapDrawable(getResources(), artwork);
+    image.setFilterBitmap(!artworkPixelated);
+    menuCover.setImageDrawable(image);
+    menuCover.setVisibility(VISIBLE);
   }
 
   void setArtwork(Bitmap art) { setArtwork(art, false); }
@@ -442,6 +588,7 @@ final class BetaPlayerView extends LinearLayout {
       cover.setImageDrawable(image);
     }
     cover.setVisibility(art == null ? GONE : VISIBLE);
+    if (menuOpen) updateMenuCover();
     albumGlyph.setVisibility(art == null ? VISIBLE : GONE);
     if (portraitAlbum) album.requestLayout();
   }
@@ -550,14 +697,70 @@ final class BetaPlayerView extends LinearLayout {
   }
 
   void setLocalTracks(List<String> titles, int selectedIndex) {
-    List<String> nextTracks = titles == null ? Collections.emptyList() : titles;
+    List<LibraryTrack> legacy = new ArrayList<>();
+    if (titles != null)
+      for (String title : titles) legacy.add(new LibraryTrack(title, null, null, null));
+    setLibraryTracks(legacy, selectedIndex);
+  }
+
+  /** Thumbnail ownership stays with the host. Supply pre-scaled art; the wheel never decodes files. */
+  void setLibraryTracks(List<LibraryTrack> entries, int selectedIndex) {
+    List<LibraryTrack> nextTracks = entries == null ? Collections.emptyList() : entries;
     int current = Math.max(-1, Math.min(selectedIndex, nextTracks.size() - 1));
-    if (tracks.equals(nextTracks) && actualTrack == current) return;
-    tracks = new ArrayList<>(nextTracks);
+    boolean catalogChanged = !tracks.equals(nextTracks);
+    int old = actualTrack;
+    if (!catalogChanged && old == current) return;
     actualTrack = current;
-    if (queue) {
-      focused = Math.min(focused, adapter.getCount() - 1);
-      refreshFocus(false);
+    if (catalogChanged) {
+      tracks = new ArrayList<>(nextTracks);
+      libraryArtwork.clear();
+      loadingLibraryArtwork.clear();
+      missingLibraryArtwork.clear();
+      if (libraryOpen) showLibraryPage();
+    } else if (libraryOpen) {
+      for (int i = 0; i < libraryRows.size(); i++) {
+        int track = libraryRows.get(i).index;
+        if (track >= 0 && (track == old || track == current)) adapter.rebindVisibleFocus(i);
+      }
+    }
+  }
+
+  /** Pass a decoded thumbnail, or null when none is available. Host rejects stale catalog results. */
+  void resetLibraryArtworkRequest(int trackIndex) {
+    loadingLibraryArtwork.clear(trackIndex);
+  }
+
+  void setLibraryArtwork(int trackIndex, Bitmap thumbnail) {
+    if (trackIndex < 0 || trackIndex >= tracks.size() || !loadingLibraryArtwork.get(trackIndex)) return;
+    loadingLibraryArtwork.clear(trackIndex);
+    if (thumbnail == null || thumbnail.isRecycled()) {
+      missingLibraryArtwork.set(trackIndex);
+      return;
+    }
+    libraryArtwork.put(trackIndex, thumbnail);
+    if (libraryArtwork.size() > MAX_ROW_ART) {
+      java.util.Iterator<Integer> oldest = libraryArtwork.keySet().iterator();
+      oldest.next();
+      oldest.remove();
+    }
+    if (libraryOpen) adapter.rebindVisibleArtwork(trackIndex);
+  }
+
+  void setExtendedImport(boolean enabled) {
+    extendedImport = enabled;
+  }
+
+  void setLibraryPlaylists(List<LibraryPlaylist> playlists, boolean canManage) {
+    List<LibraryPlaylist> next = playlists == null ? Collections.emptyList() : playlists;
+    if (this.playlists.equals(next) && canManagePlaylists == canManage) return;
+    this.playlists = new ArrayList<>(next);
+    canManagePlaylists = canManage;
+    if (libraryOpen) {
+      // Projected membership uses the exact order of the latest host catalog.
+      // Return to the playlist index after changes so a removed/reordered list
+      // cannot silently change the meaning of an open page.
+      if (currentLibraryPage().page == LibraryPage.PLAYLIST) backLibrary();
+      else showLibraryPage();
     }
   }
 
@@ -695,8 +898,8 @@ final class BetaPlayerView extends LinearLayout {
   }
 
   private void toggleMenu() {
-    boolean returning = menuOpen || queue;
-    if (queue) setQueue(false);
+    boolean returning = menuOpen;
+    if (libraryOpen) backLibrary();
     else {
       menuOpen = !menuOpen;
       refreshFocus(false);
@@ -704,12 +907,147 @@ final class BetaPlayerView extends LinearLayout {
     feedback(returning ? Feedback.BACK : Feedback.OPEN);
   }
 
-  private void setQueue(boolean enabled) {
-    if (enabled == queue) return;
-    if (enabled) menuFocus = focused;
-    queue = enabled;
-    focused = enabled && actualTrack >= 0 ? actualTrack : enabled ? 0 : menuFocus;
+  private void enterLibrary(LibraryState state) {
+    if (libraryOpen) currentLibraryPage().focused = focused;
+    else menuFocus = focused;
+    libraryPath.add(state);
+    libraryOpen = true;
+    showLibraryPage();
+  }
+
+  private LibraryState currentLibraryPage() {
+    return libraryPath.get(libraryPath.size() - 1);
+  }
+
+  private void backLibrary() {
+    if (!libraryOpen) return;
+    libraryPath.remove(libraryPath.size() - 1);
+    if (!libraryPath.isEmpty()) showLibraryPage();
+    else {
+      libraryOpen = false;
+      libraryRows.clear();
+      focused = menuFocus;
+      refreshFocus(false);
+    }
+  }
+
+  private static String albumLabel(String value) {
+    return value == null ? "アルバム · Albums" : value.isEmpty() ? "不明なアルバム · Unknown album" : value;
+  }
+
+  private static String artistLabel(String value) {
+    return value == null ? "アーティスト · Artists"
+        : value.isEmpty() ? "不明なアーティスト · Unknown artist" : value;
+  }
+
+  private String libraryTitle() {
+    LibraryState state = currentLibraryPage();
+    switch (state.page) {
+      case ARTISTS: return artistLabel(null);
+      case ALBUMS: return state.artist == null ? albumLabel(null) : artistLabel(state.artist);
+      case SONGS: return state.album == null ? "曲 · Songs" : albumLabel(state.album);
+      case PLAYLISTS: return "プレイリスト · Playlists";
+      case IMPORT: return "MP3を追加 · Add music";
+      case PLAYLIST:
+        LibraryPlaylist current = libraryPlaylist(state.playlist);
+        return current != null ? current.title : state.playlist == null
+            ? "すべての曲 · All Songs" : "プレイリスト · Playlist";
+      default: return "音楽ライブラリ · Music library";
+    }
+  }
+
+  private static String rowDetail(LibraryTrack track) {
+    if (track.artist.isEmpty()) return track.album;
+    if (track.album.isEmpty()) return track.artist;
+    return track.artist + " · " + track.album;
+  }
+
+  private void showLibraryPage() {
+    LibraryState state = currentLibraryPage();
+    libraryRows.clear();
+    if (state.page == LibraryPage.ROOT) {
+      libraryRows.add(new LibraryRow("プレイリスト · Playlists", "", null, LIBRARY_PAGE,
+          new LibraryState(LibraryPage.PLAYLISTS, null, null)));
+      libraryRows.add(new LibraryRow(artistLabel(null), "", null, LIBRARY_PAGE,
+          new LibraryState(LibraryPage.ARTISTS, null, null)));
+      libraryRows.add(new LibraryRow(albumLabel(null), "", null, LIBRARY_PAGE,
+          new LibraryState(LibraryPage.ALBUMS, null, null)));
+      libraryRows.add(new LibraryRow("曲 · Songs", "", null, LIBRARY_PAGE,
+          new LibraryState(LibraryPage.SONGS, null, null)));
+    } else if (state.page == LibraryPage.IMPORT) {
+      libraryRows.add(new LibraryRow("ファイルを選ぶ · Choose files", "", null, IMPORT_FILES, null));
+      libraryRows.add(new LibraryRow("フォルダを選ぶ · Choose folder", "", null, IMPORT_FOLDER, null));
+      libraryRows.add(new LibraryRow("端末を検索 · Scan this device", "", null, IMPORT_SCAN, null));
+    } else if (state.page == LibraryPage.PLAYLISTS) {
+      libraryRows.add(new LibraryRow("すべての曲 · All Songs", "", null, LIBRARY_PAGE,
+          new LibraryState(LibraryPage.PLAYLIST, null, null)));
+      for (int i = 0; i < playlists.size(); i++) {
+        LibraryPlaylist list = playlists.get(i);
+        LibraryState child = new LibraryState(LibraryPage.PLAYLIST, null, null);
+        child.playlist = list.id;
+        Bitmap thumb = null;
+        int artworkIndex = -1;
+        for (Integer track : list.trackIndices) {
+          if (track == null || track < 0 || track >= tracks.size()) continue;
+          if (artworkIndex == -1) artworkIndex = track;
+          if (tracks.get(track).thumbnail != null) { thumb = tracks.get(track).thumbnail; break; }
+        }
+        libraryRows.add(new LibraryRow(list.title, "", thumb, LIBRARY_PAGE, child, artworkIndex));
+      }
+      if (canManagePlaylists)
+        libraryRows.add(new LibraryRow("プレイリスト編集 · Manage playlists", "", null, LIBRARY_MANAGE, null));
+    } else if (state.page == LibraryPage.PLAYLIST && state.playlist != null) {
+      LibraryPlaylist current = libraryPlaylist(state.playlist);
+      if (current != null) {
+        for (Integer track : current.trackIndices)
+          if (track != null && track >= 0 && track < tracks.size()) addLibrarySong(track);
+      }
+    } else if (state.page == LibraryPage.ARTISTS || state.page == LibraryPage.ALBUMS) {
+      boolean artists = state.page == LibraryPage.ARTISTS;
+      java.util.LinkedHashMap<String, Integer> groups = new java.util.LinkedHashMap<>();
+      for (int i = 0; i < tracks.size(); i++) {
+        LibraryTrack track = tracks.get(i);
+        if (state.artist != null && !state.artist.equals(track.artist)) continue;
+        // Albums with the same title by different artists must remain separate.
+        String key = artists ? track.artist : track.artist.length() + ":" + track.artist + track.album;
+        Integer first = groups.get(key);
+        if (first == null || tracks.get(first).thumbnail == null && track.thumbnail != null) groups.put(key, i);
+      }
+      ArrayList<Integer> sorted = new ArrayList<>(groups.values());
+      sorted.sort((left, right) -> {
+        LibraryTrack a = tracks.get(left), b = tracks.get(right);
+        String first = artists ? a.artist : a.album, second = artists ? b.artist : b.album;
+        if (first.isEmpty() != second.isEmpty()) return first.isEmpty() ? 1 : -1;
+        int byName = first.compareToIgnoreCase(second);
+        return byName != 0 || artists ? byName : a.artist.compareToIgnoreCase(b.artist);
+      });
+      for (int i : sorted) {
+        LibraryTrack track = tracks.get(i);
+        libraryRows.add(new LibraryRow(artists ? artistLabel(track.artist) : albumLabel(track.album),
+            artists || state.artist != null ? "" : artistLabel(track.artist), track.thumbnail, LIBRARY_PAGE,
+            artists ? new LibraryState(LibraryPage.ALBUMS, track.artist, null)
+                : new LibraryState(LibraryPage.SONGS, track.artist, track.album), i));
+      }
+    } else {
+      for (int i = 0; i < tracks.size(); i++) {
+        LibraryTrack track = tracks.get(i);
+        if (state.artist != null && !state.artist.equals(track.artist)
+            || state.album != null && !state.album.equals(track.album)) continue;
+        addLibrarySong(i);
+      }
+    }
+    if (libraryRows.isEmpty())
+      libraryRows.add(new LibraryRow("曲がありません · No tracks", "", null, LIBRARY_EMPTY, null));
+    libraryRows.add(new LibraryRow("‹ 戻る · Back", "", null, LIBRARY_BACK, null));
+    focused = Math.min(state.focused, libraryRows.size() - 1);
     refreshFocus(false);
+    choices.setSelection(focused);
+  }
+
+  private void addLibrarySong(int i) {
+    LibraryTrack track = tracks.get(i);
+    libraryRows.add(new LibraryRow(track.name.isEmpty() ? "曲名なし · Untitled" : track.name,
+        rowDetail(track), track.thumbnail, i, null));
   }
 
   private void step(int direction, boolean announce) {
@@ -731,27 +1069,50 @@ final class BetaPlayerView extends LinearLayout {
     if (detents.allows(true, SystemClock.uptimeMillis())) feedback(Feedback.DETENT);
   }
 
+  private LibraryPlaylist libraryPlaylist(String id) {
+    if (id != null) for (LibraryPlaylist item : playlists) if (id.equals(item.id)) return item;
+    return null;
+  }
+
   private void choose(int index) {
     if (index < 0 || index >= adapter.getCount()) return;
     focused = index;
-    if (queue) {
-      if (index == tracks.size()) {
-        setQueue(false);
+    if (libraryOpen) {
+      LibraryRow selected = libraryRows.get(index);
+      if (selected.index == LIBRARY_BACK) {
+        backLibrary();
         feedback(Feedback.BACK);
-        return;
+      } else if (selected.index == LIBRARY_MANAGE) {
+        emit(Action.MANAGE_PLAYLISTS);
+      } else if (selected.index == IMPORT_FILES) {
+        emit(Action.PICK_MP3);
+      } else if (selected.index == IMPORT_FOLDER) {
+        emit(Action.PICK_FOLDER);
+      } else if (selected.index == IMPORT_SCAN) {
+        emit(Action.SCAN_DEVICE);
+      } else if (selected.child != null) {
+        enterLibrary(selected.child);
+        feedback(Feedback.OPEN);
+      } else if (selected.index >= 0 && listener != null) {
+        refreshFocus(false);
+        LibraryState page = currentLibraryPage();
+        listener.onTrackSelected(selected.index, page.page == LibraryPage.PLAYLIST ? page.playlist : null);
       }
-      refreshFocus(false);
-      if (listener != null) listener.onTrackSelected(index);
       return;
     }
     switch (index) {
-      case QUEUE: setQueue(true); feedback(Feedback.OPEN); break;
-      case IMPORT: emit(Action.PICK_MP3); break;
+      case QUEUE: enterLibrary(new LibraryState(LibraryPage.ROOT, null, null)); feedback(Feedback.OPEN); break;
+      case IMPORT:
+        if (extendedImport) {
+          enterLibrary(new LibraryState(LibraryPage.IMPORT, null, null));
+          feedback(Feedback.OPEN);
+        } else emit(Action.PICK_MP3);
+        break;
       case EXTERNAL: emit(Action.USE_EXTERNAL); break;
       case CLOSE: emit(Action.CLOSE); break;
       default: break;
     }
-    if (!queue) refreshFocus(false);
+    if (!libraryOpen) refreshFocus(false);
   }
 
   private void bindReadoutExamine(TextView text, View.OnLongClickListener examine) {
@@ -768,7 +1129,7 @@ final class BetaPlayerView extends LinearLayout {
   }
 
   private boolean examineCaption(View anchor) {
-    if (queue) return examine(anchor, "曲一覧", "きょくいちらん", "Your imported MP3 tracks.");
+    if (libraryOpen) return examine(anchor, "音楽ライブラリ", "おんがくライブラリ", libraryTitle());
     if (menuOpen) return examine(anchor, "メニュー", "", "The player menu.");
     return examine(anchor, "再生中", "さいせいちゅう", "Now Playing shows the current track and its playback time.");
   }
@@ -799,11 +1160,14 @@ final class BetaPlayerView extends LinearLayout {
 
   private boolean examineMenuRow(View anchor, int position) {
     if (!menuOpen || position < 0 || position >= adapter.getCount()) return false;
-    if (queue) return position == tracks.size()
-        ? examine(anchor, "メニューに戻る", "メニューにもどる", "Return to the player menu.")
-        : examine(anchor, "曲名", "きょくめい", "Local track: " + AppNames.safeLabel(tracks.get(position)));
+    if (libraryOpen) {
+      LibraryRow row = libraryRows.get(position);
+      if (row.index == LIBRARY_BACK) return examine(anchor, "戻る", "もどる", "Go up one library level.");
+      if (row.index == LIBRARY_EMPTY) return examine(anchor, "曲がありません", "きょくがありません", "No tracks.");
+      return examine(anchor, row.title, "", row.detail.isEmpty() ? row.title : row.detail);
+    }
     switch (position) {
-      case QUEUE: return examine(anchor, "曲一覧", "きょくいちらん", "Browse your imported MP3 tracks.");
+      case QUEUE: return examine(anchor, "音楽ライブラリ", "おんがくライブラリ", "Browse local tracks by artist, album, or song.");
       case IMPORT: return examine(anchor, "MP3を追加", "エムピースリーをついか", "Choose MP3 files from this device.");
       case EXTERNAL: return examine(anchor, "外部プレーヤー", "がいぶプレーヤー", "Switch back to playback from another media app.");
       case CLOSE: return examine(anchor, "閉じる", "とじる", "Close this player screen.");
@@ -830,9 +1194,9 @@ final class BetaPlayerView extends LinearLayout {
   }
 
   private String option(int index) {
-    if (queue) return index == tracks.size() ? "‹ メニューに戻る · Back to menu" : String.valueOf(tracks.get(index));
+    if (libraryOpen) return libraryRows.get(index).title;
     switch (index) {
-      case QUEUE: return "曲一覧 · Local tracks";
+      case QUEUE: return "音楽ライブラリ · Music library";
       case IMPORT: return "MP3を追加 · Add local MP3";
       case EXTERNAL: return "外部プレーヤー · Use external player";
       default: return "閉じる · Close";
@@ -841,12 +1205,22 @@ final class BetaPlayerView extends LinearLayout {
 
   private void refreshFocus(boolean announce) {
     readout.setVisibility(menuOpen ? GONE : VISIBLE);
+    boolean summaryChanged = (menuPlayback.getVisibility() == VISIBLE) != menuOpen;
+    menuPlayback.setVisibility(menuOpen ? VISIBLE : GONE);
+    if (summaryChanged) {
+      updateMenuCover();
+      if (menuOpen) {
+        updateText(menuTrack, title.getText());
+        updateMenuElapsed();
+        menuProgress.setProgress(progress.getProgress());
+      }
+    }
     choices.setVisibility(menuOpen ? VISIBLE : GONE);
     updateScenicRailVisibility();
-    caption.setText(queue ? "曲一覧 · LOCAL TRACKS"
+    caption.setText(libraryOpen ? libraryTitle()
         : menuOpen ? "メニュー · PLAYER MENU" : "再生中 · NOW PLAYING β");
-    caption.setContentDescription(queue ? "Local tracks" : menuOpen ? "Player menu" : "Now Playing beta");
-    menu.setContentDescription(queue ? "メニューに戻る · Back to menu"
+    caption.setContentDescription(libraryOpen ? libraryTitle() : menuOpen ? "Player menu" : "Now Playing beta");
+    menu.setContentDescription(libraryOpen ? "戻る · Go up in music library"
         : menuOpen ? "再生画面に戻る · Back to now playing" : "メニュー · Open menu");
     adapter.notifyDataSetChanged();
     refreshFocusTarget(announce);
@@ -968,7 +1342,7 @@ final class BetaPlayerView extends LinearLayout {
   private final class PlayerAdapter extends BaseAdapter {
     private int bindingRevision;
 
-    @Override public int getCount() { return queue ? tracks.size() + 1 : CLOSE + 1; }
+    @Override public int getCount() { return libraryOpen ? libraryRows.size() : CLOSE + 1; }
     @Override public String getItem(int index) { return option(index); }
     @Override public long getItemId(int index) { return index; }
 
@@ -995,22 +1369,71 @@ final class BetaPlayerView extends LinearLayout {
       row.setGravity(Gravity.CENTER_VERTICAL);
       row.setPadding(dp(8), dp(4), dp(8), dp(4));
       row.setMinHeight(dp(48));
-      row.setSingleLine(true);
+      row.setSingleLine(!libraryOpen);
+      if (libraryOpen) row.setMaxLines(2);
       row.setEllipsize(TextUtils.TruncateAt.END);
       row.setAutoSizeTextTypeUniformWithConfiguration(11, 15, 1, TypedValue.COMPLEX_UNIT_SP);
       row.boundIndex = index;
       row.boundRevision = bindingRevision;
+      bindArtwork(row, index, true);
       bindContent(row, index);
       return row;
     }
 
+    void rebindVisibleArtwork(int trackIndex) {
+      int first = choices.getFirstVisiblePosition();
+      for (int child = 0; child < choices.getChildCount(); child++) {
+        int index = first + child;
+        if (index < 0 || index >= libraryRows.size() || libraryRows.get(index).artworkIndex != trackIndex)
+          continue;
+        View view = choices.getChildAt(child);
+        if (view instanceof PlayerRow) {
+          PlayerRow row = (PlayerRow) view;
+          if (row.boundRevision == bindingRevision && row.boundIndex == index) bindArtwork(row, index, false);
+        }
+      }
+    }
+
+    private void bindArtwork(PlayerRow row, int index, boolean request) {
+      LibraryRow item = libraryOpen ? libraryRows.get(index) : null;
+      int trackIndex = item == null ? -1 : item.artworkIndex;
+      Bitmap thumbnail = item == null ? null : item.thumbnail;
+      if (thumbnail == null && trackIndex >= 0) {
+        thumbnail = libraryArtwork.get(trackIndex);
+        if (thumbnail == null && request && listener != null && !loadingLibraryArtwork.get(trackIndex)
+            && !missingLibraryArtwork.get(trackIndex)) {
+          loadingLibraryArtwork.set(trackIndex);
+          // Leave ListView's measure/layout stack before inviting a host callback;
+          // callbacks can answer instantly from their own small memory cache.
+          List<LibraryTrack> owner = tracks;
+          post(() -> {
+            if (tracks == owner && isAttachedToWindow()) listener.onLibraryArtworkNeeded(trackIndex);
+            else if (tracks == owner) loadingLibraryArtwork.clear(trackIndex);
+          });
+        }
+      }
+      android.graphics.drawable.BitmapDrawable coverArt = null;
+      if (thumbnail != null && !thumbnail.isRecycled()) {
+        coverArt = new android.graphics.drawable.BitmapDrawable(getResources(), thumbnail);
+        coverArt.setFilterBitmap(!pixelStyle);
+        coverArt.setBounds(0, 0, dp(32), dp(32));
+      }
+      row.setCompoundDrawablesRelative(coverArt, null, null, null);
+      row.setCompoundDrawablePadding(dp(8));
+    }
+
     private void bindContent(PlayerRow row, int index) {
       String value = option(index);
-      boolean active = queue && index == actualTrack;
-      row.setText((index == focused ? "›  " : "") + (active ? "✓  " : "") + value);
+      LibraryRow item = libraryOpen ? libraryRows.get(index) : null;
+      boolean active = item != null && item.index >= 0 && item.index == actualTrack;
+      String detail = item == null ? "" : item.detail;
+      if (item != null && item.child != null && item.thumbnail != null) value += "  ›";
+      row.setText((index == focused ? "›  " : "") + (active ? "✓  " : "") + value
+          + (detail.isEmpty() ? "" : "\n" + detail));
       row.setTextColor(index == focused ? screenAccent() : screenInk());
       row.setBackgroundColor(index == focused ? blend(screenTop(), screenAccent(), dark ? .18f : .11f) : Color.TRANSPARENT);
-      row.setContentDescription(value + (active ? " · Current track" : "")
+      row.setContentDescription(option(index) + (detail.isEmpty() ? "" : " · " + detail)
+          + (active ? " · Current track" : "")
           + (index == focused ? " · Highlighted" : ""));
     }
   }
