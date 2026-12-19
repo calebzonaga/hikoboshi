@@ -1,3 +1,2 @@
-0.2.96
-• English dictionary searches now find the same entries with or without accents. Try résumé or resume.
-• In the Reader, tap words written in half-width katakana, such as ｺｰﾋｰ, to examine the whole word. Your pasted text stays unchanged.
+0.2.97
+• In Reader, tap Japanese phrases like 連れて行った or 出て行って to look up the whole phrase. Your original passage stays unchanged.

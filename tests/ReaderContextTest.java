@@ -41,6 +41,32 @@ final class ReaderContextTest {
         "godan and ichidan negatives");
     check(ReaderContext.verbCandidates("行った").equals(java.util.List.of("行く", "行う"))
         && ReaderContext.verbCandidates("来て").contains("来る"), "ambiguity and irregular verbs");
+    String[][] ikuCompounds = {
+        {"連れて行って", "連れて行く"}, {"連れて行った", "連れて行く"},
+        {"出て行って", "出て行く"}, {"出て行った", "出て行く"}
+    };
+    for (String[] pair : ikuCompounds) {
+      var candidates = ReaderContext.verbCandidates(pair[0]);
+      check(!candidates.isEmpty() && candidates.get(0).equals(pair[1])
+          && candidates.size() <= 5, "prefer attested irregular compound " + pair[0]);
+      for (String prefix : java.util.List.of("𠮷、", "ｺｰﾋｰ、")) {
+        String passage = prefix + pair[0] + "。次";
+        int start = prefix.length(), end = start + pair[0].length();
+        // Model Reader tokens; Android ICU tokenization is covered by the device fixture.
+        int headEnd = start + pair[0].indexOf('行');
+        int[] boundaries = {0, start - 1, start, headEnd, end - 1, end, end + 1, passage.length()};
+        for (int hit = start; hit < end; hit++) {
+          check(ReaderContext.tapRanges(passage, hit, boundaries, java.util.List.of()).stream()
+              .anyMatch(r -> r.start == start && r.end == end),
+              "Reader can examine the original complete compound range");
+        }
+        check(ReaderContext.tapRanges(passage, end, boundaries, java.util.List.of()).isEmpty(),
+            "compound lookup does not include the following punctuation");
+      }
+    }
+    check(!ReaderContext.verbCandidates("持って行った").contains("持って行く")
+        && ReaderContext.verbCandidates("買った").get(0).equals("買う"),
+        "irregular compound fallback does not rewrite arbitrary 行った forms");
     check(ReaderContext.verbCandidates("please読んで").isEmpty()
         && ReaderContext.verbCandidates("んで").isEmpty()
         && ReaderContext.verbCandidates("猫".repeat(30) + "んで").isEmpty()

@@ -164,6 +164,12 @@ final class ReaderContext {
     if (surface.equals("来て") || surface.equals("来た") || surface.equals("来ない"))
       return List.of("来る");
     List<String> candidates = new ArrayList<>(4);
+    // Only dictionary-attested written compound forms; keep ordinary alternatives.
+    switch (surface) {
+      case "連れて行って", "連れて行った" -> candidates.add("連れて行く");
+      case "出て行って", "出て行った" -> candidates.add("出て行く");
+      default -> {}
+    }
     for (String[] rule : VERB_ENDINGS) {
       if (!surface.endsWith(rule[0]) || surface.length() == rule[0].length()) continue;
       String stem = surface.substring(0, surface.length() - rule[0].length());
