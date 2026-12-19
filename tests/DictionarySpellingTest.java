@@ -14,6 +14,14 @@ public final class DictionarySpellingTest {
           (variant, cost) -> System.out.println(variant + "\t" + cost));
       return;
     }
+    equal("\"resume*\"", DictionarySpelling.englishFtsTerms(DictionarySpelling.normalize("résumé")), "English FTS accent and ASCII control");
+    equal("\"resume*\"", DictionarySpelling.englishFtsTerms(DictionarySpelling.normalize("resume")), "English FTS accent and ASCII control");
+    equal("\"jalapeno*\"", DictionarySpelling.englishFtsTerms(DictionarySpelling.normalize("jalapeño")), "English FTS accent and ASCII control");
+    equal("\"cafe*\" \"au*\" \"lait*\"", DictionarySpelling.englishFtsTerms(DictionarySpelling.normalize("café au lait")), "English FTS accent and ASCII control");
+    equal("\"cafe*\" \"au*\" \"lait*\"", DictionarySpelling.englishFtsTerms(DictionarySpelling.normalize("café au lait")), "English FTS accent and ASCII control");
+    equal("\"c*\" \"17*\"", DictionarySpelling.englishFtsTerms(DictionarySpelling.normalize("C++17")), "English FTS accent and ASCII control");
+    equal("\"e*\" \"mail*\"", DictionarySpelling.englishFtsTerms(DictionarySpelling.normalize("e-mail")), "English FTS accent and ASCII control");
+    equal("", DictionarySpelling.englishFtsTerms(DictionarySpelling.normalize("")), "English FTS accent and ASCII control");
     equal(0, edits("dicitonary").get("dictionary"), "adjacent swap");
     equal(2, edits("dictionay").get("dictionary"), "insert missing letter");
     equal(1, edits("rrestaurant").get("restaurant"), "remove accidental repeat");

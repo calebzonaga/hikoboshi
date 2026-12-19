@@ -75,11 +75,8 @@ final class OfflineDictionary implements Closeable {
                 PREFIX_QUERY, new String[] {q, q + "\uffff"}, signal));
       }
     } else {
-      StringJoiner terms = new StringJoiner(" ");
-      for (String token : q.replaceAll("[^a-z0-9 '-]", " ").split("[^a-z0-9]+")) {
-        if (!token.isEmpty()) terms.add("\"" + token + "*\"");
-      }
-      if (terms.length() > 0) {
+      String terms = DictionarySpelling.englishFtsTerms(q);
+      if (!terms.isEmpty()) {
         read(
             items,
             sql.rawQuery(
@@ -88,7 +85,7 @@ final class OfflineDictionary implements Closeable {
                     + " FROM english JOIN entries e ON english.docid=e.id WHERE english MATCH ?"
                     + " ORDER BY e.priority DESC,CASE WHEN lower(e.gloss)=? THEN 0 WHEN"
                     + " lower(e.gloss) LIKE ? THEN 1 ELSE 2 END,length(e.gloss),e.id LIMIT 40",
-                new String[] {terms.toString(), q, q + "%"}, signal));
+                new String[] {terms, q, q + "%"}, signal));
       }
     }
     signal.throwIfCanceled();

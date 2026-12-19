@@ -1,4 +1,3 @@
-0.2.95
-• Open World Clock by holding the time-zone switch on Home. Preview cities on the map or in the list, compare Home and Tokyo time, and apply when you’re ready. Your preview stays open when you rotate the screen.
-• In the beta MP3 player, add individual files, import a folder and its subfolders, or scan for MP3s indexed by Android. Device scanning runs only when you ask and requires audio access; file and folder imports still work without it.
-• Browse Artists, Albums, or All Songs with the click wheel, and create your own playlists. Album art and playback stay visible while you browse.
+0.2.96
+• English dictionary searches now find the same entries with or without accents. Try résumé or resume.
+• In the Reader, tap words written in half-width katakana, such as ｺｰﾋｰ, to examine the whole word. Your pasted text stays unchanged.

@@ -104,6 +104,19 @@ final class ReaderContextTest {
         "unchanged affirmative past and all-kana gating");
     check(ReaderContext.extendedVerbEnd("読まなかった。", 0, 2) == 6,
         "past-negative suffix can join the native token");
+    for (String wordWithLongMark : java.util.List.of("ｺｰﾋｰ", "ﾊﾟｰﾃｨｰ", "コーヒー")) {
+      String raw = "𠮷、" + wordWithLongMark + "。次";
+      int end = 3 + wordWithLongMark.length();
+      int[] boundaries = {0, 2, 3, end, end + 1, raw.length()};
+      for (int at = 3; at < end; at++) {
+        var ranges = ReaderContext.tapRanges(raw, at, boundaries, java.util.List.of());
+        check(!ranges.isEmpty() && ranges.get(0).start == 3 && ranges.get(0).end == end
+            && raw.substring(3, end).equals(wordWithLongMark),
+            "retain the complete spelling and original UTF-16 offsets inside a prolonged kana word");
+      }
+      check(ReaderContext.tapRanges(raw, end, boundaries, java.util.List.of()).isEmpty(),
+          "following punctuation does not select the preceding word");
+    }
     decomposedVerbPreservesOriginalText();
     spanSearchPreservesBoundariesAndWork();
     System.out.println("ReaderContextTest passed");

@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.StringJoiner;
 
 /** Bounded one-edit alternatives. Only an exact dictionary index hit becomes a suggestion. */
 final class DictionarySpelling {
@@ -31,6 +32,20 @@ final class DictionarySpelling {
       out.append((c >= 'ァ' && c <= 'ヶ') || wordIteration ? (char) (c - 0x60) : c);
     }
     return out.toString();
+  }
+
+  /** Build prefix terms only; callers still use the original query for ranking. */
+  static String englishFtsTerms(String q) {
+    StringJoiner terms = new StringJoiner(" ");
+    // FTS unicode61 indexes ordinary Latin diacritics with the base letters.
+    String termsInput = q.chars().anyMatch(c -> c > 0x7f)
+        ? Normalizer.normalize(q, Normalizer.Form.NFD)
+            .replaceAll("([a-z])\\p{M}+", "$1")
+        : q;
+    for (String token : termsInput.replaceAll("[^a-z0-9 '-]", " ").split("[^a-z0-9]+")) {
+      if (!token.isEmpty()) terms.add("\"" + token + "*\"");
+    }
+    return terms.toString();
   }
 
   static Script script(String normalized) {

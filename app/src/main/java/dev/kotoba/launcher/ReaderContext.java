@@ -133,7 +133,7 @@ final class ReaderContext {
   private static boolean wordCharacter(int cp) {
     Character.UnicodeScript script = Character.UnicodeScript.of(cp);
     return script == Character.UnicodeScript.HAN || script == Character.UnicodeScript.HIRAGANA
-        || script == Character.UnicodeScript.KATAKANA || cp == 'ー' || cp == '・'
+        || script == Character.UnicodeScript.KATAKANA || cp == 'ー' || cp == 0xff70 || cp == '・'
         || cp == 0x3099 || cp == 0x309a || cp == 0xff9e || cp == 0xff9f;
   }
 
