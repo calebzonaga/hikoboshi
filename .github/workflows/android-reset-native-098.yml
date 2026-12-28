@@ -15,9 +15,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-    env:
-      HIKO_QA_ROOT: ${{ runner.temp }}/hiko-reset-qa
-      HIKO_SDK: ${{ runner.temp }}/hiko-reset-sdk
     steps:
       - name: Check accelerated runner and prepare isolated directories
         shell: bash
@@ -27,7 +24,10 @@ jobs:
           test -c /dev/kvm
           sudo chown "$(id -u):$(id -g)" /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
+          HIKO_QA_ROOT="$RUNNER_TEMP/hiko-reset-qa"
+          HIKO_SDK="$RUNNER_TEMP/hiko-reset-sdk"
           mkdir "$HIKO_QA_ROOT" "$HIKO_SDK"
+          printf 'HIKO_QA_ROOT=%s\nHIKO_SDK=%s\n' "$HIKO_QA_ROOT" "$HIKO_SDK" >> "$GITHUB_ENV"
           test -x "$JAVA_HOME_21_X64/bin/javac"
           printf 'JAVA_HOME=%s\n' "$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
           printf '%s/bin\n' "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
