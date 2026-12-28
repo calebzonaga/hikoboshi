@@ -1,0 +1,292 @@
+name: Build and sign candidate (no publication)
+
+'on':
+  push:
+    branches: [main]
+    paths: ['.github/build-requests/v*.json']
+  workflow_dispatch:
+    inputs:
+      request:
+        description: 'Existing immutable build request filename, e.g. v0.2.98.json'
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: hikoboshi-candidate-signing
+  cancel-in-progress: false
+
+jobs:
+  request:
+    if: github.repository == 'calebzonaga/hikoboshi' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      source_sha: ${{ steps.validate.outputs.source_sha }}
+      request_sha: ${{ steps.validate.outputs.request_sha }}
+      version_name: ${{ steps.validate.outputs.version_name }}
+      version_code: ${{ steps.validate.outputs.version_code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate immutable build request and exact source parent
+        id: validate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SHA: ${{ github.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          MANUAL_REQUEST: ${{ inputs.request }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+          def git(*args):
+              return subprocess.check_output(['git', *args], text=True).rstrip('\n')
+          def require(ok, message):
+              if not ok:
+                  sys.exit(message)
+          sha_pattern = r'[0-9a-f]{40}'
+          version_pattern = r'(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}'
+          path_pattern = r'\.github/build-requests/v(' + version_pattern + r')\.json'
+          head = os.environ['EVENT_SHA']
+          require(re.fullmatch(sha_pattern, head) and git('rev-parse', 'HEAD') == head,
+                  'Unexpected request checkout')
+          event = os.environ['EVENT_NAME']
+          if event == 'push':
+              request_sha = head
+              before = os.environ['BEFORE_SHA']
+              require(re.fullmatch(sha_pattern, before) and before != '0' * 40,
+                      'Missing trusted previous main')
+              changed = git('diff-tree', '--no-commit-id', '--name-status', '-r', '--no-renames', head)
+              match = re.fullmatch(r'A\t(' + path_pattern + r')', changed)
+              require(match is not None, 'Build push must add exactly one dedicated request')
+              path = match.group(1)
+          elif event == 'workflow_dispatch':
+              filename = os.environ['MANUAL_REQUEST']
+              path = '.github/build-requests/' + filename
+              require(re.fullmatch(path_pattern, path), 'Invalid build request filename')
+              history = git('log', '--full-history', '--format=%H', head, '--', path).splitlines()
+              require(len(history) == 1, 'Request must be an immutable single addition')
+              request_sha = history[0]
+              require(re.fullmatch(sha_pattern, request_sha), 'Invalid request commit')
+              require(git('diff-tree', '--no-commit-id', '--name-status', '-r',
+                          '--no-renames', request_sha) == 'A\t' + path,
+                      'Request commit must only add this request')
+          else:
+              sys.exit('Unsupported event')
+          parents = git('rev-list', '--parents', '-n', '1', request_sha).split()
+          require(len(parents) == 2 and parents[0] == request_sha, 'Request must have exactly one parent')
+          source_sha = parents[1]
+          require(re.fullmatch(sha_pattern, source_sha), 'Invalid source commit')
+          if event == 'push':
+              require(source_sha == before, 'Request parent differs from prior main')
+          require(subprocess.run(['git','merge-base','--is-ancestor',request_sha,head]).returncode == 0,
+                  'Request is not on the checked-out trusted main history')
+          tree = git('ls-tree', request_sha, '--', path)
+          require(re.fullmatch(r'100644 blob [0-9a-f]{40}\t' + re.escape(path), tree),
+                  'Request is not a regular tracked file')
+          raw = subprocess.check_output(['git','show',request_sha+':'+path])
+          require(0 < len(raw) <= 2048, 'Invalid request size')
+          require(raw == subprocess.check_output(['git','show',head+':'+path]),
+                  'Current request differs from original')
+          def unique_pairs(pairs):
+              out = {}
+              for key, value in pairs:
+                  require(key not in out, 'Duplicate request field')
+                  out[key] = value
+              return out
+          request = json.loads(raw, object_pairs_hook=unique_pairs)
+          require(type(request) is dict and set(request) == {'schema','source_sha','package','version_name','version_code'},
+                  'Unexpected request schema')
+          require(type(request['schema']) is int and request['schema'] == 1 and
+                  request['source_sha'] == source_sha and request['package'] == 'dev.kotoba.launcher.next',
+                  'Request identity mismatch')
+          version = request['version_name']; code = request['version_code']
+          require(type(version) is str and re.fullmatch(version_pattern, version) and
+                  path == '.github/build-requests/v'+version+'.json' and
+                  type(code) is int and 0 < code <= 2147483647, 'Invalid version identity')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              for key, value in [('source_sha', source_sha), ('request_sha',request_sha),
+                                 ('version_name',version), ('version_code',code)]:
+                  print(f'{key}={value}', file=out)
+          PY
+
+  unsigned:
+    needs: request
+    if: github.repository == 'calebzonaga/hikoboshi' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.verify.outputs.sha256 }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      KOTOBA_APPLICATION_ID: dev.kotoba.launcher.next
+      KOTOBA_UNSIGNED: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.request.outputs.source_sha }}
+          persist-credentials: false
+      - name: Select installed JDK and verify exact checkout
+        env:
+          SOURCE_SHA: ${{ needs.request.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test -x "$JAVA_HOME_21_X64/bin/javac"
+          printf 'JAVA_HOME=%s\n' "$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          printf '%s/bin\n' "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+      - name: Test and compile unsigned APK (no signing secrets)
+        run: |
+          set -euo pipefail
+          ./test-core.sh
+          python3 tests/verify-release-publisher.py
+          python3 tests/verify-dictionary-prefix.py
+          ./build-apk.sh
+      - name: Verify unsigned package, version and exact bundled assets
+        id: verify
+        env:
+          EXPECTED_VERSION: ${{ needs.request.outputs.version_name }}
+          EXPECTED_CODE: ${{ needs.request.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          apk=build/direct/kotoba-next-unsigned.apk
+          test -f "$apk" && test ! -L "$apk"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          "$bt/zipalign" -c 4 "$apk"
+          if "$bt/apksigner" verify "$apk" >/dev/null 2>&1; then
+            echo 'Expected unsigned APK' >&2; exit 1
+          fi
+          badging=$("$bt/aapt2" dump badging "$apk")
+          test "$(sed -nE "s/^(package: name='[^']+' versionCode='[^']+' versionName='[^']+').*/\1/p" <<< "$badging")" = "package: name='dev.kotoba.launcher.next' versionCode='$EXPECTED_CODE' versionName='$EXPECTED_VERSION'"
+          grep -Fxq "minSdkVersion:'29'" <<< "$badging"
+          unzip -p "$apk" assets/jmdict-v1.db | sha256sum --check <(printf '%s  -\n' "$(head -n 1 dictionary/manifest.txt)")
+          unzip -p "$apk" assets/whats-new.txt | cmp app/src/main/assets/whats-new.txt -
+          unzip -p "$apk" assets/whats-new-history.txt | cmp app/src/main/assets/whats-new-history.txt -
+          digest=$(sha256sum "$apk" | cut -d' ' -f1)
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          printf 'sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - name: Upload immutable unsigned candidate
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unsigned-apk-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/direct/kotoba-next-unsigned.apk
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 7
+
+  sign:
+    needs: [request, unsigned]
+    if: github.repository == 'calebzonaga/hikoboshi' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    environment: official-android-signing
+    steps:
+      # Never check out or execute source/artifact contents in this job.
+      - name: Require a single immutable artifact ID
+        env:
+          ARTIFACT_ID: ${{ needs.unsigned.outputs.artifact_id }}
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+      - name: Download exact immutable unsigned artifact from this run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.unsigned.outputs.artifact_id }}
+          path: ${{ runner.temp }}/hiko-unsigned
+      - name: Verify unsigned identity before secrets are supplied
+        env:
+          EXPECTED_SHA: ${{ needs.unsigned.outputs.sha256 }}
+          EXPECTED_VERSION: ${{ needs.request.outputs.version_name }}
+          EXPECTED_CODE: ${{ needs.request.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/hiko-unsigned"
+          test "$(find . -mindepth 1 -maxdepth 1 -printf '%f\n')" = kotoba-next-unsigned.apk
+          test -f kotoba-next-unsigned.apk && test ! -L kotoba-next-unsigned.apk
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  kotoba-next-unsigned.apk\n' "$EXPECTED_SHA" | sha256sum --check -
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          test -x "$bt/apksigner" && test -x "$bt/zipalign" && test -x "$bt/aapt2"
+          "$bt/zipalign" -c 4 kotoba-next-unsigned.apk
+          if "$bt/apksigner" verify kotoba-next-unsigned.apk >/dev/null 2>&1; then
+            echo 'Refusing an already signed APK' >&2; exit 1
+          fi
+          badging=$("$bt/aapt2" dump badging kotoba-next-unsigned.apk)
+          test "$(sed -nE "s/^(package: name='[^']+' versionCode='[^']+' versionName='[^']+').*/\1/p" <<< "$badging")" = "package: name='dev.kotoba.launcher.next' versionCode='$EXPECTED_CODE' versionName='$EXPECTED_VERSION'"
+          grep -Fxq "minSdkVersion:'29'" <<< "$badging"
+      - name: Sign with protected identity and verify public certificate
+        env:
+          HIKO_KEYSTORE_B64: ${{ secrets.HIKO_KEYSTORE_B64 }}
+          HIKO_STORE_PASSWORD: ${{ secrets.HIKO_STORE_PASSWORD }}
+          EXPECTED_SHA: ${{ needs.unsigned.outputs.sha256 }}
+          EXPECTED_VERSION: ${{ needs.request.outputs.version_name }}
+          EXPECTED_CODE: ${{ needs.request.outputs.version_code }}
+          SOURCE_SHA: ${{ needs.request.outputs.source_sha }}
+          REQUEST_SHA: ${{ needs.request.outputs.request_sha }}
+          UNSIGNED_ARTIFACT_ID: ${{ needs.unsigned.outputs.artifact_id }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          private=$(mktemp -d "$RUNNER_TEMP/hiko-key.XXXXXX")
+          trap 'rm -rf -- "$private"' EXIT
+          test -n "$HIKO_KEYSTORE_B64" && test -n "$HIKO_STORE_PASSWORD"
+          printf '%s' "$HIKO_KEYSTORE_B64" | base64 --decode > "$private/key.p12"
+          unset HIKO_KEYSTORE_B64
+          test -s "$private/key.p12"
+          printf '%s  %s\n' '89556535b9f8e493692258db64ba430a4201a7a6b32ab0c8b9dcd6953dbcc9c5' "$private/key.p12" | sha256sum --check --status
+          apk="$RUNNER_TEMP/hiko-unsigned/kotoba-next-unsigned.apk"
+          printf '%s  %s\n' "$EXPECTED_SHA" "$apk" | sha256sum --check -
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir "$RUNNER_TEMP/hiko-signed"
+          out="$RUNNER_TEMP/hiko-signed/Hikoboshi.apk"
+          "$bt/apksigner" sign --ks "$private/key.p12" --ks-key-alias kotoba \
+            --ks-pass env:HIKO_STORE_PASSWORD --key-pass env:HIKO_STORE_PASSWORD \
+            --out "$out" "$apk"
+          unset HIKO_STORE_PASSWORD
+          rm -f -- "$private/key.p12"
+          cert="$("$bt/apksigner" verify --verbose --print-certs "$out")"
+          expected_cert=f4a4213ae4ae6eed2f444f70066d390b66a33a4c014fcdb9c0e7a1773e08def2
+          actual_cert="$(sed -nE 's/^Signer #1 certificate SHA-256 digest: ([0-9a-f]+)$/\1/p' <<< "$cert")"
+          test "$actual_cert" = "$expected_cert"
+          test "$(grep -Ec '^Signer #[0-9]+ certificate SHA-256 digest:' <<< "$cert")" = 1
+          "$bt/zipalign" -c 4 "$out"
+          badging=$("$bt/aapt2" dump badging "$out")
+          test "$(sed -nE "s/^(package: name='[^']+' versionCode='[^']+' versionName='[^']+').*/\1/p" <<< "$badging")" = "package: name='dev.kotoba.launcher.next' versionCode='$EXPECTED_CODE' versionName='$EXPECTED_VERSION'"
+          signed_sha256=$(sha256sum "$out" | cut -d' ' -f1)
+          export signed_sha256 actual_cert out
+          python3 - <<'PY'
+          import json, os
+          e = os.environ
+          report = dict(schema=1, source_sha=e['SOURCE_SHA'], request_sha=e['REQUEST_SHA'],
+                        package='dev.kotoba.launcher.next', version_name=e['EXPECTED_VERSION'],
+                        version_code=int(e['EXPECTED_CODE']), unsigned_sha256=e['EXPECTED_SHA'],
+                        unsigned_artifact_id=int(e['UNSIGNED_ARTIFACT_ID']),
+                        signed_sha256=e['signed_sha256'], certificate_sha256=e['actual_cert'],
+                        size=os.path.getsize(e['out']), workflow_run=e['GITHUB_RUN_ID'],
+                        workflow_attempt=e['GITHUB_RUN_ATTEMPT'])
+          with open(os.path.join(os.path.dirname(e['out']), 'attestation.json'), 'x') as f:
+              json.dump(report, f, indent=2, sort_keys=True)
+              f.write('\n')
+          PY
+      - name: Upload signed candidate and public attestation (not a release)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: signed-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/hiko-signed/Hikoboshi.apk
+            ${{ runner.temp }}/hiko-signed/attestation.json
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 7

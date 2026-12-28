@@ -6,6 +6,10 @@ BT="$SDK/build-tools/35.0.0"
 JAR="$SDK/platforms/android-35/android.jar"
 CODE_NAMESPACE=dev.kotoba.launcher
 APPLICATION_ID="${KOTOBA_APPLICATION_ID-$CODE_NAMESPACE}"
+UNSIGNED="${KOTOBA_UNSIGNED:-0}"
+if [[ "$UNSIGNED" != 0 && "$UNSIGNED" != 1 ]]; then
+  echo 'KOTOBA_UNSIGNED must be 0 or 1' >&2; exit 1
+fi
 case "$APPLICATION_ID" in
   "$CODE_NAMESPACE") APP_LABEL='Hikoboshi Classic'; APK_NAME=kotoba-debug.apk ;;
   "$CODE_NAMESPACE.next") APP_LABEL='Hikoboshi'; APK_NAME=kotoba-next.apk ;;
@@ -47,6 +51,13 @@ jar cf "$TMP/classes.jar" -C "$TMP/classes" .
 cp "$TMP/resources.apk" "$TMP/unaligned.apk"
 (cd "$TMP/dex" && zip -q "$TMP/unaligned.apk" classes*.dex)
 "$BT/zipalign" -f 4 "$TMP/unaligned.apk" "$TMP/aligned.apk"
+if [[ "$UNSIGNED" == 1 ]]; then
+  unsigned_name="${APK_NAME%.apk}-unsigned.apk"
+  "$BT/zipalign" -c 4 "$TMP/aligned.apk"
+  mv "$TMP/aligned.apk" "$OUT/$unsigned_name"
+  echo "$OUT/$unsigned_name"
+  exit 0 # Never resolve/create a signing key in the unsigned job.
+fi
 KEY="${KOTOBA_KEYSTORE:-$HOME/.android/debug.keystore}"
 ALIAS="${KOTOBA_KEY_ALIAS:-androiddebugkey}"
 if [[ -z "${KOTOBA_KEYSTORE:-}" && ! -f "$KEY" ]]; then

@@ -19,7 +19,9 @@ from zipfile import ZipFile
 
 REPOSITORY = "calebzonaga/hikoboshi"
 PACKAGE = "dev.kotoba.launcher.next"
-CERTIFICATE = "7586f198afc85144eadfa121d24da8ac31b5cf2d01aca6ec5db872391f4532cd"
+LEGACY_CERTIFICATE = "7586f198afc85144eadfa121d24da8ac31b5cf2d01aca6ec5db872391f4532cd"
+CERTIFICATE = "f4a4213ae4ae6eed2f444f70066d390b66a33a4c014fcdb9c0e7a1773e08def2"
+FIRST_NEW_SIGNER = (0, 2, 98)
 REQUESTS = Path(".github/release-requests")
 TAG = re.compile(r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", re.ASCII)
 SHA1 = re.compile(r"[0-9a-f]{40}")
@@ -93,12 +95,35 @@ def restore(apk: Path, request: dict) -> None:
         raise ValueError("APK checksum or size mismatch")
 
 
+def tag_version(tag: str) -> tuple[int, ...]:
+    if not TAG.fullmatch(tag):
+        raise ValueError("Invalid release tag")
+    return tuple(map(int, tag[1:].split(".")))
+
+
+def certificate_for(tag: str) -> str:
+    return CERTIFICATE if tag_version(tag) >= FIRST_NEW_SIGNER else LEGACY_CERTIFICATE
+
+
+def install_guidance(tag: str) -> str:
+    version = tag_version(tag)
+    if version == FIRST_NEW_SIGNER:
+        return ("This release starts a new signing identity. If Hikoboshi 0.2.97 or earlier "
+                "is installed, uninstall it first (this deletes its local app data), then install "
+                "this APK. Future releases signed with the new identity support in-place updates. ")
+    if version > FIRST_NEW_SIGNER:
+        return ("Install over an earlier standalone release signed with the new identity "
+                "(0.2.98 or later). Older installations require the one-time reinstall described "
+                "in v0.2.98. ")
+    return "Install over the previous official standalone build without uninstalling. "
+
+
 def verify(apk: Path, tag: str, request: dict) -> str:
     tools = Path(os.environ["ANDROID_HOME"]) / "build-tools" / "35.0.0"
     run(str(tools / "zipalign"), "-c", "4", str(apk))
     signature = run(str(tools / "apksigner"), "verify", "--verbose", "--print-certs", str(apk))
     signers = re.findall(r"(?m)^Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]+)$", signature)
-    if [digest.lower() for digest in signers] != [CERTIFICATE]:
+    if [digest.lower() for digest in signers] != [certificate_for(tag)]:
         raise ValueError("APK is not signed by the official Hikoboshi release key")
     badging = run(str(tools / "aapt2"), "dump", "badging", str(apk))
     identity = (f"name='{PACKAGE}' versionCode='{request['version_code']}' "
@@ -112,13 +137,61 @@ def verify(apk: Path, tag: str, request: dict) -> str:
     if not version or version[1] != tag[1:] or not code or int(code[1]) != request["version_code"]:
         raise ValueError("APK version does not match the release's source commit")
     notes_from_git = subprocess.check_output(["git", "show", f"{commit}:app/src/main/assets/whats-new.txt"])
+    history_from_git = subprocess.check_output(
+        ["git", "show", f"{commit}:app/src/main/assets/whats-new-history.txt"])
     with ZipFile(apk) as archive:
-        if archive.read("assets/whats-new.txt") != notes_from_git:
-            raise ValueError("APK release notes do not match its source commit")
+        for filename, expected in (("whats-new.txt", notes_from_git),
+                                   ("whats-new-history.txt", history_from_git)):
+            name = f"assets/{filename}"
+            if archive.namelist().count(name) != 1 or archive.read(name) != expected:
+                raise ValueError(f"APK {filename} does not match its source commit")
     notes = notes_from_git.decode("utf-8").splitlines()
     if len(notes) < 2 or notes[0] != tag[1:] or not any(line.strip() for line in notes[1:]):
         raise ValueError("Missing release notes")
     return "\n".join(notes[1:])
+
+
+def verify_draft(tag: str, apk: Path, checksums: Path) -> None:
+    # The published-by-tag endpoint need not return drafts. Use the authenticated
+    # release list and fail closed if the exact draft cannot be identified.
+    matches = []
+    for page in range(1, 101):
+        entries = json.loads(run("gh", "api",
+            f"repos/{REPOSITORY}/releases?per_page=100&page={page}"))
+        if not isinstance(entries, list):
+            raise ValueError("Unexpected release listing")
+        matches.extend(item for item in entries if item.get("tag_name") == tag)
+        if len(entries) < 100:
+            break
+    else:
+        raise ValueError("Release listing exceeded verification limit")
+    if len(matches) != 1:
+        raise ValueError("Expected exactly one release with the target tag")
+    draft = matches[0]
+    if draft.get("draft") is not True or draft.get("prerelease") is not False:
+        raise ValueError("Expected the exact unpublished Stable release")
+    assets = draft.get("assets")
+    expected = {apk.name: apk, checksums.name: checksums}
+    if not isinstance(assets, list) or len(assets) != len(expected):
+        raise ValueError("Unexpected uploaded release assets")
+    seen_names, seen_ids = set(), set()
+    for item in assets:
+        name, asset_id = item.get("name"), item.get("id")
+        if (name not in expected or name in seen_names or type(asset_id) is not int
+                or asset_id <= 0 or asset_id in seen_ids or item.get("state") != "uploaded"):
+            raise ValueError("Unexpected uploaded release asset identity")
+        seen_names.add(name)
+        seen_ids.add(asset_id)
+        local = expected[name].read_bytes()
+        if type(item.get("size")) is not int or item["size"] != len(local):
+            raise ValueError("Unexpected uploaded release asset size")
+        remote = subprocess.check_output(
+            ["gh", "api", f"repos/{REPOSITORY}/releases/assets/{asset_id}",
+             "-H", "Accept: application/octet-stream"])
+        if remote != local:
+            raise ValueError("Uploaded release asset bytes differ")
+    if seen_names != set(expected):
+        raise ValueError("Missing uploaded release assets")
 
 
 def main() -> None:
@@ -147,7 +220,7 @@ def main() -> None:
         release_notes = folder / "release-notes.md"
         release_notes.write_text(
             f"{notes}\n\nDownload **{apk.name}** under Assets. "
-            "Install over the previous official standalone build without uninstalling. "
+            f"{install_guidance(tag)}"
             "The standalone APK requires Android 10 or newer.\n",
             encoding="utf-8",
         )
@@ -155,11 +228,8 @@ def main() -> None:
                      "--target", commit, "--title", f"Hikoboshi {tag[1:]}", "--notes-file",
                      str(release_notes), "--draft")
         print(result)
-        assets = json.loads(run("gh", "release", "view", tag, "--repo", REPOSITORY, "--json", "assets"))
-        files = {entry["name"]: entry for entry in assets["assets"]}
-        if files[apk.name]["size"] != apk.stat().st_size or files[checksums.name]["size"] != checksums.stat().st_size:
-            raise ValueError("Unexpected uploaded release assets")
-        print("Verified both uploaded release assets")
+        verify_draft(tag, apk, checksums)
+        print("Verified exact bytes of both uploaded release assets")
         print(run("gh", "release", "edit", tag, "--repo", REPOSITORY, "--draft=false"))
 
 

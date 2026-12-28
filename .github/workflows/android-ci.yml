@@ -40,6 +40,7 @@ jobs:
       - name: Run JVM and offline-dictionary tests
         run: |
           ./test-core.sh
+          python3 tests/verify-release-publisher.py
           python3 tests/verify-dictionary-prefix.py
       - name: Build a debug-signed standalone APK
         run: ./build-apk.sh

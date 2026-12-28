@@ -1,2 +1,4 @@
-0.2.97
-• In Reader, tap Japanese phrases like 連れて行った or 出て行って to look up the whole phrase. Your original passage stays unchanged.
+0.2.98
+• One-time signing identity reset: Android cannot install this release over an older Hikoboshi version. Uninstall the old app before installing this release. Uninstalling deletes its local app data, including settings, favorites, saved words, memos, imported EPUBs, and music library/playlist metadata. Export a local backup first if you want to preserve supported data; it does not include everything. Later releases signed with this new identity can update in place.
+• In Hiragana mode, Settings headings, categories, and Back controls now use the same kana labels for screen readers as they show on screen.
+• Examine still gives the English meaning.

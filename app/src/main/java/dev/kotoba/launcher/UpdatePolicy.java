@@ -8,7 +8,7 @@ import java.util.regex.Pattern;
 final class UpdatePolicy {
   static final String REPOSITORY = "calebzonaga/hikoboshi";
   static final String PACKAGE = "dev.kotoba.launcher.next";
-  static final String CERT = "7586f198afc85144eadfa121d24da8ac31b5cf2d01aca6ec5db872391f4532cd";
+  static final String CERT = "f4a4213ae4ae6eed2f444f70066d390b66a33a4c014fcdb9c0e7a1773e08def2";
   static final String FEED = "https://api.github.com/repos/" + REPOSITORY + "/releases/latest";
   static final int PREVIEW_SCAN_LIMIT = 12;
   static final String PREVIEW_FEED = "https://api.github.com/repos/" + REPOSITORY

@@ -14090,10 +14090,11 @@ public final class MainActivity extends Activity {
       String backEnglish = fromSearch ? "Back to Search" : "Back to Settings";
       TextView back = button("‹  " + backTitle, backReading, backEnglish, this::closeSettingsTopic);
       inspectSetting(back, backTitle, backReading, backEnglish);
-      back.setContentDescription(backTitle + " · " + backEnglish);
+      back.setContentDescription(show(backTitle, backReading) + " · " + backEnglish);
       body.addView(back, lp(-1, -2));
       gap(body, 16);
       LinearLayout title = inspectSetting(label(topic[1], topic[2], 26), topic[1], topic[2], topic[3]);
+      if ("kana".equals(get("language", "ruby"))) title.setContentDescription(show(topic[1], topic[2]));
       title.setAccessibilityHeading(true);
       body.addView(title, lp(-1, -2));
       gap(body, 12);
@@ -14141,6 +14142,7 @@ public final class MainActivity extends Activity {
       return;
     }
     LinearLayout title = inspectSetting(label("設定", "せってい", 29), "設定", "せってい", "Settings");
+    if ("kana".equals(get("language", "ruby"))) title.setContentDescription(show("設定", "せってい"));
     title.setAccessibilityHeading(true);
     body.addView(title, lp(-1, -2));
     gap(body, 14);
@@ -14162,6 +14164,7 @@ public final class MainActivity extends Activity {
   private void settingsGroupTitle(String japanese, String reading, String english) {
     LinearLayout title = inspectSetting(label(japanese, reading, 16, accent, muted, english),
         japanese, reading, english);
+    if ("kana".equals(get("language", "ruby"))) title.setContentDescription(show(japanese, reading));
     title.setAccessibilityHeading(true);
     body.addView(title, lp(-1, -2));
     gap(body, 6);
@@ -14185,7 +14188,7 @@ public final class MainActivity extends Activity {
           () -> openSettingsTopic(target));
       inspectSetting(item, topic[1], topic[2], topic[3] + ". " + detail);
       item.setMinimumHeight(dp(72));
-      item.setContentDescription(topic[1] + " · " + topic[3] + ". " + detail);
+      item.setContentDescription(show(topic[1], topic[2]) + " · " + topic[3] + ". " + detail);
       LinearLayout words = (LinearLayout) item.getChildAt(2);
       gap(words, 3);
       TextView caption = settingsCaption(topic[4], detail, 13, muted);

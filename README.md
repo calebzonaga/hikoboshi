@@ -87,7 +87,9 @@ The two walkthroughs above were recorded in Hikoboshi 0.2.48. The gallery below 
 2. Open the APK on your Android device. If asked, allow **Install unknown apps** for the browser or file manager opening it. You can turn that permission off again afterward.
 3. To use Hikoboshi as your launcher, choose it under Android **Settings → Apps → Default apps → Home app**. The menu name can vary by phone. You can switch back anytime.
 
-**Already installed?** Check for an official update in Hikoboshi’s **Settings → Data**, or install the new signed APK over the old one. Downloads and installs ask first. Don’t uninstall or clear data if you want to keep your settings and saved words. A debug build or a build signed with a different key can’t replace the official APK; use the in-app backup for supported settings and saved words before changing variants. Keep your original EPUBs so you can re-import them if you change variants or uninstall; they are not included in the backup.
+**Signing reset (0.2.98):** Hikoboshi 0.2.97 and earlier use an older signing identity. To install 0.2.98 or a later release, uninstall the old app once; this deletes its local app data. If you want to keep supported settings or words, export an in-app backup first, and retain original EPUB and music files for reimport.
+
+**Already on 0.2.98 or later?** Check for an official update in Hikoboshi’s **Settings → Data**, or install the new signed APK over the old one. Downloads and installs ask first. Don’t uninstall or clear data if you want to keep your settings and saved words. A debug build or a build signed with a different key can’t replace the official APK; use the in-app backup for supported settings and saved words before changing variants. Keep your original EPUBs so you can re-import them if you change variants or uninstall; they are not included in the backup.
 
 <p align="center">
   <picture>

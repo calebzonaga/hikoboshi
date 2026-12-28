@@ -3,16 +3,35 @@
 Android CI builds a debug-signed APK on main and pull requests. It has
 read-only repository access and cannot sign or publish an official release.
 
-The **Publish signed Android APK** workflow publishes an already-signed APK
-only. It has no signing key, password, or signing secret. Sign and test on the
-trusted build machine, with the existing Hikoboshi signing identity; then have
-a maintainer stage the APK in this repository's Git blob API and add a
-versioned release request to main. The APK bytes are not checked into main.
-You can also dispatch the workflow manually for a request already on main.
+The **Build and sign candidate (no publication)** workflow accepts an immutable
+build request from main. It compiles and tests unsigned source without secrets;
+a separate job signs the exact artifact using the restricted release-signing
+environment. The signing job does not check out source or publish. A request
+is a single new `.github/build-requests/vX.Y.Z.json` file committed immediately
+after its exact source commit, containing schema 1, source_sha, package
+(dev.kotoba.launcher.next), version_name and version_code. Restore the exact
+signed candidate artifact, verify its attestation and digest, then test it.
+Never retry a build speculatively or publish an untested artifact.
 
-1. Test the signed APK installed over the previous official version without
-   uninstalling, and run `tests/verify-standalone-update.sh` against the exact
-   old and new APKs.
+The **Publish signed Android APK** workflow publishes an already-signed APK
+only. It has no signing key, password, or signing secret. After testing,
+a maintainer stages the exact verified APK in this repository's Git blob API
+and adds a versioned release request to main. The APK bytes are not checked
+into main. The workflow can also be dispatched for an existing request.
+
+Release 0.2.98 starts a new signing identity after the original key was lost.
+An old 0.2.97 or earlier installation cannot receive it as an in-place update.
+Test the old-signature rejection without changing the installed test app, and
+test a clean install separately. Explain the one-time uninstall/reinstall and
+local-data deletion; do not bypass Android's signature checks. All subsequent
+releases require the new pinned signing identity and a verified in-place upgrade.
+The encrypted key has a separate private backup; a manual signing recovery
+workflow checks the protected secrets against that identity without publishing.
+
+1. For ordinary releases, test the signed APK installed over the previous
+   official version without uninstalling and run `tests/verify-standalone-update.sh`
+   against the exact old and new APKs. The one-time 0.2.98 reset is the exception
+   described above; verify expected rejection and a separate clean install.
 2. Split the signed APK into ordered parts of at most 8,000,000 bytes.
    Upload each part as a Base64-encoded [Git blob](https://docs.github.com/en/rest/git/blobs#create-a-blob)
    to this repository. Keep the returned blob IDs in order. Do not upload
@@ -22,7 +41,8 @@ You can also dispatch the workflow manually for a request already on main.
    `version_code` (Android integer), and `chunks` (the ordered blob IDs).
 4. The release job rebuilds the exact APK from its parts and verifies the
    checksum, standalone package ID, release certificate, version and
-   English patch notes. It publishes only for this repository and only from
+   exact current and archived English patch notes. It checks both draft assets
+   byte-for-byte before promotion. It publishes only for this repository and only from
    main. It will not replace an existing tag with a different commit or
    overwrite a release.
 5. Verify the tag target, APK, SHA256SUMS and download in Releases. If GitHub
