@@ -60,8 +60,8 @@ public final class SettingsA11y98Probe extends Instrumentation {
         (java.util.Arrays.stream(s.split("\\|")).anyMatch(label->str(n.getText()).equals(label)||
           str(n.getContentDescription()).equals(label)||str(n.getContentDescription()).startsWith(label+" · "))),scroll));
   }
-  private void language(String mode,boolean kanaBefore, String kanaAfter)throws Exception{
-    textAction(kanaBefore?"げんごせってい":"言語設定",1);
+  private void language(String mode,boolean kanaBefore, String kanaAfter,int direction)throws Exception{
+    textAction(kanaBefore?"げんごせってい":"言語設定",direction);
     textAction(mode,-1);
     click(desc(kanaAfter+" · Back to Settings",true,false,-1));
   }
@@ -140,7 +140,7 @@ public final class SettingsA11y98Probe extends Instrumentation {
     activity=startActivitySync(i);
     go("settings");
     heading("設定",-1);
-    language("ひらがな",false,"せっていにもどる");
+    language("ひらがな",false,"せっていにもどる",1);
     desc("せってい",false,true,-1);
     desc("がめんとことば",false,true,1);
     desc("がめんはいち · Home layout. Home quick actions, shortcuts, weather, battery display, and the kana slider.",true,false,1);
@@ -151,17 +151,18 @@ public final class SettingsA11y98Probe extends Instrumentation {
     desc("データ · Data and backups. Backup, restore, app updates, patch notes, and help.",true,false,1);
     searchBack();
     go("settings");
-    language("英語ガイド|えいごガイド",true,"設定に戻る");
+    language("英語ガイド|えいごガイド",true,"設定に戻る",1);
     heading("設定",-1);
     click(desc("再生"+PLAY,true,false,1));
     heading("再生",-1);
     click(desc("設定に戻る · Back to Settings",true,false,-1));
-    language("漢字",false,"設定に戻る");
+    // Back restores the previous Playback offset; Language is above it.
+    language("漢字",false,"設定に戻る",-1);
     heading("設定",-1);
     click(desc("再生"+PLAY,true,false,1));
     heading("再生",-1);
     click(desc("設定に戻る · Back to Settings",true,false,-1));
-    language("振り仮名",false,"設定に戻る");
+    language("振り仮名",false,"設定に戻る",-1);
     heading("設定",-1);
     runOnMainSync(activity::finish);
   }
