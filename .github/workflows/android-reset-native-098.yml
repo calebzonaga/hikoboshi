@@ -1,0 +1,146 @@
+name: Verify signed reset 0.2.98 on accelerated disposable Android
+
+'on':
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: hikoboshi-reset-native-098
+  cancel-in-progress: false
+jobs:
+  native:
+    if: github.repository == 'calebzonaga/hikoboshi' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: official-android-signing
+    permissions:
+      actions: read
+      contents: read
+    env:
+      HIKO_QA_ROOT: ${{ runner.temp }}/hiko-reset-qa
+      HIKO_SDK: ${{ runner.temp }}/hiko-reset-sdk
+    steps:
+      - name: Check accelerated runner and prepare isolated directories
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -c /dev/kvm
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          mkdir "$HIKO_QA_ROOT" "$HIKO_SDK"
+          test -x "$JAVA_HOME_21_X64/bin/javac"
+          printf 'JAVA_HOME=%s\n' "$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          printf '%s/bin\n' "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Download exact verified signed candidate
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: "18084907378"
+          github-token: ${{ github.token }}
+          repository: calebzonaga/hikoboshi
+          run-id: "52378808915"
+          merge-multiple: true
+          path: ${{ runner.temp }}/hiko-reset-qa/candidate
+      - name: Verify immutable candidate attestation and bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib,json,os
+          q=Path(os.environ['HIKO_QA_ROOT']); c=q/'candidate'
+          assert sorted(x.name for x in c.iterdir())==['Hikoboshi.apk','attestation.json']
+          a=json.loads((c/'attestation.json').read_text())
+          assert a['schema']==1 and a['source_sha']=='0f620203fc32a22b4a34068edabd5a76ab8afb61'
+          assert a['request_sha']=='0637e4fd2e67d6b0515cbef597d60f0367649334'
+          assert a['version_name']=='0.2.98' and a['version_code']==100 and a['package']=='dev.kotoba.launcher.next'
+          assert a['certificate_sha256']=='f4a4213ae4ae6eed2f444f70066d390b66a33a4c014fcdb9c0e7a1773e08def2'
+          assert a['workflow_run']=='52378808915' and a['workflow_attempt']=='1'
+          b=(c/'Hikoboshi.apk').read_bytes()
+          assert len(b)==a['size']==24870279
+          assert hashlib.sha256(b).hexdigest()==a['signed_sha256']=='e3011dcc2774409beab561adfff916bb28d72671f76f70f75c699c35811dc86c'
+          (q/'next.apk').write_bytes(b)
+          (q/'candidate-ready.json').write_text(json.dumps(dict(source_sha=a['source_sha'],sha256=a['signed_sha256'],size=a['size'],cert=a['certificate_sha256'],run_id=a['workflow_run'],artifact_id=18084907378,zip_sha256='fafea7e9202cab83597b923f0a3aa7f8354ac433c4debc234985d8249bc409a0')))
+          PY
+      - name: Prepare pinned API29 emulator and verification tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/hiko-sdk-downloads"
+          mkdir "$d" "$HIKO_SDK/build-tools" "$HIKO_SDK/platforms" -p
+          mkdir -p "$HIKO_SDK/system-images/android-29/default"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+          ln -s "$ANDROID_HOME/build-tools/35.0.0" "$HIKO_SDK/build-tools/35.0.0"
+          ln -s "$ANDROID_HOME/platforms/android-35" "$HIKO_SDK/platforms/android-35"
+          cd "$d"
+          curl -fsSL --retry 2 https://dl.google.com/android/repository/platform-tools_r37.0.3-linux.zip -o platform-tools.zip
+          curl -fsSL --retry 2 https://dl.google.com/android/repository/emulator-linux_x64-16970787.zip -o emulator.zip
+          curl -fsSL --retry 2 https://dl.google.com/android/repository/sys-img/android/x86_64-29_r08-linux.zip -o image.zip
+          printf '%s  %s\n' e1579b288a7ae4e9bc28dedec6a154d78b3c04ed platform-tools.zip 5f7314368fc6c05c937f6991bb4106214dc389e7 emulator.zip e4b798d6fcddff90d528d74ef22ce3dd4a2ca798 image.zip | sha1sum --check
+          printf '%s  image.zip\n' b5c3fda1f4b4931c30518d342e4ad5f7464945e0cdced3538d4ff2e12f7bf201 | sha256sum --check
+          unzip -q platform-tools.zip -d "$HIKO_SDK"
+          unzip -q emulator.zip -d "$HIKO_SDK"
+          unzip -q image.zip -d "$HIKO_SDK/system-images/android-29/default"
+          "$HIKO_SDK/emulator/emulator" -accel-check
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$HIKO_SDK" "$HIKO_SDK" >> "$GITHUB_ENV"
+      - name: Compile isolated test instrumentation without signing secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          q="$HIKO_QA_ROOT"
+          bt="$HIKO_SDK/build-tools/35.0.0"; jar="$HIKO_SDK/platforms/android-35/android.jar"
+          mkdir "$q/classes" "$q/dex"
+          javac -encoding UTF-8 -source 8 -target 8 -cp "$jar" -d "$q/classes" tests/reset-native/FreshReset98Probe.java tests/reset-native/SettingsA11y98Probe.java
+          jar cf "$q/fixture.jar" -C "$q/classes" .
+          "$bt/d8" --lib "$jar" --min-api 29 --output "$q/dex" "$q/fixture.jar"
+          cat > "$q/fixture.xml" <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="hiko.qa">
+          <application android:label="Hikoboshi isolated regression fixture" android:debuggable="true"/>
+          <instrumentation android:name="dev.kotoba.qa.FreshReset98Probe" android:targetPackage="dev.kotoba.launcher.next"/>
+          <instrumentation android:name="dev.kotoba.qa.SettingsA11y98Probe" android:targetPackage="dev.kotoba.launcher.next"/>
+          </manifest>
+          XML
+          "$bt/aapt2" link -I "$jar" --manifest "$q/fixture.xml" --min-sdk-version 29 --target-sdk-version 34 -o "$q/fixture-r.apk"
+          (cd "$q/dex"; zip -q "$q/fixture-r.apk" classes.dex)
+          "$bt/zipalign" -f 4 "$q/fixture-r.apk" "$q/fixture-a.apk"
+      - name: Sign test-only fixture; never upload it
+        shell: bash
+        env:
+          HIKO_KEYSTORE_B64: ${{ secrets.HIKO_KEYSTORE_B64 }}
+          HIKO_STORE_PASSWORD: ${{ secrets.HIKO_STORE_PASSWORD }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          keydir=$(mktemp -d "$RUNNER_TEMP/hiko-qa-key.XXXXXX")
+          trap 'rm -rf -- "$keydir"' EXIT
+          printf '%s' "$HIKO_KEYSTORE_B64" | base64 --decode > "$keydir/key.p12"
+          unset HIKO_KEYSTORE_B64
+          printf '%s  %s\n' '89556535b9f8e493692258db64ba430a4201a7a6b32ab0c8b9dcd6953dbcc9c5' "$keydir/key.p12" | sha256sum --check --status
+          bt="$HIKO_SDK/build-tools/35.0.0"; q="$HIKO_QA_ROOT"
+          "$bt/apksigner" sign --ks "$keydir/key.p12" --ks-key-alias kotoba --ks-pass env:HIKO_STORE_PASSWORD --key-pass env:HIKO_STORE_PASSWORD --out "$q/fixture.apk" "$q/fixture-a.apk"
+          unset HIKO_STORE_PASSWORD
+          rm -f -- "$keydir/key.p12"
+          cert=$("$bt/apksigner" verify --print-certs "$q/fixture.apk")
+          test "$(sed -nE 's/^Signer #1 certificate SHA-256 digest: ([0-9a-f]+)$/\1/p' <<< "$cert")" = 'f4a4213ae4ae6eed2f444f70066d390b66a33a4c014fcdb9c0e7a1773e08def2'
+          test "$(grep -Ec '^Signer #[0-9]+ certificate SHA-256 digest:' <<< "$cert")" = 1
+      - name: Test clean Android install, onboarding, synthetic update notes, Settings and cold restart
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -u tests/reset-native/clean-reset.py | tee "$HIKO_QA_ROOT/clean-reset.log"
+          test -s "$HIKO_QA_ROOT/reset-native-pass.json"
+          cat "$HIKO_QA_ROOT/reset-native-pass.json"
+      - name: Upload public proof receipt, not APKs or keys
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: reset-native-proof-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/hiko-reset-qa/reset-native-pass.json
+            ${{ runner.temp }}/hiko-reset-qa/clean-reset.log
+          if-no-files-found: error
+          retention-days: 7
