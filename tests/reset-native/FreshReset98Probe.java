@@ -162,7 +162,41 @@ public final class FreshReset98Probe extends Instrumentation {
       SystemClock.sleep(200);
     }while(SystemClock.uptimeMillis()<deadline);
     if(!completed[0])throw new AssertionError("first-open setup did not finish");
+    // SharedPreferences.apply is asynchronous. Verify actual persisted state
+    // before force-stopping the synthetic guest's launcher for the cold test.
+    long diskDeadline=SystemClock.uptimeMillis()+20000;
+    do {
+      if(persistedSetupMarkers())break;
+      SystemClock.sleep(200);
+    }while(SystemClock.uptimeMillis()<diskDeadline);
+    if(!persistedSetupMarkers())throw new AssertionError("setup markers did not reach disk: "+markerSummary());
     runOnMainSync(activity::finish);
+  }
+  private String markerSummary() {
+    android.content.SharedPreferences notes=activity.getSharedPreferences("local_release_notes",0);
+    return "state="+activity.getSharedPreferences("first_open_setup",0).getInt("state",0)
+        +" reading="+activity.getSharedPreferences("kotoba",0).getBoolean("firstOpenReadingPresetSelected",false)
+        +" handled="+notes.getLong("shown_version",0)
+        +" automatic="+notes.getBoolean("show_automatically",true);
+  }
+  private boolean diskValue(String file,String key,String value) {
+    try {
+      java.io.File f=new java.io.File(activity.getApplicationInfo().dataDir,"shared_prefs/"+file+".xml");
+      org.xmlpull.v1.XmlPullParser parser=android.util.Xml.newPullParser();
+      try(java.io.FileInputStream in=new java.io.FileInputStream(f)){
+        parser.setInput(in,"UTF-8");
+        int count=0;
+        for(int event=parser.getEventType();event!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT;event=parser.next())
+          if(event==org.xmlpull.v1.XmlPullParser.START_TAG && key.equals(parser.getAttributeValue(null,"name"))
+              && value.equals(parser.getAttributeValue(null,"value")))count++;
+        return count==1;
+      }
+    }catch(Exception notYetPersisted){return false;}
+  }
+  private boolean persistedSetupMarkers() {
+    return diskValue("first_open_setup","state","2") &&
+        diskValue("kotoba","firstOpenReadingPresetSelected","true") &&
+        diskValue("local_release_notes","shown_version","100");
   }
   private void checkFreshState(boolean setPrevious)throws Exception {
     startLauncher();
@@ -173,7 +207,7 @@ public final class FreshReset98Probe extends Instrumentation {
           activity.getSharedPreferences("kotoba",0).getBoolean("firstOpenReadingPresetSelected",false) &&
           notes.getLong("shown_version",0)==100 && notes.getBoolean("show_automatically",true);
     });
-    if(!complete[0])throw new AssertionError("onboarding/notes markers not persisted after cold reopen");
+    if(!complete[0])throw new AssertionError("onboarding/notes markers not persisted after cold reopen: "+markerSummary());
     long deadline=SystemClock.uptimeMillis()+30000;
     do{
       AccessibilityNodeInfo w=getUiAutomation().getRootInActiveWindow();
