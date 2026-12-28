@@ -1,0 +1,146 @@
+name: Recover exact unsigned 0.2.98 candidate (sign only)
+
+'on':
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: hikoboshi-candidate-signing
+  cancel-in-progress: false
+jobs:
+  sign:
+    if: github.repository == 'calebzonaga/hikoboshi' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    environment: official-android-signing
+    steps:
+      # Never check out or execute source/artifact contents in this job.
+      - name: Require a single immutable artifact ID
+        env:
+          ARTIFACT_ID: "18084742320"
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+      - name: Verify the original unsigned build and exact artifact identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/calebzonaga/hikoboshi/actions/runs/52378079051 > "$RUNNER_TEMP/original-run.json"
+          gh api repos/calebzonaga/hikoboshi/actions/runs/52378079051/jobs > "$RUNNER_TEMP/original-jobs.json"
+          gh api repos/calebzonaga/hikoboshi/actions/artifacts/18084742320 > "$RUNNER_TEMP/original-artifact.json"
+          python3 - <<'PYVERIFY'
+          import json,os
+          from pathlib import Path
+          d=Path(os.environ['RUNNER_TEMP'])
+          run=json.loads((d/'original-run.json').read_text())
+          assert run['id']==52378079051 and run['head_sha']=='0637e4fd2e67d6b0515cbef597d60f0367649334'
+          assert run['workflow_id']==472061765 and run['run_attempt']==1 and run['head_branch']=='main'
+          assert run['event']=='push' and run['status']=='completed' and run['conclusion']=='failure'
+          jobs=json.loads((d/'original-jobs.json').read_text())['jobs']
+          assert len([j for j in jobs if j['name']=='unsigned' and j['conclusion']=='success'])==1
+          signer=[j for j in jobs if j['name']=='sign']; assert len(signer)==1
+          steps=signer[0]['steps']
+          assert len([s for s in steps if s['name']=='Verify unsigned identity before secrets are supplied' and s['conclusion']=='failure'])==1
+          assert len([s for s in steps if s['name']=='Sign with protected identity and verify public certificate' and s['conclusion']=='skipped'])==1
+          a=json.loads((d/'original-artifact.json').read_text())
+          assert a['id']==18084742320 and not a['expired'] and a['name']=='unsigned-apk-52378079051-1'
+          assert a['workflow_run']['id']==52378079051 and a['workflow_run']['head_sha']==run['head_sha']
+          assert a['digest']=='sha256:1b0710e2531d6e7a0566fa0bdfad3a0f4b8d56fdc11539b9337a963436cf977c'
+          PYVERIFY
+      - name: Download exact immutable unsigned artifact from the original run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: "18084742320"
+          github-token: ${{ github.token }}
+          repository: calebzonaga/hikoboshi
+          run-id: "52378079051"
+          path: ${{ runner.temp }}/hiko-unsigned
+          merge-multiple: true
+      - name: Verify unsigned identity before secrets are supplied
+        env:
+          EXPECTED_SHA: "10b0a30bf84a715f5d9c1a0747ab11caefa25d4814bab2c4fea0efc0b10716c6"
+          EXPECTED_VERSION: "0.2.98"
+          EXPECTED_CODE: "100"
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/hiko-unsigned"
+          test "$(find . -mindepth 1 -maxdepth 1 -printf '%f\n')" = kotoba-next-unsigned.apk
+          test -f kotoba-next-unsigned.apk && test ! -L kotoba-next-unsigned.apk
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  kotoba-next-unsigned.apk\n' "$EXPECTED_SHA" | sha256sum --check -
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          test -x "$bt/apksigner" && test -x "$bt/zipalign" && test -x "$bt/aapt2"
+          "$bt/zipalign" -c 4 kotoba-next-unsigned.apk
+          if "$bt/apksigner" verify kotoba-next-unsigned.apk >/dev/null 2>&1; then
+            echo 'Refusing an already signed APK' >&2; exit 1
+          fi
+          badging=$("$bt/aapt2" dump badging kotoba-next-unsigned.apk)
+          test "$(sed -nE "s/^(package: name='[^']+' versionCode='[^']+' versionName='[^']+').*/\1/p" <<< "$badging")" = "package: name='dev.kotoba.launcher.next' versionCode='$EXPECTED_CODE' versionName='$EXPECTED_VERSION'"
+          grep -Fxq "minSdkVersion:'29'" <<< "$badging"
+      - name: Sign with protected identity and verify public certificate
+        env:
+          HIKO_KEYSTORE_B64: ${{ secrets.HIKO_KEYSTORE_B64 }}
+          HIKO_STORE_PASSWORD: ${{ secrets.HIKO_STORE_PASSWORD }}
+          EXPECTED_SHA: "10b0a30bf84a715f5d9c1a0747ab11caefa25d4814bab2c4fea0efc0b10716c6"
+          EXPECTED_VERSION: "0.2.98"
+          EXPECTED_CODE: "100"
+          SOURCE_SHA: "0f620203fc32a22b4a34068edabd5a76ab8afb61"
+          REQUEST_SHA: "0637e4fd2e67d6b0515cbef597d60f0367649334"
+          UNSIGNED_ARTIFACT_ID: "18084742320"
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          private=$(mktemp -d "$RUNNER_TEMP/hiko-key.XXXXXX")
+          trap 'rm -rf -- "$private"' EXIT
+          test -n "$HIKO_KEYSTORE_B64" && test -n "$HIKO_STORE_PASSWORD"
+          printf '%s' "$HIKO_KEYSTORE_B64" | base64 --decode > "$private/key.p12"
+          unset HIKO_KEYSTORE_B64
+          test -s "$private/key.p12"
+          printf '%s  %s\n' '89556535b9f8e493692258db64ba430a4201a7a6b32ab0c8b9dcd6953dbcc9c5' "$private/key.p12" | sha256sum --check --status
+          apk="$RUNNER_TEMP/hiko-unsigned/kotoba-next-unsigned.apk"
+          printf '%s  %s\n' "$EXPECTED_SHA" "$apk" | sha256sum --check -
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir "$RUNNER_TEMP/hiko-signed"
+          out="$RUNNER_TEMP/hiko-signed/Hikoboshi.apk"
+          "$bt/apksigner" sign --ks "$private/key.p12" --ks-key-alias kotoba \
+            --ks-pass env:HIKO_STORE_PASSWORD --key-pass env:HIKO_STORE_PASSWORD \
+            --out "$out" "$apk"
+          unset HIKO_STORE_PASSWORD
+          rm -f -- "$private/key.p12"
+          cert="$("$bt/apksigner" verify --verbose --print-certs "$out")"
+          expected_cert=f4a4213ae4ae6eed2f444f70066d390b66a33a4c014fcdb9c0e7a1773e08def2
+          actual_cert="$(sed -nE 's/^Signer #1 certificate SHA-256 digest: ([0-9a-f]+)$/\1/p' <<< "$cert")"
+          test "$actual_cert" = "$expected_cert"
+          test "$(grep -Ec '^Signer #[0-9]+ certificate SHA-256 digest:' <<< "$cert")" = 1
+          "$bt/zipalign" -c 4 "$out"
+          badging=$("$bt/aapt2" dump badging "$out")
+          test "$(sed -nE "s/^(package: name='[^']+' versionCode='[^']+' versionName='[^']+').*/\1/p" <<< "$badging")" = "package: name='dev.kotoba.launcher.next' versionCode='$EXPECTED_CODE' versionName='$EXPECTED_VERSION'"
+          signed_sha256=$(sha256sum "$out" | cut -d' ' -f1)
+          export signed_sha256 actual_cert out
+          python3 - <<'PY'
+          import json, os
+          e = os.environ
+          report = dict(schema=1, source_sha=e['SOURCE_SHA'], request_sha=e['REQUEST_SHA'],
+                        package='dev.kotoba.launcher.next', version_name=e['EXPECTED_VERSION'],
+                        version_code=int(e['EXPECTED_CODE']), unsigned_sha256=e['EXPECTED_SHA'],
+                        unsigned_artifact_id=int(e['UNSIGNED_ARTIFACT_ID']),
+                        signed_sha256=e['signed_sha256'], certificate_sha256=e['actual_cert'],
+                        size=os.path.getsize(e['out']), workflow_run=e['GITHUB_RUN_ID'],
+                        workflow_attempt=e['GITHUB_RUN_ATTEMPT'], recovered_unsigned_run='52378079051', recovered_unsigned_attempt='1')
+          with open(os.path.join(os.path.dirname(e['out']), 'attestation.json'), 'x') as f:
+              json.dump(report, f, indent=2, sort_keys=True)
+              f.write('\n')
+          PY
+      - name: Upload signed candidate and public attestation (not a release)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: signed-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/hiko-signed/Hikoboshi.apk
+            ${{ runner.temp }}/hiko-signed/attestation.json
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 7

@@ -204,6 +204,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.unsigned.outputs.artifact_id }}
           path: ${{ runner.temp }}/hiko-unsigned
+          merge-multiple: true
       - name: Verify unsigned identity before secrets are supplied
         env:
           EXPECTED_SHA: ${{ needs.unsigned.outputs.sha256 }}
